@@ -91,8 +91,8 @@ const themes = [_]Theme{
         .secondary = 0xBCC8D6,
         .text = 0xDFE8F2,
         .muted = 0x6E7B8B,
-        .surface_hover = 0x1B2028,
-        .surface_active = 0x28313D,
+        .surface_hover = 0x1A1A1A,
+        .surface_active = 0x262626,
         .bar_filled = 0xE2ECF5,
         .bar_empty = 0x2A323C,
         .hex_primary = "#F0F6FC",
@@ -108,8 +108,8 @@ const themes = [_]Theme{
         .secondary = 0xFF4D94,
         .text = 0xDCF6FC,
         .muted = 0x4C7685,
-        .surface_hover = 0x0E222B,
-        .surface_active = 0x143645,
+        .surface_hover = 0x181818,
+        .surface_active = 0x242424,
         .bar_filled = 0xFF4D94,
         .bar_empty = 0x1C323E,
         .hex_primary = "#00E5FF",
@@ -125,8 +125,8 @@ const themes = [_]Theme{
         .secondary = 0xFFD166,
         .text = 0xF8E4F4,
         .muted = 0x8D6196,
-        .surface_hover = 0x24132B,
-        .surface_active = 0x381C42,
+        .surface_hover = 0x1C1C1C,
+        .surface_active = 0x282828,
         .bar_filled = 0xFFD166,
         .bar_empty = 0x361E42,
         .hex_primary = "#FF66CC",
@@ -142,8 +142,8 @@ const themes = [_]Theme{
         .secondary = 0xA3BE8C,
         .text = 0xE5E9F0,
         .muted = 0x67748C,
-        .surface_hover = 0x242A36,
-        .surface_active = 0x2E3747,
+        .surface_hover = 0x1C1C1C,
+        .surface_active = 0x262626,
         .bar_filled = 0x88C0D0,
         .bar_empty = 0x333B4A,
         .hex_primary = "#88C0D0",
@@ -159,8 +159,8 @@ const themes = [_]Theme{
         .secondary = 0x50FA7B,
         .text = 0xF4F4EE,
         .muted = 0x6D78A3,
-        .surface_hover = 0x232533,
-        .surface_active = 0x32344A,
+        .surface_hover = 0x1C1C1C,
+        .surface_active = 0x262626,
         .bar_filled = 0x50FA7B,
         .bar_empty = 0x36394D,
         .hex_primary = "#BD93F9",
@@ -176,8 +176,8 @@ const themes = [_]Theme{
         .secondary = 0xFE8019,
         .text = 0xEBDBB2,
         .muted = 0x928374,
-        .surface_hover = 0x292522,
-        .surface_active = 0x3C3530,
+        .surface_hover = 0x1E1E1E,
+        .surface_active = 0x2A2A2A,
         .bar_filled = 0xFE8019,
         .bar_empty = 0x3C3836,
         .hex_primary = "#FABD2F",
@@ -193,8 +193,8 @@ const themes = [_]Theme{
         .secondary = 0x73DACA,
         .text = 0xC0CAF5,
         .muted = 0x5E6894,
-        .surface_hover = 0x1D2030,
-        .surface_active = 0x282E47,
+        .surface_hover = 0x1A1A1A,
+        .surface_active = 0x262626,
         .bar_filled = 0x73DACA,
         .bar_empty = 0x262B42,
         .hex_primary = "#7AA2F7",
@@ -210,8 +210,8 @@ const themes = [_]Theme{
         .secondary = 0xB58900,
         .text = 0xA8B8B8,
         .muted = 0x586E75,
-        .surface_hover = 0x062C36,
-        .surface_active = 0x0A3C4A,
+        .surface_hover = 0x1A1A1A,
+        .surface_active = 0x242424,
         .bar_filled = 0x2AA198,
         .bar_empty = 0x073642,
         .hex_primary = "#2AA198",
@@ -1134,10 +1134,12 @@ fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
 
     const preview_title = std.fmt.allocPrint(ui.ally, "Preview · {s}", .{th.name}) catch "Preview";
 
+    // Keep solid non-bold │ glyph (bold breaks vertical box-drawing continuity in some fonts):
+    // subtle brighten on hover, brighter accent when actively dragging.
     const divider_style: Style = if (model.dragging_sizer)
-        .{ .fg = .{ .rgb = th.accent }, .bold = true }
-    else if (model.hover_sizer)
         .{ .fg = .{ .rgb = th.accent } }
+    else if (model.hover_sizer)
+        .{ .fg = .{ .rgb = th.secondary } }
     else
         .{ .fg = .{ .rgb = th.border } };
 
