@@ -1,17 +1,17 @@
 const std = @import("std");
-const app = @import("app");
+const phosphor = @import("phosphor");
 
-const Effect = app.Effect;
-const Size = app.Size;
-const Ui = app.Ui;
-const Node = app.Node;
-const Key = app.Key;
-const LayoutNode = app.LayoutNode;
+const Effect = phosphor.Effect;
+const Subs = phosphor.Subs;
+const Size = phosphor.Size;
+const Ui = phosphor.Ui;
+const Key = phosphor.Key;
+const LayoutNode = phosphor.LayoutNode;
 
 // Widgets
-const Repl = @import("repl").Repl;
-const LogView = @import("logview").LogView;
-const KeyTester = @import("keytester").KeyTester;
+const Repl = phosphor.Repl;
+const LogView = phosphor.LogView;
+const KeyTester = phosphor.KeyTester;
 
 // ─────────────────────────────────────────────────────────────
 // Model - all application state in one place
@@ -182,7 +182,7 @@ fn echoToLog(log: *LogView, text: []const u8) !void {
 // View - build layout tree
 // ─────────────────────────────────────────────────────────────
 
-pub fn view(model: *Model, ui: *Ui) *Node {
+pub fn view(model: *Model, ui: *Ui) LayoutNode {
     // Size indicator (for display only - layout system handles actual sizing)
     const size_text = std.fmt.allocPrint(ui.ally, "{d}x{d}", .{ model.size.w, model.size.h }) catch "??x??";
 
@@ -190,31 +190,26 @@ pub fn view(model: *Model, ui: *Ui) *Node {
     const header = ui.justified("Phosphor REPL Demo", size_text);
 
     // Build the layout tree - widgets get their size from the layout system
-    const root = ui.ally.create(LayoutNode) catch @panic("OOM");
-    root.* = ui.vbox(.{
+    return ui.vbox(.{
         header,
         ui.separator(), // Header separator
         ui.widgetGrow(&model.log), // LogView - grows to fill
         ui.separator(), // Separator above repl
         ui.widget(&model.repl), // Repl - uses preferred height
         ui.separator(), // Separator below repl
-        ui.ltext(""), // Blank line
+        ui.text(""), // Blank line
         ui.widgetFixed(&model.keytester, 1), // KeyTester - 1 row
     });
-
-    // Cursor position handled by Repl widget via Effect system
-    // For now, use a simple approximation (will be fixed with full Effect integration)
-    return ui.layout(root);
 }
 
 // ─────────────────────────────────────────────────────────────
 // Subscriptions
 // ─────────────────────────────────────────────────────────────
 
-pub fn subs(_: *Model) app.Subs {
+pub fn subs(_: *Model) Subs(Msg) {
     return .{
-        .keyboard = true,
-        .animation_frame = false, // No animation needed
+        .keyboard = phosphor.wrap(Msg, .key),
+        .resize = phosphor.wrap(Msg, .resize),
     };
 }
 
@@ -223,7 +218,7 @@ pub fn subs(_: *Model) app.Subs {
 // ─────────────────────────────────────────────────────────────
 
 pub fn main(proc: std.process.Init) !void {
-    try app.App(@This()).run(proc, .{
+    try phosphor.App(@This()).run(proc, .{
         .backend = .thermite_threaded,
         .target_fps = 30, // REPL doesn't need high fps
     });

@@ -34,7 +34,7 @@ pub fn build(b: *std.Build) void {
     unicode.addImport("zg", zg_dep.module("DisplayWidth"));
     unicode.addImport("Graphemes", zg_dep.module("Graphemes"));
 
-    // Phosphor module (high-level TUI framework)
+    // Phosphor module (high-level TUI framework - single unified entry point)
     const phosphor = b.addModule("phosphor", .{
         .root_source_file = b.path("src/phosphor.zig"),
         .target = target,
@@ -43,39 +43,7 @@ pub fn build(b: *std.Build) void {
     phosphor.addImport("thermite", thermite);
     phosphor.addImport("startup_timer", startup_timer);
     phosphor.addImport("unicode", unicode);
-
-    // Repl module (readline-style input widget) - depends on phosphor for render_commands
-    const repl = b.addModule("repl", .{
-        .root_source_file = b.path("src/widgets/repl/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    repl.addImport("phosphor", phosphor);
-
-    // LogView module (scrolling log/chat widget) - depends on phosphor for LayoutNode
-    const logview = b.addModule("logview", .{
-        .root_source_file = b.path("src/widgets/logview/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    logview.addImport("phosphor", phosphor);
-
-    // KeyTester module (key input debugger widget) - depends on phosphor for Key type
-    const keytester = b.addModule("keytester", .{
-        .root_source_file = b.path("src/widgets/keytester/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    keytester.addImport("phosphor", phosphor);
-
-    // App module (Elm-style architecture)
-    const app_mod = b.addModule("app", .{
-        .root_source_file = b.path("src/app.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    app_mod.addImport("thermite", thermite);
-    app_mod.addImport("phosphor", phosphor);
+    phosphor.addImport("phosphor", phosphor);
 
     // ============================================
     // Diagnostic Tools (built with default target)
@@ -105,13 +73,13 @@ pub fn build(b: *std.Build) void {
     };
 
     const examples = [_]Example{
-        .{ .name = "repl-demo", .path = "examples/repl_demo.zig", .deps = &.{ "app", "phosphor", "repl", "logview", "keytester" } },
-        .{ .name = "effect-demo", .path = "examples/effect_demo.zig", .deps = &.{ "app", "phosphor", "repl", "logview" } },
+        .{ .name = "repl-demo", .path = "examples/repl_demo.zig", .deps = &.{"phosphor"} },
+        .{ .name = "effect-demo", .path = "examples/effect_demo.zig", .deps = &.{"phosphor"} },
         .{ .name = "runtime-demo", .path = "examples/runtime_demo.zig", .deps = &.{"phosphor"} },
         // App architecture demos (Elm-style)
-        .{ .name = "mandelbrot", .path = "examples/mandelbrot.zig", .deps = &.{"app"} },
-        .{ .name = "sprites", .path = "examples/sprites.zig", .deps = &.{"app"} },
-        .{ .name = "hypercube", .path = "examples/hypercube.zig", .deps = &.{"app"} },
+        .{ .name = "mandelbrot", .path = "examples/mandelbrot.zig", .deps = &.{"phosphor"} },
+        .{ .name = "sprites", .path = "examples/sprites.zig", .deps = &.{"phosphor"} },
+        .{ .name = "hypercube", .path = "examples/hypercube.zig", .deps = &.{"phosphor"} },
         // Direct thermite API demos (low-level)
         .{ .name = "mandelbrot-thermite", .path = "examples/thermite/mandelbrot-thermite.zig", .deps = &.{"thermite"} },
         .{ .name = "sprites-thermite", .path = "examples/thermite/sprites-thermite.zig", .deps = &.{"thermite"} },
@@ -124,10 +92,6 @@ pub fn build(b: *std.Build) void {
     const modules = .{
         .{ "phosphor", phosphor },
         .{ "thermite", thermite },
-        .{ "repl", repl },
-        .{ "logview", logview },
-        .{ "keytester", keytester },
-        .{ "app", app_mod },
     };
 
     inline for (examples) |example| {
@@ -175,46 +139,7 @@ pub fn build(b: *std.Build) void {
     // });
     // test_step.dependOn(&b.addRunArtifact(terminal_state_tests).step);
 
-    // REPL widget tests - needs phosphor import for render_commands
-    const repl_test_mod = b.createModule(.{
-        .root_source_file = b.path("src/widgets/repl/repl.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    repl_test_mod.addImport("phosphor", phosphor);
-    const repl_tests = b.addTest(.{
-        .root_module = repl_test_mod,
-    });
-    test_step.dependOn(&b.addRunArtifact(repl_tests).step);
-
-    // Line buffer tests
-    const line_buffer_test_mod = b.createModule(.{
-        .root_source_file = b.path("src/widgets/repl/line_buffer.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const line_buffer_tests = b.addTest(.{
-        .root_module = line_buffer_test_mod,
-    });
-    test_step.dependOn(&b.addRunArtifact(line_buffer_tests).step);
-
-    // Layout system tests
-    const layout_test_mod = b.createModule(.{
-        .root_source_file = b.path("src/layout.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    layout_test_mod.addImport("render_commands", b.createModule(.{
-        .root_source_file = b.path("src/render_commands.zig"),
-        .target = target,
-        .optimize = optimize,
-    }));
-    const layout_tests = b.addTest(.{
-        .root_module = layout_test_mod,
-    });
-    test_step.dependOn(&b.addRunArtifact(layout_tests).step);
-
-    // Phosphor tests (pulls in runtime tests via refAllDecls)
+    // Phosphor tests (pulls in app, subs, effect, layout, runtime, and widget tests via refAllDecls)
     const phosphor_tests = b.addTest(.{
         .root_module = phosphor,
     });

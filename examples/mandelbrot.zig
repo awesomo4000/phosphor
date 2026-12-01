@@ -1,5 +1,5 @@
 const std = @import("std");
-const app = @import("app");
+const phosphor = @import("phosphor");
 
 // ============================================
 // Mandelbrot calculation
@@ -67,7 +67,7 @@ const zoom_targets = [_]ZoomTarget{
 // ============================================
 
 pub const Model = struct {
-    canvas: app.Canvas(Model) = .{ .render_fn = render },
+    canvas: phosphor.Canvas(Model) = .{ .render_fn = render },
 
     // Zoom state
     zoom: f64 = 3.0,
@@ -112,8 +112,8 @@ pub const Model = struct {
 
 pub const Msg = union(enum) {
     tick: f32,
-    key: app.Key,
-    resize: app.Size,
+    key: phosphor.Key,
+    resize: phosphor.Size,
 };
 
 // ============================================
@@ -124,7 +124,7 @@ pub fn init() Model {
     return .{};
 }
 
-pub fn update(model: *Model, msg: Msg, allocator: std.mem.Allocator) app.Effect(Msg) {
+pub fn update(model: *Model, msg: Msg, allocator: std.mem.Allocator) phosphor.Effect(Msg) {
     switch (msg) {
         .tick => |dt| {
             if (model.is_paused) return .none;
@@ -175,9 +175,6 @@ pub fn update(model: *Model, msg: Msg, allocator: std.mem.Allocator) app.Effect(
     return .none;
 }
 
-// Use wrap() to create key handler
-const onKey = app.wrap(Msg, .key);
-
 fn render(model: *Model) void {
     const width = model.canvas.width;
     const height = model.canvas.height;
@@ -208,19 +205,19 @@ fn render(model: *Model) void {
     model.last_black_pct = @as(f32, @floatFromInt(black_count)) / @as(f32, @floatFromInt(width * height));
 }
 
-pub fn view(model: *Model, ui: *app.Ui) *app.Node {
-    return ui.canvas(Model, Msg, .{
+pub fn view(model: *Model, ui: *phosphor.Ui) phosphor.LayoutNode {
+    return ui.canvas(Model, .{
         .buffer = &model.canvas,
         .ctx = model,
-        .on_key = onKey,
         .overlay_text = model.getStatusText(),
     });
 }
 
-pub fn subs(model: *Model) app.Subs {
+pub fn subs(model: *Model) phosphor.Subs(Msg) {
     return .{
-        .keyboard = true,
-        .animation_frame = !model.is_paused,
+        .keyboard = phosphor.wrap(Msg, .key),
+        .resize = phosphor.wrap(Msg, .resize),
+        .animation_frame = if (model.is_paused) null else phosphor.wrap(Msg, .tick),
     };
 }
 
@@ -229,5 +226,5 @@ pub fn subs(model: *Model) app.Subs {
 // ============================================
 
 pub fn main(proc: std.process.Init) !void {
-    try app.App(@This()).run(proc, .{ .backend = .thermite_threaded, .target_fps = 120 });
+    try phosphor.App(@This()).run(proc, .{ .backend = .thermite_threaded, .target_fps = 120 });
 }

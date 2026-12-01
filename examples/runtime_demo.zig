@@ -1,54 +1,53 @@
-/// Runtime Demo - Test the new queue-based threaded runtime
+/// Runtime Demo - Minimal TEA app demonstrating the unified Phosphor API
 ///
 /// This demo validates:
-/// - Input thread reads keys and pushes to queue
-/// - Main loop drains queue and calls update
-/// - Context provides time, frame, size
-/// - Effect.quit stops the runtime
-///
+/// - Single `@import("phosphor")` entry point
+/// - `Subs(Msg)` with `phosphor.wrap`
+/// - `Effect(Msg)` returning `.quit` on 'q' or Ctrl-C
+/// - `view() LayoutNode` returning layout trees directly
 const std = @import("std");
 const phosphor = @import("phosphor");
 
-const Runtime = phosphor.runtime.Runtime;
-const Context = phosphor.runtime.Context;
-const Effect = phosphor.runtime.Effect;
-const Key = phosphor.runtime.Key;
+const Effect = phosphor.Effect;
+const Subs = phosphor.Subs;
+const Ui = phosphor.Ui;
+const LayoutNode = phosphor.LayoutNode;
+const Key = phosphor.Key;
+const Size = phosphor.Size;
 
 // ─────────────────────────────────────────────────────────────
 // Model
 // ─────────────────────────────────────────────────────────────
 
-const Model = struct {
+pub const Model = struct {
     last_key: ?Key = null,
     key_count: u32 = 0,
-    start_time: i64 = 0,
+    size: Size = .{ .w = 80, .h = 24 },
 };
+
+pub fn init() Model {
+    return .{};
+}
 
 // ─────────────────────────────────────────────────────────────
 // Messages
 // ─────────────────────────────────────────────────────────────
 
-const Msg = union(enum) {
+pub const Msg = union(enum) {
     key: Key,
-    resize: phosphor.runtime.Size,
-    tick,
+    resize: Size,
 };
 
 // ─────────────────────────────────────────────────────────────
 // Update
 // ─────────────────────────────────────────────────────────────
 
-fn update(model: *Model, msg: Msg, ctx: Context) Effect {
-    if (model.start_time == 0) {
-        model.start_time = ctx.time_ms;
-    }
-
+pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
     switch (msg) {
         .key => |key| {
             model.last_key = key;
             model.key_count += 1;
 
-            // Quit on 'q' or Ctrl-C
             switch (key) {
                 .char => |c| {
                     if (c == 'q') return .quit;
@@ -58,92 +57,64 @@ fn update(model: *Model, msg: Msg, ctx: Context) Effect {
             }
         },
         .resize => |size| {
-            std.debug.print("Resize: {}x{}\n", .{ size.w, size.h });
+            model.size = size;
         },
-        .tick => {},
     }
 
     return .none;
 }
 
 // ─────────────────────────────────────────────────────────────
-// View (placeholder - just prints to stderr for now)
+// View
 // ─────────────────────────────────────────────────────────────
 
-fn view(model: *Model) phosphor.runtime.ViewResult {
-    // For now, just print to stderr (real rendering comes later)
-    if (model.last_key) |key| {
-        std.debug.print("\rKeys: {} Last: {s}        ", .{ model.key_count, @tagName(key) });
-    } else {
-        std.debug.print("\rPress keys (q to quit)...  ", .{});
-    }
-    return .{};
+pub fn view(model: *Model, ui: *Ui) LayoutNode {
+    const size_text = std.fmt.allocPrint(ui.ally, "{d}x{d}", .{ model.size.w, model.size.h }) catch "??x??";
+    const status = if (model.last_key) |key|
+        ui.textFmt("Keys pressed: {d} | Last key: {s}", .{ model.key_count, @tagName(key) })
+    else
+        ui.text("Press any key ('q' or Ctrl+C to quit)...");
+
+    return ui.vbox(.{
+        ui.justified("Phosphor Runtime Demo", size_text),
+        ui.separator(),
+        status,
+        ui.spacer(),
+    });
+}
+
+// ─────────────────────────────────────────────────────────────
+// Subscriptions
+// ─────────────────────────────────────────────────────────────
+
+pub fn subs(_: *Model) Subs(Msg) {
+    return .{
+        .keyboard = phosphor.wrap(Msg, .key),
+        .resize = phosphor.wrap(Msg, .resize),
+    };
 }
 
 // ─────────────────────────────────────────────────────────────
 // Main
 // ─────────────────────────────────────────────────────────────
 
-pub fn main(init: std.process.Init) !void {
-    std.debug.print("Runtime Demo - Press keys, 'q' to quit\n", .{});
-
-    var rt = Runtime(Msg).init(init.gpa, init.io, .{
+pub fn main(proc: std.process.Init) !void {
+    try phosphor.App(@This()).run(proc, .{
+        .backend = .thermite_threaded,
         .target_fps = 30,
-        .headless = false,
     });
-    defer rt.deinit();
-
-    var model = Model{};
-
-    try rt.run(&model, update, view);
-
-    std.debug.print("\nDone! Pressed {} keys\n", .{model.key_count});
 }
 
 // ─────────────────────────────────────────────────────────────
-// Tests (using headless mode)
+// Tests
 // ─────────────────────────────────────────────────────────────
 
-test "runtime demo: key injection" {
-    var rt = Runtime(Msg).init(std.testing.allocator, std.testing.io, .{ .headless = true });
-    defer rt.deinit();
+test "runtime demo: update counts keys and quits on q" {
+    var model = init();
 
-    var model = Model{};
+    try std.testing.expectEqual(Effect(Msg).none, update(&model, .{ .key = .{ .char = 'a' } }, std.testing.allocator));
+    try std.testing.expectEqual(Effect(Msg).none, update(&model, .{ .key = .{ .char = 'b' } }, std.testing.allocator));
+    try std.testing.expectEqual(@as(u32, 2), model.key_count);
 
-    // Inject some keys
-    rt.send(.{ .key = .{ .char = 'a' } });
-    rt.send(.{ .key = .{ .char = 'b' } });
-    rt.send(.{ .key = .{ .char = 'c' } });
-
-    // Step through them
-    _ = try rt.step(&model, update);
-
-    try std.testing.expectEqual(@as(u32, 3), model.key_count);
-    try std.testing.expectEqual(@as(u21, 'c'), model.last_key.?.char);
-}
-
-test "runtime demo: quit on q" {
-    var rt = Runtime(Msg).init(std.testing.allocator, std.testing.io, .{ .headless = true });
-    defer rt.deinit();
-
-    var model = Model{};
-
-    rt.send(.{ .key = .{ .char = 'q' } });
-
-    const should_continue = try rt.step(&model, update);
-
-    try std.testing.expect(!should_continue);
-}
-
-test "runtime demo: context has time" {
-    var rt = Runtime(Msg).init(std.testing.allocator, std.testing.io, .{ .headless = true });
-    defer rt.deinit();
-
-    rt.setTime(12345);
-
-    var model = Model{};
-    rt.send(.{ .key = .{ .char = 'x' } });
-    _ = try rt.step(&model, update);
-
-    try std.testing.expectEqual(@as(i64, 12345), model.start_time);
+    try std.testing.expectEqual(Effect(Msg).quit, update(&model, .{ .key = .{ .char = 'q' } }, std.testing.allocator));
 }

@@ -1,5 +1,51 @@
 const std = @import("std");
-const Key = @import("thermite").terminal.Key;
+const terminal = @import("thermite").terminal;
+const Key = terminal.Key;
+
+/// Mouse button (uses thermite.terminal definition when available)
+pub const MouseButton = if (@hasDecl(terminal, "MouseButton")) terminal.MouseButton else enum {
+    left,
+    middle,
+    right,
+    wheel_up,
+    wheel_down,
+    none,
+};
+
+/// Mouse event kind (uses thermite.terminal definition when available)
+pub const MouseKind = if (@hasDecl(terminal, "MouseKind")) terminal.MouseKind else enum {
+    press,
+    release,
+    drag,
+    move,
+    scroll,
+};
+
+/// Key/mouse modifiers (uses thermite.terminal definition when available)
+pub const Modifiers = if (@hasDecl(terminal, "Modifiers")) terminal.Modifiers else packed struct(u8) {
+    shift: bool = false,
+    alt: bool = false,
+    ctrl: bool = false,
+    _pad: u5 = 0,
+};
+
+/// Mouse event (uses thermite.terminal definition when available)
+pub const MouseEvent = if (@hasDecl(terminal, "MouseEvent")) terminal.MouseEvent else struct {
+    x: u16,
+    y: u16,
+    button: MouseButton,
+    kind: MouseKind,
+    mods: Modifiers = .{},
+};
+
+/// Widget-level subscription descriptor (legacy compatibility for widgets like Repl)
+pub const Sub = union(enum) {
+    keyboard,
+    focus,
+    tick_ms: u32,
+    paste,
+    resize,
+};
 
 /// Terminal size
 pub const Size = struct {
@@ -23,8 +69,10 @@ pub fn Subs(comptime Msg: type) type {
         /// Paste events (bracketed paste mode)
         paste: ?*const fn ([]const u8) Msg = null,
 
+        /// Mouse events - wrapper takes MouseEvent, returns Msg
+        mouse: ?*const fn (MouseEvent) Msg = null,
+
         // Future:
-        // mouse: ?*const fn (MouseEvent) Msg = null,
         // timer: ?*const fn (TimerId) Msg = null,
 
         const Self = @This();
@@ -92,4 +140,24 @@ test "subs keyboard wrapper" {
     // Test the wrapper works
     const msg = s.keyboard.?(.enter);
     try std.testing.expectEqual(Msg{ .key_pressed = .enter }, msg);
+}
+
+test "subs mouse wrapper" {
+    const Msg = union(enum) {
+        mouse: MouseEvent,
+        other,
+    };
+
+    const wrapper = struct {
+        fn wrap(ev: MouseEvent) Msg {
+            return .{ .mouse = ev };
+        }
+    }.wrap;
+
+    const s = Subs(Msg){ .mouse = wrapper };
+    try std.testing.expect(s.mouse != null);
+
+    const ev = MouseEvent{ .x = 10, .y = 5, .button = .left, .kind = .press };
+    const msg = s.mouse.?(ev);
+    try std.testing.expectEqual(Msg{ .mouse = ev }, msg);
 }
