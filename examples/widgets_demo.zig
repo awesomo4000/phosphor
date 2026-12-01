@@ -1113,6 +1113,13 @@ fn buildControlsTab(model: *Model, ui: *Ui) LayoutNode {
     });
 }
 
+fn brightenRgb(rgb: u32, delta: u8) u32 {
+    const r: u32 = @min(((rgb >> 16) & 0xFF) + delta, 0xFF);
+    const g: u32 = @min(((rgb >> 8) & 0xFF) + delta, 0xFF);
+    const b: u32 = @min((rgb & 0xFF) + delta, 0xFF);
+    return (r << 16) | (g << 8) | b;
+}
+
 fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
     const split_x = model.clampSplit(model.split_col);
@@ -1134,12 +1141,12 @@ fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
 
     const preview_title = std.fmt.allocPrint(ui.ally, "Preview · {s}", .{th.name}) catch "Preview";
 
-    // Keep solid non-bold │ glyph (bold breaks vertical box-drawing continuity in some fonts):
-    // subtle brighten on hover, brighter accent when actively dragging.
+    // Keep solid non-bold │ glyph in the same border hue:
+    // gentle brightness lift on hover, slightly brighter when actively dragging.
     const divider_style: Style = if (model.dragging_sizer)
-        .{ .fg = .{ .rgb = th.accent } }
+        .{ .fg = .{ .rgb = brightenRgb(th.border, 80) } }
     else if (model.hover_sizer)
-        .{ .fg = .{ .rgb = th.secondary } }
+        .{ .fg = .{ .rgb = brightenRgb(th.border, 38) } }
     else
         .{ .fg = .{ .rgb = th.border } };
 
