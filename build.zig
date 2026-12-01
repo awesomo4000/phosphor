@@ -73,6 +73,7 @@ pub fn build(b: *std.Build) void {
     };
 
     const examples = [_]Example{
+        .{ .name = "widgets-demo", .path = "examples/widgets_demo.zig", .deps = &.{"phosphor"} },
         .{ .name = "repl-demo", .path = "examples/repl_demo.zig", .deps = &.{"phosphor"} },
         .{ .name = "effect-demo", .path = "examples/effect_demo.zig", .deps = &.{"phosphor"} },
         .{ .name = "runtime-demo", .path = "examples/runtime_demo.zig", .deps = &.{"phosphor"} },
@@ -156,4 +157,16 @@ pub fn build(b: *std.Build) void {
         .root_module = thermite,
     });
     test_step.dependOn(&b.addRunArtifact(thermite_tests).step);
+
+    // Widgets showcase deterministic TestApp integration test
+    const widgets_demo_test_mod = b.createModule(.{
+        .root_source_file = b.path("examples/widgets_demo.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    widgets_demo_test_mod.addImport("phosphor", phosphor);
+    const widgets_demo_tests = b.addTest(.{
+        .root_module = widgets_demo_test_mod,
+    });
+    test_step.dependOn(&b.addRunArtifact(widgets_demo_tests).step);
 }
