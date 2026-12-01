@@ -16,6 +16,7 @@ const Effect = effect_mod.Effect;
 pub const List = struct {
     items: []const []const u8,
     selected: usize = 0,
+    hovered: ?usize = null,
     scroll_offset: usize = 0,
     /// Viewport height hint used for page_up / page_down / scroll clamping
     page_size: usize = 10,
@@ -23,15 +24,18 @@ pub const List = struct {
     prefix_selected: []const u8 = "> ",
     prefix_normal: []const u8 = "  ",
     style: Style = .{},
+    hover_style: Style = .{},
     highlight_style: Style = .{ .bold = true, .reverse = true },
 
     pub const Options = struct {
         selected: usize = 0,
+        hovered: ?usize = null,
         page_size: usize = 10,
         focused: bool = true,
         prefix_selected: []const u8 = "> ",
         prefix_normal: []const u8 = "  ",
         style: Style = .{},
+        hover_style: Style = .{},
         highlight_style: Style = .{ .bold = true, .reverse = true },
     };
 
@@ -46,12 +50,14 @@ pub const List = struct {
         return .{
             .items = items,
             .selected = clamped,
+            .hovered = opts.hovered,
             .scroll_offset = 0,
             .page_size = @max(opts.page_size, 1),
             .focused = opts.focused,
             .prefix_selected = opts.prefix_selected,
             .prefix_normal = opts.prefix_normal,
             .style = opts.style,
+            .hover_style = opts.hover_style,
             .highlight_style = opts.highlight_style,
         };
     }
@@ -187,8 +193,14 @@ pub const List = struct {
         const end = @min(start + visible_rows, self.items.len);
         for (start..end, 0..) |idx, row| {
             const is_selected = idx == self.selected;
+            const is_hovered = if (self.hovered) |h| h == idx else false;
             const prefix = if (is_selected) self.prefix_selected else self.prefix_normal;
-            const st = if (is_selected) self.highlight_style else self.style;
+            const st = if (is_selected)
+                self.highlight_style
+            else if (is_hovered)
+                self.hover_style
+            else
+                self.style;
             const has_style = !st.isEmpty();
 
             try commands.append(allocator, .{ .move_cursor = .{ .x = 0, .y = @intCast(row) } });
@@ -197,8 +209,24 @@ pub const List = struct {
             }
 
             const line = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, self.items[idx] });
-            const shown = line[0..@min(line.len, size.w)];
-            try commands.append(allocator, .{ .draw_text = .{ .text = shown } });
+            // Clip safely on UTF-8 codepoint boundary to size.w columns
+            var bytes: usize = 0;
+            var cols: usize = 0;
+            while (bytes < line.len and cols < size.w) {
+                const cp_len = std.unicode.utf8ByteSequenceLength(line[bytes]) catch 1;
+                if (bytes + cp_len > line.len) break;
+                bytes += cp_len;
+                cols += 1;
+            }
+            if (st.bg != null and cols < size.w) {
+                const pad = size.w - cols;
+                var padded = try allocator.alloc(u8, bytes + pad);
+                @memcpy(padded[0..bytes], line[0..bytes]);
+                @memset(padded[bytes..], ' ');
+                try commands.append(allocator, .{ .draw_text = .{ .text = padded } });
+            } else {
+                try commands.append(allocator, .{ .draw_text = .{ .text = line[0..bytes] } });
+            }
 
             if (has_style) {
                 try commands.append(allocator, .reset_attributes);

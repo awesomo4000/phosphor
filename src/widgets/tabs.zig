@@ -16,19 +16,23 @@ const Effect = effect_mod.Effect;
 pub const Tabs = struct {
     labels: []const []const u8,
     active: usize = 0,
+    hovered: ?usize = null,
     separator: []const u8 = " | ",
     wrap: bool = false,
     focused: bool = true,
     active_style: Style = .{ .bold = true, .underline = true },
+    hover_style: Style = .{},
     inactive_style: Style = .{ .dim = true },
     separator_style: Style = .{ .dim = true },
 
     pub const Options = struct {
         active: usize = 0,
+        hovered: ?usize = null,
         separator: []const u8 = " | ",
         wrap: bool = false,
         focused: bool = true,
         active_style: Style = .{ .bold = true, .underline = true },
+        hover_style: Style = .{},
         inactive_style: Style = .{ .dim = true },
         separator_style: Style = .{ .dim = true },
     };
@@ -43,13 +47,27 @@ pub const Tabs = struct {
         return .{
             .labels = labels,
             .active = clamped,
+            .hovered = opts.hovered,
             .separator = opts.separator,
             .wrap = opts.wrap,
             .focused = opts.focused,
             .active_style = opts.active_style,
+            .hover_style = opts.hover_style,
             .inactive_style = opts.inactive_style,
             .separator_style = opts.separator_style,
         };
+    }
+
+    /// Return the tab index at local column `x`, or null if outside/on a separator.
+    pub fn tabAtX(self: *const Tabs, x: u16) ?usize {
+        var cur: usize = 0;
+        for (self.labels, 0..) |label, i| {
+            if (i > 0) cur += self.separator.len;
+            const tab_w = label.len + 2; // " label "
+            if (x >= cur and x < cur + tab_w) return i;
+            cur += tab_w;
+        }
+        return null;
     }
 
     pub fn activeLabel(self: *const Tabs) ?[]const u8 {
@@ -166,7 +184,13 @@ pub const Tabs = struct {
 
             const tab_text = try std.fmt.allocPrint(allocator, " {s} ", .{label});
             const shown_len = @min(tab_text.len, max_w - x);
-            const st = if (i == self.active) self.active_style else self.inactive_style;
+            const is_hovered = if (self.hovered) |h| h == i else false;
+            const st = if (i == self.active)
+                self.active_style
+            else if (is_hovered)
+                self.hover_style
+            else
+                self.inactive_style;
             const has_style = !st.isEmpty();
 
             try commands.append(allocator, .{ .move_cursor = .{ .x = @intCast(x), .y = 0 } });

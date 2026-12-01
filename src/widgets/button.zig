@@ -16,18 +16,22 @@ const Effect = effect_mod.Effect;
 pub const Button = struct {
     label: []const u8,
     focused: bool = false,
+    hovered: bool = false,
     pressed: bool = false,
     disabled: bool = false,
     style: Style = .{},
+    hover_style: Style = .{ .bold = true },
     focused_style: Style = .{ .bold = true, .reverse = true },
     pressed_style: Style = .{ .bold = true, .underline = true, .reverse = true },
     disabled_style: Style = .{ .dim = true },
 
     pub const Options = struct {
         focused: bool = false,
+        hovered: bool = false,
         pressed: bool = false,
         disabled: bool = false,
         style: Style = .{},
+        hover_style: Style = .{ .bold = true },
         focused_style: Style = .{ .bold = true, .reverse = true },
         pressed_style: Style = .{ .bold = true, .underline = true, .reverse = true },
         disabled_style: Style = .{ .dim = true },
@@ -42,9 +46,11 @@ pub const Button = struct {
         return .{
             .label = label,
             .focused = opts.focused,
+            .hovered = opts.hovered,
             .pressed = opts.pressed,
             .disabled = opts.disabled,
             .style = opts.style,
+            .hover_style = opts.hover_style,
             .focused_style = opts.focused_style,
             .pressed_style = opts.pressed_style,
             .disabled_style = opts.disabled_style,
@@ -81,6 +87,7 @@ pub const Button = struct {
         if (self.disabled) return self.disabled_style;
         if (self.pressed) return self.pressed_style;
         if (self.focused) return self.focused_style;
+        if (self.hovered) return self.hover_style;
         return self.style;
     }
 
