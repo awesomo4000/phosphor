@@ -649,16 +649,8 @@ pub fn App(comptime Module: type) type {
                         }
                     }
 
-                    try renderer.renderDifferential();
-
-                    // Execute after-paint effect or position cursor from draw commands
-                    if (after_paint) |ap| {
-                        executeAfterPaint(io, ap, renderer.ttyfd, render_result.widget_positions);
-                    } else if (findCursorInCommands(render_result.commands)) |cursor| {
-                        var pos_buf: [32]u8 = undefined;
-                        const pos_seq = std.fmt.bufPrint(&pos_buf, "\x1b[{};{}H\x1b[?25h", .{ cursor.y + 1, cursor.x + 1 }) catch continue;
-                        thermite.terminal.writeAll(io, renderer.ttyfd, pos_seq) catch {};
-                    }
+                    const desired_cursor = resolveCursorTarget(after_paint, render_result.commands, render_result.widget_positions);
+                    try renderer.renderDifferentialWithCursor(desired_cursor);
                 }
 
                 // Frame pacing
@@ -863,15 +855,8 @@ pub fn App(comptime Module: type) type {
                         }
                     }
 
-                    try renderer.renderDifferential();
-
-                    if (after_paint) |ap| {
-                        executeAfterPaint(io, ap, renderer.ttyfd, render_result.widget_positions);
-                    } else if (findCursorInCommands(render_result.commands)) |cursor| {
-                        var pos_buf: [32]u8 = undefined;
-                        const pos_seq = std.fmt.bufPrint(&pos_buf, "\x1b[{};{}H\x1b[?25h", .{ cursor.y + 1, cursor.x + 1 }) catch continue;
-                        thermite.terminal.writeAll(io, renderer.ttyfd, pos_seq) catch {};
-                    }
+                    const desired_cursor = resolveCursorTarget(after_paint, render_result.commands, render_result.widget_positions);
+                    try renderer.renderDifferentialWithCursor(desired_cursor);
                 }
 
                 // Frame pacing
@@ -1057,34 +1042,40 @@ pub fn App(comptime Module: type) type {
             return processEffects(&effects, model, allocator, &after_paint);
         }
 
-        /// Execute after-paint effect (cursor positioning, etc.)
-        /// widget_positions is used to resolve Effect.set_cursor coordinates
-        fn executeAfterPaint(io: Io, ap: Effect(Msg).AfterPaint, fd: i32, widget_positions: []const WidgetPosition) void {
-            switch (ap) {
-                .set_cursor => |c| {
-                    var abs_x: u16 = c.x;
-                    var abs_y: u16 = c.y;
-
-                    // Find widget in position map and add screen offset
-                    for (widget_positions) |wp| {
-                        if (wp.widget_ptr == c.widget) {
-                            abs_x = wp.bounds.x + c.x;
-                            abs_y = wp.bounds.y + c.y;
-                            break;
+        /// Resolve the desired terminal cursor target for this frame from after-paint effects
+        /// or draw commands. Returns null when the cursor should be hidden.
+        fn resolveCursorTarget(
+            after_paint: ?Effect(Msg).AfterPaint,
+            commands: []const DrawCommand,
+            widget_positions: []const WidgetPosition,
+        ) ?thermite.Renderer.CursorTarget {
+            if (after_paint) |ap| {
+                switch (ap) {
+                    .set_cursor => |c| {
+                        var abs_x: u16 = c.x;
+                        var abs_y: u16 = c.y;
+                        for (widget_positions) |wp| {
+                            if (wp.widget_ptr == c.widget) {
+                                abs_x = wp.bounds.x + c.x;
+                                abs_y = wp.bounds.y + c.y;
+                                break;
+                            }
                         }
-                    }
-
-                    var buf: [32]u8 = undefined;
-                    const seq = std.fmt.bufPrint(&buf, "\x1b[{};{}H\x1b[?25h", .{ abs_y + 1, abs_x + 1 }) catch return;
-                    thermite.terminal.writeAll(io, fd, seq) catch {};
-                },
-                .show_cursor => {
-                    thermite.terminal.writeAll(io, fd, "\x1b[?25h") catch {};
-                },
-                .hide_cursor => {
-                    thermite.terminal.writeAll(io, fd, "\x1b[?25l") catch {};
-                },
+                        return .{ .x = abs_x, .y = abs_y };
+                    },
+                    .hide_cursor => return null,
+                    .show_cursor => {
+                        if (findCursorInCommands(commands)) |cursor| {
+                            return .{ .x = cursor.x, .y = cursor.y };
+                        }
+                        return .{ .x = 0, .y = 0 };
+                    },
+                }
             }
+            if (findCursorInCommands(commands)) |cursor| {
+                return .{ .x = cursor.x, .y = cursor.y };
+            }
+            return null;
         }
 
         const CursorPos = struct { x: u16, y: u16 };

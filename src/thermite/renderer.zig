@@ -25,6 +25,15 @@ pub const Renderer = struct {
     force_full_render: bool = false,
     /// Detected terminal capabilities
     caps: Capabilities = .{},
+    /// Tracked terminal cursor state (avoids redundant show/hide and cursor flash on redraw)
+    cursor_visible: bool = false,
+    cursor_x: u16 = 0,
+    cursor_y: u16 = 0,
+
+    pub const CursorTarget = struct {
+        x: u16,
+        y: u16,
+    };
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) !*Renderer {
         const timer = @import("startup_timer");
@@ -283,6 +292,12 @@ pub const Renderer = struct {
     /// Build differential escape sequences into self.output_buffer without writing to ttyfd.
     /// Does not modify front_plane or force_full_render (caller handles flush + commit).
     pub fn buildDifferentialBuffer(self: *Renderer) !void {
+        try self.buildDifferentialBufferWithCursor(null);
+    }
+
+    /// Build differential escape sequences with atomic cursor hide/restore so the terminal
+    /// cursor never flashes across updated cells during mouse movement or animations.
+    pub fn buildDifferentialBufferWithCursor(self: *Renderer, target_cursor: ?CursorTarget) !void {
         self.output_buffer.clearRetainingCapacity();
         const writer: OutputWriter = .{ .list = &self.output_buffer, .gpa = self.allocator };
 
@@ -300,9 +315,19 @@ pub const Renderer = struct {
         // Begin synchronized output mode AFTER clear screen (reduces flicker)
         // Only use for incremental updates, not full redraws
         const use_sync = self.caps.synchronized_output and !force_full;
+        const header_start = self.output_buffer.items.len;
         if (use_sync) {
             try writer.writeAll("\x1b[?2026h");
         }
+
+        // Hide cursor before writing cells if it was previously visible, preventing
+        // cursor flashing/jumping across updated cells (especially inside tmux).
+        var hid_cursor_for_frame = false;
+        if (self.cursor_visible) {
+            try writer.writeAll(terminal.HIDE_CURSOR);
+            hid_cursor_for_frame = true;
+        }
+        const cells_start = self.output_buffer.items.len;
 
         var current_fg: ?u32 = null;
         var current_bg: ?u32 = null;
@@ -414,6 +439,8 @@ pub const Renderer = struct {
             }
         }
 
+        const cells_changed = self.output_buffer.items.len > cells_start;
+
         // Reset attributes at end of frame if any were left active
         if (current_attrs) |attrs| {
             if (!attrs.isDefault()) {
@@ -421,16 +448,45 @@ pub const Renderer = struct {
             }
         }
 
+        // Atomically position/show or hide the cursor before closing synchronized output.
+        const cursor_changed = if (target_cursor) |tc|
+            (!self.cursor_visible or self.cursor_x != tc.x or self.cursor_y != tc.y)
+        else
+            self.cursor_visible;
+
+        if (!cells_changed and !cursor_changed and !force_full) {
+            // Nothing changed on screen or cursor: discard sync/hide preamble and emit 0 bytes.
+            self.output_buffer.shrinkRetainingCapacity(header_start);
+            return;
+        }
+
+        if (target_cursor) |tc| {
+            try writer.print("\x1b[{};{}H", .{ tc.y + 1, tc.x + 1 });
+            if (!self.cursor_visible or hid_cursor_for_frame) {
+                try writer.writeAll(terminal.SHOW_CURSOR);
+            }
+            self.cursor_visible = true;
+            self.cursor_x = tc.x;
+            self.cursor_y = tc.y;
+        } else {
+            self.cursor_visible = false;
+        }
+
         // End synchronized output mode (tells terminal to display the frame)
         // Only if we started it (not used for force_full redraws)
-        if (self.caps.synchronized_output and !force_full) {
+        if (use_sync) {
             try writer.writeAll("\x1b[?2026l");
         }
     }
 
     /// Render only the differences between front and back buffers
     pub fn renderDifferential(self: *Renderer) !void {
-        try self.buildDifferentialBuffer();
+        try self.renderDifferentialWithCursor(null);
+    }
+
+    /// Render only the differences between front and back buffers, atomically updating cursor state.
+    pub fn renderDifferentialWithCursor(self: *Renderer, target_cursor: ?CursorTarget) !void {
+        try self.buildDifferentialBufferWithCursor(target_cursor);
 
         // Write to terminal
         if (self.output_buffer.items.len > 0) {
