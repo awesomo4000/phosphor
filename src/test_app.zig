@@ -577,6 +577,38 @@ pub fn TestApp(comptime Module: type) type {
     };
 }
 
+const VISUAL_RESTORE_SEQ = "\x1b[?2026l\x1b[0m\x1b[?25h\r\n";
+var visual_signals_installed: bool = false;
+
+fn visualCleanupSignalHandler(sig: std.posix.SIG) callconv(.c) void {
+    const fd = std.c.open("/dev/tty", .{ .ACCMODE = .WRONLY }, @as(std.posix.mode_t, 0));
+    if (fd >= 0) {
+        _ = std.posix.system.write(fd, VISUAL_RESTORE_SEQ, VISUAL_RESTORE_SEQ.len);
+        _ = std.c.close(fd);
+    }
+    var act = std.posix.Sigaction{
+        .handler = .{ .handler = std.posix.SIG.DFL },
+        .mask = std.posix.sigemptyset(),
+        .flags = 0,
+    };
+    _ = std.posix.sigaction(sig, &act, null);
+    _ = std.posix.raise(sig) catch {};
+}
+
+fn ensureVisualSignalCleanup() void {
+    if (visual_signals_installed) return;
+    visual_signals_installed = true;
+    var act = std.posix.Sigaction{
+        .handler = .{ .handler = visualCleanupSignalHandler },
+        .mask = std.posix.sigemptyset(),
+        .flags = 0,
+    };
+    _ = std.posix.sigaction(std.posix.SIG.INT, &act, null);
+    _ = std.posix.sigaction(std.posix.SIG.TERM, &act, null);
+    _ = std.posix.sigaction(std.posix.SIG.HUP, &act, null);
+    _ = std.posix.sigaction(std.posix.SIG.ABRT, &act, null);
+}
+
 /// Headed visual test output: when `PHOSPHOR_VISUAL_TEST=1` is set in the environment,
 /// renders the `MemoryBackend` cell grid directly to `/dev/tty` with 24-bit RGB colors
 /// and sleeps `PHOSPHOR_VISUAL_DELAY_MS` (default 45ms) so you can watch tests run live!
@@ -584,6 +616,8 @@ fn visualPresentIfEnabled(backend: *const MemoryBackend, frame: u64, time_ms: i6
     const enabled_ptr = std.c.getenv("PHOSPHOR_VISUAL_TEST") orelse return;
     const enabled = std.mem.span(enabled_ptr);
     if (enabled.len == 0 or std.mem.eql(u8, enabled, "0")) return;
+
+    ensureVisualSignalCleanup();
 
     const delay_ms: u64 = blk: {
         const dp = std.c.getenv("PHOSPHOR_VISUAL_DELAY_MS") orelse break :blk 45;
@@ -673,8 +707,7 @@ fn visualCleanupIfEnabled() void {
     if (fd < 0) return;
     defer _ = std.c.close(fd);
 
-    const restore = "\x1b[0m\x1b[?25h\r\n";
-    _ = std.posix.system.write(fd, restore, restore.len);
+    _ = std.posix.system.write(fd, VISUAL_RESTORE_SEQ, VISUAL_RESTORE_SEQ.len);
 }
 
 // ─────────────────────────────────────────────────────────────
