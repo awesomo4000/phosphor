@@ -7,6 +7,7 @@ const effect_mod = @import("effect.zig");
 const subs_mod = @import("subs.zig");
 const render_commands = @import("render_commands.zig");
 const hit_test = @import("hit_test.zig");
+const thermite = @import("thermite");
 const Separator = @import("widgets/separator.zig").Separator;
 
 pub const MemoryBackend = backend_mod.MemoryBackend;
@@ -322,6 +323,10 @@ pub fn TestApp(comptime Module: type) type {
             self.pending_after_paint.clearRetainingCapacity();
 
             self.frame_count += 1;
+
+            // Optional headed/visual test mode: set PHOSPHOR_VISUAL_TEST=1 to watch
+            // TestApp frames play live in a terminal/tmux pane!
+            visualPresentIfEnabled(&self.backend, self.frame_count, self.time_ms, arena);
         }
 
         // ─────────────────────────────────────────────────────────────
@@ -569,6 +574,93 @@ pub fn TestApp(comptime Module: type) type {
             return null;
         }
     };
+}
+
+/// Headed visual test output: when `PHOSPHOR_VISUAL_TEST=1` is set in the environment,
+/// renders the `MemoryBackend` cell grid directly to `/dev/tty` with 24-bit RGB colors
+/// and sleeps `PHOSPHOR_VISUAL_DELAY_MS` (default 45ms) so you can watch tests run live!
+fn visualPresentIfEnabled(backend: *const MemoryBackend, frame: u64, time_ms: i64, arena: Allocator) void {
+    const enabled_ptr = std.c.getenv("PHOSPHOR_VISUAL_TEST") orelse return;
+    const enabled = std.mem.span(enabled_ptr);
+    if (enabled.len == 0 or std.mem.eql(u8, enabled, "0")) return;
+
+    const delay_ms: u64 = blk: {
+        const dp = std.c.getenv("PHOSPHOR_VISUAL_DELAY_MS") orelse break :blk 45;
+        break :blk std.fmt.parseInt(u64, std.mem.span(dp), 10) catch 45;
+    };
+
+    const fd = std.c.open("/dev/tty", .{ .ACCMODE = .WRONLY }, @as(std.posix.mode_t, 0));
+    if (fd < 0) return;
+    defer _ = std.c.close(fd);
+
+    const tty_w: u32, const tty_h: u32 = if (thermite.terminal.getCurrentSize(fd)) |s|
+        .{ s.width, s.height }
+    else
+        .{ 120, 40 };
+    const max_w: u16 = @intCast(@min(@as(u32, backend.width), tty_w));
+    const max_h: u16 = @intCast(@min(@as(u32, backend.height), tty_h -| 1));
+
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(arena, "\x1b[?2026h\x1b[?25l\x1b[0m\x1b[H\x1b[2J") catch return;
+
+    // 1-line headed test HUD
+    const hud = std.fmt.allocPrint(
+        arena,
+        "\x1b[38;2;51;255;136m\x1b[1m[VISUAL TEST]\x1b[0m frame #{d}  ·  virtual {d}x{d}  ·  t={d}ms\x1b[K\r\n",
+        .{ frame, backend.width, backend.height, time_ms },
+    ) catch return;
+    out.appendSlice(arena, hud) catch return;
+
+    for (0..max_h) |y| {
+        if (y > 0) out.appendSlice(arena, "\x1b[0m\r\n") catch return;
+        for (0..max_w) |x| {
+            const cell = backend.cells[y][x];
+            if (cell.wide_continuation) continue;
+
+            out.appendSlice(arena, "\x1b[0m") catch return;
+            if (cell.bold) out.appendSlice(arena, "\x1b[1m") catch return;
+            if (cell.dim) out.appendSlice(arena, "\x1b[2m") catch return;
+            if (cell.italic) out.appendSlice(arena, "\x1b[3m") catch return;
+            if (cell.underline) out.appendSlice(arena, "\x1b[4m") catch return;
+            if (cell.reverse) out.appendSlice(arena, "\x1b[7m") catch return;
+
+            if (cell.fg != thermite.DEFAULT_COLOR) {
+                const r: u8 = @intCast((cell.fg >> 16) & 0xFF);
+                const g: u8 = @intCast((cell.fg >> 8) & 0xFF);
+                const b: u8 = @intCast(cell.fg & 0xFF);
+                const s = std.fmt.allocPrint(arena, "\x1b[38;2;{d};{d};{d}m", .{ r, g, b }) catch return;
+                out.appendSlice(arena, s) catch return;
+            }
+            if (cell.bg != thermite.DEFAULT_COLOR) {
+                const r: u8 = @intCast((cell.bg >> 16) & 0xFF);
+                const g: u8 = @intCast((cell.bg >> 8) & 0xFF);
+                const b: u8 = @intCast(cell.bg & 0xFF);
+                const s = std.fmt.allocPrint(arena, "\x1b[48;2;{d};{d};{d}m", .{ r, g, b }) catch return;
+                out.appendSlice(arena, s) catch return;
+            }
+
+            var utf8: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cell.char, &utf8) catch 0;
+            if (n > 0) out.appendSlice(arena, utf8[0..n]) catch return;
+        }
+    }
+
+    out.appendSlice(arena, "\x1b[0m\x1b[?2026l") catch return;
+
+    var written: usize = 0;
+    while (written < out.items.len) {
+        const rc = std.posix.system.write(fd, out.items[written..].ptr, out.items.len - written);
+        if (rc <= 0) break;
+        written += @intCast(rc);
+    }
+
+    if (delay_ms > 0) {
+        var ts = std.c.timespec{
+            .sec = @intCast(delay_ms / 1000),
+            .nsec = @intCast((delay_ms % 1000) * 1_000_000),
+        };
+        _ = std.c.nanosleep(&ts, null);
+    }
 }
 
 // ─────────────────────────────────────────────────────────────

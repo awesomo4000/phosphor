@@ -207,5 +207,12 @@ pub fn build(b: *std.Build) void {
     const widgets_demo_tests = b.addTest(.{
         .root_module = widgets_demo_test_mod,
     });
-    test_step.dependOn(&b.addRunArtifact(widgets_demo_tests).step);
+    const run_widgets_demo_tests = b.addRunArtifact(widgets_demo_tests);
+    test_step.dependOn(&run_widgets_demo_tests.step);
+
+    // Visual headed test mode: watch TestApp play out live in a terminal/tmux pane
+    const run_visual = b.addRunArtifact(widgets_demo_tests);
+    run_visual.setEnvironmentVariable("PHOSPHOR_VISUAL_TEST", "1");
+    run_visual.has_side_effects = true;
+    b.step("test-visual", "Run widgets_demo TestApp tests visually in the terminal").dependOn(&run_visual.step);
 }
