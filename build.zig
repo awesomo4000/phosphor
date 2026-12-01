@@ -73,6 +73,33 @@ pub fn build(b: *std.Build) void {
     phosphor_dev.root_module.addImport("phosphor", phosphor);
     b.installArtifact(phosphor_dev);
 
+    // Stage 2 & 3: Handmade-Hero .dylib Hot-Reload Host + Time-Travel Debugger
+    const phosphor_hot = b.addExecutable(.{
+        .name = "phosphor-hot",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/hot_host.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    phosphor_hot.root_module.addImport("phosphor", phosphor);
+    phosphor_hot.root_module.addImport("thermite", thermite);
+    b.installArtifact(phosphor_hot);
+
+    // Hot-reloadable dynamic library for widgets-demo (zig build widgets-hot)
+    const widgets_hot_lib = b.addLibrary(.{
+        .linkage = .dynamic,
+        .name = "widgets-hot",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/widgets_hot.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    widgets_hot_lib.root_module.addImport("phosphor", phosphor);
+    const install_widgets_hot = b.addInstallArtifact(widgets_hot_lib, .{});
+    b.step("widgets-hot", "Build hot-reloadable widgets-demo shared library").dependOn(&install_widgets_hot.step);
+
     // ============================================
     // Examples
     // ============================================

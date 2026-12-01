@@ -52,8 +52,10 @@ pub const HitResult = hit_test.HitResult;
 pub const test_app = @import("test_app.zig");
 pub const TestApp = test_app.TestApp;
 
-// Live reload (Stage 1: ZON state snapshot + SIGUSR1)
+// Live reload (Stage 1: ZON state snapshot + SIGUSR1, Stage 2/3: dylib hot-reload + time-travel)
 pub const live_reload = @import("live_reload.zig");
+pub const hot_reload = @import("hot_reload.zig");
+pub const HotApp = hot_reload.HotApp;
 
 // Backend abstraction (imperative shell)
 pub const backend = @import("backend.zig");
@@ -137,6 +139,7 @@ test {
     _ = hit_test;
     _ = test_app;
     _ = live_reload;
+    _ = hot_reload;
     _ = render_commands;
     _ = widgets;
 }
