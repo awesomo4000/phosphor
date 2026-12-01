@@ -313,6 +313,7 @@ fn translateCommands(commands: []DrawCommand, offset_x: u16, offset_y: u16) void
             // These commands don't have positions
             .draw_text,
             .set_color,
+            .set_style,
             .reset_attributes,
             .clear_screen,
             .clear_line,
