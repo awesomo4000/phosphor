@@ -19,6 +19,7 @@ pub const DrawCommand = union(enum) {
         style: LineStyle,
     },
     set_color: struct { fg: ?Color, bg: ?Color },
+    set_style: Style,
     reset_attributes,
     clear_screen,
     clear_line,
@@ -66,15 +67,97 @@ pub const Color = enum(u8) {
     white = 15,
 };
 
+/// Sentinel value matching thermite.DEFAULT_COLOR ("use terminal's default color")
+pub const DEFAULT_COLOR_U32: u32 = 0xFFFFFFFF;
+
+/// Rich color value supporting terminal default, 24-bit RGB, or 16-color ANSI palette
+pub const StyleColor = union(enum) {
+    default,
+    rgb: u32,
+    ansi: Color,
+
+    pub fn fromRgb(r: u8, g: u8, b: u8) StyleColor {
+        return .{ .rgb = (@as(u32, r) << 16) | (@as(u32, g) << 8) | @as(u32, b) };
+    }
+
+    pub fn toU32(self: StyleColor) u32 {
+        return switch (self) {
+            .default => DEFAULT_COLOR_U32,
+            .rgb => |v| v & 0x00FFFFFF,
+            .ansi => |c| switch (c) {
+                .black => 0x000000,
+                .blue => 0x0000AA,
+                .green => 0x00AA00,
+                .cyan => 0x00AAAA,
+                .red => 0xAA0000,
+                .magenta => 0xAA00AA,
+                .brown => 0xAA5500,
+                .light_gray => 0xAAAAAA,
+                .dark_gray => 0x555555,
+                .light_blue => 0x5555FF,
+                .light_green => 0x55FF55,
+                .light_cyan => 0x55FFFF,
+                .light_red => 0xFF5555,
+                .light_magenta => 0xFF55FF,
+                .yellow => 0xFFFF55,
+                .white => 0xFFFFFF,
+            },
+        };
+    }
+};
+
+/// Rich text/cell style combining foreground/background colors and SGR attributes
+pub const Style = struct {
+    fg: ?StyleColor = null,
+    bg: ?StyleColor = null,
+    bold: bool = false,
+    dim: bool = false,
+    italic: bool = false,
+    underline: bool = false,
+    reverse: bool = false,
+
+    pub fn isEmpty(self: Style) bool {
+        return self.fg == null and
+            self.bg == null and
+            !self.bold and
+            !self.dim and
+            !self.italic and
+            !self.underline and
+            !self.reverse;
+    }
+};
+
 /// Convert widgets to draw commands (pure function)
 pub fn widgetToCommands(widget: anytype, allocator: std.mem.Allocator) ![]DrawCommand {
     _ = widget;
-    var commands = std.ArrayList(DrawCommand).init(allocator);
-    errdefer commands.deinit();
-    
+    var commands: std.ArrayListUnmanaged(DrawCommand) = .empty;
+    errdefer commands.deinit(allocator);
+
     // This will be expanded to handle different widget types
     // For now, just a placeholder
-    try commands.append(.clear_screen);
-    
-    return commands.toOwnedSlice();
+    try commands.append(allocator, .clear_screen);
+
+    return commands.toOwnedSlice(allocator);
+}
+
+test "StyleColor conversions" {
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), (StyleColor{ .default = {} }).toU32());
+    try std.testing.expectEqual(@as(u32, 0x123456), StyleColor.fromRgb(0x12, 0x34, 0x56).toU32());
+    try std.testing.expectEqual(@as(u32, 0xFF5555), (StyleColor{ .ansi = .light_red }).toU32());
+    try std.testing.expectEqual(@as(u32, 0xFFFFFF), (StyleColor{ .ansi = .white }).toU32());
+}
+
+test "Style defaults and DrawCommand.set_style" {
+    const empty_style: Style = .{};
+    try std.testing.expect(empty_style.isEmpty());
+
+    const bold_red: Style = .{
+        .fg = StyleColor.fromRgb(255, 0, 0),
+        .bold = true,
+    };
+    try std.testing.expect(!bold_red.isEmpty());
+
+    const cmd: DrawCommand = .{ .set_style = bold_red };
+    try std.testing.expect(cmd == .set_style);
+    try std.testing.expect(cmd.set_style.bold);
 }

@@ -248,8 +248,42 @@ pub const Renderer = struct {
         self.swapBuffers();
     }
 
-    /// Render only the differences between front and back buffers
-    pub fn renderDifferential(self: *Renderer) !void {
+    /// Emit combined SGR sequence for all enabled attributes (e.g. "\x1b[1;4m").
+    /// Emits nothing if no attributes are enabled.
+    fn writeAttrCodes(writer: anytype, attrs: Cell.Attrs) !void {
+        if (attrs.isDefault()) return;
+
+        try writer.writeAll("\x1b[");
+        var first = true;
+        if (attrs.bold) {
+            try writer.writeByte('1');
+            first = false;
+        }
+        if (attrs.dim) {
+            if (!first) try writer.writeByte(';');
+            try writer.writeByte('2');
+            first = false;
+        }
+        if (attrs.italic) {
+            if (!first) try writer.writeByte(';');
+            try writer.writeByte('3');
+            first = false;
+        }
+        if (attrs.underline) {
+            if (!first) try writer.writeByte(';');
+            try writer.writeByte('4');
+            first = false;
+        }
+        if (attrs.reverse) {
+            if (!first) try writer.writeByte(';');
+            try writer.writeByte('7');
+        }
+        try writer.writeByte('m');
+    }
+
+    /// Build differential escape sequences into self.output_buffer without writing to ttyfd.
+    /// Does not modify front_plane or force_full_render (caller handles flush + commit).
+    pub fn buildDifferentialBuffer(self: *Renderer) !void {
         self.output_buffer.clearRetainingCapacity();
         const writer: OutputWriter = .{ .list = &self.output_buffer, .gpa = self.allocator };
 
@@ -273,6 +307,7 @@ pub const Renderer = struct {
 
         var current_fg: ?u32 = null;
         var current_bg: ?u32 = null;
+        var current_attrs: ?Cell.Attrs = null;
         var cursor_moved = false;
 
         for (0..self.term_height) |y| {
@@ -309,6 +344,38 @@ pub const Renderer = struct {
                     if (!cursor_moved or force_full) {
                         try writer.print("\x1b[{};{}H", .{ y + 1, x + 1 });
                         cursor_moved = true;
+                    }
+
+                    // Update SGR text attributes before colors so any reset (\x1b[0m)
+                    // cleanly triggers re-emission of fg/bg below.
+                    if (current_attrs == null or !current_attrs.?.eql(cell.attrs)) {
+                        const need_reset = if (current_attrs) |prev|
+                            (prev.bold and !cell.attrs.bold) or
+                                (prev.dim and !cell.attrs.dim) or
+                                (prev.italic and !cell.attrs.italic) or
+                                (prev.underline and !cell.attrs.underline) or
+                                (prev.reverse and !cell.attrs.reverse)
+                        else
+                            !force_full and !cell.attrs.isDefault();
+
+                        if (need_reset) {
+                            try writer.writeAll("\x1b[0m");
+                            // \x1b[0m resets fg and bg to terminal defaults
+                            current_fg = DEFAULT_COLOR;
+                            current_bg = DEFAULT_COLOR;
+                            try writeAttrCodes(writer, cell.attrs);
+                        } else {
+                            const prev = current_attrs orelse Cell.Attrs{};
+                            const added = Cell.Attrs{
+                                .bold = cell.attrs.bold and !prev.bold,
+                                .dim = cell.attrs.dim and !prev.dim,
+                                .italic = cell.attrs.italic and !prev.italic,
+                                .underline = cell.attrs.underline and !prev.underline,
+                                .reverse = cell.attrs.reverse and !prev.reverse,
+                            };
+                            try writeAttrCodes(writer, added);
+                        }
+                        current_attrs = cell.attrs;
                     }
 
                     // Update colors - use terminal defaults for DEFAULT_COLOR
@@ -348,11 +415,23 @@ pub const Renderer = struct {
             }
         }
 
+        // Reset attributes at end of frame if any were left active
+        if (current_attrs) |attrs| {
+            if (!attrs.isDefault()) {
+                try writer.writeAll("\x1b[0m");
+            }
+        }
+
         // End synchronized output mode (tells terminal to display the frame)
         // Only if we started it (not used for force_full redraws)
         if (self.caps.synchronized_output and !force_full) {
             try writer.writeAll("\x1b[?2026l");
         }
+    }
+
+    /// Render only the differences between front and back buffers
+    pub fn renderDifferential(self: *Renderer) !void {
+        try self.buildDifferentialBuffer();
 
         // Write to terminal
         if (self.output_buffer.items.len > 0) {
@@ -534,4 +613,84 @@ test "Renderer double buffering" {
     // Verify swap worked
     try testing.expect(new_front.getCell(0, 0).?.ch == 'B');
     try testing.expect(new_back.getCell(0, 0).?.ch == 'F');
+}
+
+fn makeTestRenderer(allocator: std.mem.Allocator, w: u32, h: u32) !Renderer {
+    const front = try Plane.init(allocator, w, h);
+    errdefer front.deinit();
+    const back = try Plane.init(allocator, w, h);
+    errdefer back.deinit();
+    return .{
+        .front_plane = front,
+        .back_plane = back,
+        .ttyfd = -1,
+        .io = undefined,
+        .term_width = w,
+        .term_height = h,
+        .allocator = allocator,
+        .output_buffer = .empty,
+        .first_frame = false,
+        .force_full_render = false,
+        .caps = .{ .color = .truecolor, .synchronized_output = false },
+    };
+}
+
+fn deinitTestRenderer(r: *Renderer) void {
+    r.front_plane.deinit();
+    r.back_plane.deinit();
+    r.output_buffer.deinit(r.allocator);
+}
+
+test "Renderer SGR attributes emit and reset without disrupting fg/bg" {
+    const allocator = testing.allocator;
+    var r = try makeTestRenderer(allocator, 6, 1);
+    defer deinitTestRenderer(&r);
+
+    // Cell 0: bold + red fg
+    r.back_plane.setCell(0, 0, .{ .ch = 'A', .fg = 0xFF0000, .bg = DEFAULT_COLOR, .attrs = .{ .bold = true } });
+    // Cell 1: bold + underline + same red fg (only adds underline, keeps red fg)
+    r.back_plane.setCell(1, 0, .{ .ch = 'B', .fg = 0xFF0000, .bg = DEFAULT_COLOR, .attrs = .{ .bold = true, .underline = true } });
+    // Cell 2: underline only + same red fg (turns off bold -> resets and re-emits underline + red fg)
+    r.back_plane.setCell(2, 0, .{ .ch = 'C', .fg = 0xFF0000, .bg = DEFAULT_COLOR, .attrs = .{ .underline = true } });
+    // Cell 3: italic + reverse + dim + blue bg
+    r.back_plane.setCell(3, 0, .{ .ch = 'D', .fg = DEFAULT_COLOR, .bg = 0x0000FF, .attrs = .{ .dim = true, .italic = true, .reverse = true } });
+    // Cell 4: plain default cell (turns off all attrs)
+    r.back_plane.setCell(4, 0, .{ .ch = 'E', .fg = DEFAULT_COLOR, .bg = DEFAULT_COLOR, .attrs = .{} });
+
+    try r.buildDifferentialBuffer();
+    const out = r.output_buffer.items;
+
+    // Cell 0: bold + red fg
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[1m\x1b[38;2;255;0;0mA") != null);
+    // Cell 1: adds underline only (no reset, no duplicate red fg)
+    try testing.expect(std.mem.indexOf(u8, out, "A\x1b[4mB") != null);
+    // Cell 2: resets, re-emits underline and red fg
+    try testing.expect(std.mem.indexOf(u8, out, "B\x1b[0m\x1b[4m\x1b[38;2;255;0;0mC") != null);
+    // Cell 3: resets, emits dim+italic+reverse (2;3;7) and blue bg
+    try testing.expect(std.mem.indexOf(u8, out, "C\x1b[0m\x1b[2;3;7m\x1b[48;2;0;0;255mD") != null);
+    // Cell 4: resets to default
+    try testing.expect(std.mem.indexOf(u8, out, "D\x1b[0mE") != null);
+}
+
+test "Renderer force_full preserves Ghostty invariants" {
+    const allocator = testing.allocator;
+    var r = try makeTestRenderer(allocator, 2, 2);
+    defer deinitTestRenderer(&r);
+    r.first_frame = true;
+    r.caps.synchronized_output = true;
+
+    r.back_plane.setCell(0, 0, .{ .ch = 'X', .fg = DEFAULT_COLOR, .bg = DEFAULT_COLOR });
+
+    try r.buildDifferentialBuffer();
+    const out = r.output_buffer.items;
+
+    // Must NOT use synchronized output on force_full
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[?2026h") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[?2026l") == null);
+
+    // Must position EVERY cell explicitly (including blank cells)
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[1;1H") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[1;2H") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[2;1H") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "\x1b[2;2H") != null);
 }
