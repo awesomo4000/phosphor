@@ -21,6 +21,11 @@ pub const Sprite = @import("sprite.zig").Sprite;
 
 // Input types (re-export for convenience)
 pub const Key = terminal.Key;
+pub const MouseButton = terminal.MouseButton;
+pub const MouseKind = terminal.MouseKind;
+pub const Modifiers = terminal.Modifiers;
+pub const MouseEvent = terminal.MouseEvent;
+pub const InputEvent = terminal.InputEvent;
 
 // Terminal capabilities detection
 pub const capabilities = @import("capabilities.zig");
@@ -28,6 +33,7 @@ pub const Capabilities = capabilities.Capabilities;
 
 test {
     std.testing.refAllDecls(@This());
+    _ = terminal;
     _ = @import("mock_terminal.zig");
     _ = @import("test_render.zig");
     _ = @import("test_stray_char.zig");
