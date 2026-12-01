@@ -67,17 +67,28 @@ pub const List = struct {
         return self.items[self.selected];
     }
 
-    /// Ensure `scroll_offset` keeps `selected` inside a viewport of `visible_rows`.
+    /// Ensure `scroll_offset` keeps `selected` inside a viewport of `visible_rows`,
+    /// and never scrolls past the end when all items fit in the viewport.
     pub fn ensureVisible(self: *List, visible_rows: usize) void {
         if (visible_rows == 0 or self.items.len == 0) {
             self.scroll_offset = 0;
             return;
+        }
+        const max_offset = self.items.len -| visible_rows;
+        if (self.scroll_offset > max_offset) {
+            self.scroll_offset = max_offset;
         }
         if (self.selected < self.scroll_offset) {
             self.scroll_offset = self.selected;
         } else if (self.selected >= self.scroll_offset + visible_rows) {
             self.scroll_offset = self.selected - visible_rows + 1;
         }
+    }
+
+    /// Update viewport height (call on init/resize so scrolling matches the real pane height).
+    pub fn setViewportHeight(self: *List, rows: usize) void {
+        self.page_size = @max(rows, 1);
+        self.ensureVisible(self.page_size);
     }
 
     /// Pure key handler for list navigation and selection.
@@ -111,6 +122,7 @@ pub const List = struct {
         }
 
         if (self.selected != prev) {
+            self.hovered = null;
             self.ensureVisible(self.page_size);
             return .{ .selection_changed = self.selected };
         }
@@ -184,6 +196,10 @@ pub const List = struct {
 
         const visible_rows: usize = size.h;
         var start: usize = self.scroll_offset;
+        const max_start = self.items.len -| visible_rows;
+        if (start > max_start) {
+            start = max_start;
+        }
         if (self.selected < start) {
             start = self.selected;
         } else if (self.selected >= start + visible_rows) {

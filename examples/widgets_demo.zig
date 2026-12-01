@@ -260,7 +260,7 @@ const SplitPane = struct {
 
     pub fn localWidget(self: *const SplitPane) LocalWidgetVTable {
         return .{
-            .ptr = @constCast(@ptrCast(self)),
+            .ptr = @ptrCast(@constCast(self)),
             .getPreferredWidthFn = null,
             .getPreferredHeightFn = null,
             .viewFn = render,
@@ -408,7 +408,7 @@ const ThemePreview = struct {
 
     pub fn localWidget(self: *const ThemePreview) LocalWidgetVTable {
         return .{
-            .ptr = @constCast(@ptrCast(self)),
+            .ptr = @ptrCast(@constCast(self)),
             .getPreferredWidthFn = null,
             .getPreferredHeightFn = null,
             .viewFn = render,
@@ -652,15 +652,14 @@ pub const Model = struct {
 
     fn applyTheme(self: *Model) void {
         const th = self.currentTheme();
-        // Minimalist, classy styling: NO underline, NO inverse video — subtle tinted surfaces!
+        // Minimalist, whisper-subtle styling: NO underline, NO inverse video, soft hover lift
         self.tabs.active_style = .{
             .fg = .{ .rgb = th.accent },
-            .bg = .{ .rgb = th.surface_active },
+            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.tabs.hover_style = .{
             .fg = .{ .rgb = th.text },
-            .bg = .{ .rgb = th.surface_hover },
         };
         self.tabs.inactive_style = .{
             .fg = .{ .rgb = th.muted },
@@ -676,40 +675,40 @@ pub const Model = struct {
             .italic = true,
         };
         self.boost_btn.style = .{
+            .fg = .{ .rgb = th.muted },
+        };
+        self.boost_btn.hover_style = .{
             .fg = .{ .rgb = th.text },
             .bg = .{ .rgb = th.surface_hover },
         };
-        self.boost_btn.hover_style = .{
-            .fg = .{ .rgb = th.accent },
-            .bg = .{ .rgb = th.surface_active },
-        };
         self.boost_btn.focused_style = .{
             .fg = .{ .rgb = th.accent },
-            .bg = .{ .rgb = th.surface_active },
+            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.reset_btn.style = .{
             .fg = .{ .rgb = th.muted },
         };
         self.reset_btn.hover_style = .{
-            .fg = .{ .rgb = th.secondary },
+            .fg = .{ .rgb = th.text },
             .bg = .{ .rgb = th.surface_hover },
         };
         self.reset_btn.focused_style = .{
             .fg = .{ .rgb = th.secondary },
-            .bg = .{ .rgb = th.surface_active },
+            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.list.style = .{
             .fg = .{ .rgb = th.muted },
         };
+        // Hover is a gentle foreground lift only (no loud background block)
         self.list.hover_style = .{
             .fg = .{ .rgb = th.text },
-            .bg = .{ .rgb = th.surface_hover },
         };
+        // Selected row uses clean accent foreground + whisper-subtle tint (no inverse!)
         self.list.highlight_style = .{
             .fg = .{ .rgb = th.accent },
-            .bg = .{ .rgb = th.surface_active },
+            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.progress.filled_style = .{ .fg = .{ .rgb = th.bar_filled } };
@@ -725,6 +724,11 @@ pub const Model = struct {
         const min_left: u16 = 16;
         const max_left: u16 = w -| 22;
         return std.math.clamp(desired, min_left, max_left);
+    }
+
+    fn splitInnerHeight(self: *const Model) usize {
+        // 4 rows above split pane + 3 rows below + 2 split-pane border rows = 9 chrome rows
+        return @intCast(@max(self.size.h -| 9, 1));
     }
 
     fn syncFocus(self: *Model) void {
@@ -834,6 +838,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         .resize => |new_size| {
             model.size = new_size;
             model.split_col = model.clampSplit(model.split_col);
+            model.list.setViewportHeight(model.splitInnerHeight());
         },
         .tick => |dt| {
             model.anim_accum += dt;
@@ -845,7 +850,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         .boost_progress => {
             model.click_count += 1;
             const next = model.progress.ratio + 0.10;
-            model.progress.setRatio(if (next > 1.001) 0.10 else next);
+            model.progress.setRatio(if (model.progress.ratio >= 0.999) 0.0 else if (next > 1.0) 1.0 else next);
         },
         .reset_progress => {
             model.click_count = 0;
@@ -876,7 +881,12 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.applyTheme();
                 } else {
                     const delta: f32 = if (ev.button == .wheel_up) -0.05 else 0.05;
-                    model.progress.setRatio(model.progress.ratio + delta);
+                    const next = model.progress.ratio + delta;
+                    if (delta > 0 and model.progress.ratio >= 0.999) {
+                        model.progress.setRatio(0.0);
+                    } else {
+                        model.progress.setRatio(next);
+                    }
                 }
             } else if (ev.kind == .press and ev.button == .left) {
                 if (ev.y == 2) {
@@ -1009,7 +1019,13 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.applyTheme();
                 },
                 2 => {
-                    if (key == .up) model.progress.setRatio(model.progress.ratio + 0.05);
+                    if (key == .up) {
+                        if (model.progress.ratio >= 0.999) {
+                            model.progress.setRatio(0.0);
+                        } else {
+                            model.progress.setRatio(model.progress.ratio + 0.05);
+                        }
+                    }
                     if (key == .down) model.progress.setRatio(model.progress.ratio - 0.05);
                 },
                 else => {},
@@ -1254,4 +1270,43 @@ test "widgets_demo: controls, =/+/-, shared-border SplitPane, hover states, size
     // Quit via 'q'
     try t.sendKey(.{ .char = 'q' });
     try std.testing.expect(t.hasQuit());
+}
+
+test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arrow, charge wrap" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
+        .width = 90,
+        .height = 40,
+    });
+    defer t.deinit();
+
+    // Switch to Themes tab
+    try t.sendKey(.tab);
+    try t.sendKey(.{ .char = '2' });
+
+    // Tall pane (31 inner rows for 10 themes): navigating to end must NEVER scroll
+    for (0..12) |_| try t.sendKey(.down);
+    try std.testing.expectEqual(@as(usize, themes.len - 1), t.model.list.selected);
+    try std.testing.expectEqual(@as(usize, 0), t.model.list.scroll_offset);
+
+    // Resize to short pane (height 14 -> 5 inner rows for 10 themes)
+    try t.sendResize(90, 14);
+    try std.testing.expectEqual(@as(usize, 5), t.model.list.page_size);
+    // Selected is 9 (last item), so scroll_offset must be 5 (showing 5..9)
+    try std.testing.expectEqual(@as(usize, 5), t.model.list.scroll_offset);
+
+    // Mouse hover on row 6 (second visible row -> index 6)
+    try t.sendMouse(.{ .x = 8, .y = 6, .button = .none, .kind = .move });
+    try std.testing.expectEqual(@as(?usize, 6), t.model.list.hovered);
+
+    // Pressing Up clears stale mouse hover and scrolls up once past top of window
+    try t.sendKey(.up);
+    try std.testing.expectEqual(@as(?usize, null), t.model.list.hovered);
+    for (0..6) |_| try t.sendKey(.up);
+    try std.testing.expectEqual(@as(usize, 2), t.model.list.selected);
+    try std.testing.expectEqual(@as(usize, 2), t.model.list.scroll_offset);
+
+    // Charge wraps past 100% -> 0%
+    t.model.progress.setRatio(1.0);
+    try t.sendKey(.{ .char = '=' });
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), t.model.progress.ratio, 0.001);
 }
