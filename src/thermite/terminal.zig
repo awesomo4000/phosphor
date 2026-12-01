@@ -843,6 +843,7 @@ pub fn installSignalHandlers(fd: i32) void {
     _ = std.posix.sigaction(std.posix.SIG.INT, &cleanup_act, null);
     _ = std.posix.sigaction(std.posix.SIG.TERM, &cleanup_act, null);
     _ = std.posix.sigaction(std.posix.SIG.HUP, &cleanup_act, null);
+    _ = std.posix.sigaction(std.posix.SIG.ABRT, &cleanup_act, null);
 
     // SIGCONT - process resumed after being stopped
     var cont_act = std.posix.Sigaction{

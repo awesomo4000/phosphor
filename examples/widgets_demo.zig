@@ -925,9 +925,9 @@ pub const Model = struct {
 
     fn clampSplit(self: *Model, desired: u16) u16 {
         const w: u16 = @intCast(@min(self.size.w, 65535));
-        if (w < 30) return @max(w / 2, 10);
         const min_left: u16 = 16;
         const max_left: u16 = w -| 22;
+        if (max_left <= min_left) return w / 2;
         return std.math.clamp(desired, min_left, max_left);
     }
 
@@ -1497,6 +1497,10 @@ test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arr
     for (0..6) |_| try t.sendKey(.up);
     try std.testing.expectEqual(@as(usize, 2), t.model.list.selected);
     try std.testing.expectEqual(@as(usize, 2), t.model.list.scroll_offset);
+
+    // Narrow window resize (30..37 cols and <16 cols) must never panic
+    try t.sendResize(34, 20);
+    try t.sendResize(14, 10);
 
     // Charge clamps strictly at 100%
     t.model.progress.setRatio(1.0);
