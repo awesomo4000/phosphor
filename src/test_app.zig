@@ -181,6 +181,7 @@ pub fn TestApp(comptime Module: type) type {
         }
 
         pub fn deinit(self: *Self) void {
+            visualCleanupIfEnabled();
             self.pending_after_paint.deinit(self.allocator);
             self.frame_arena.deinit();
             self.backend.deinit();
