@@ -39,6 +39,18 @@ pub const TerminalState = @import("terminal_state.zig").TerminalState;
 pub const render_commands = @import("render_commands.zig");
 pub const DrawCommand = render_commands.DrawCommand;
 pub const Color = render_commands.Color;
+pub const Style = render_commands.Style;
+pub const StyleColor = render_commands.StyleColor;
+pub const BoxStyle = render_commands.BoxStyle;
+pub const LineStyle = render_commands.LineStyle;
+
+// Hit testing
+pub const hit_test = @import("hit_test.zig");
+pub const HitResult = hit_test.HitResult;
+
+// Deterministic testing harness
+pub const test_app = @import("test_app.zig");
+pub const TestApp = test_app.TestApp;
 
 // Backend abstraction (imperative shell)
 pub const backend = @import("backend.zig");
@@ -74,12 +86,23 @@ pub const Spacer = layout.Spacer;
 pub const JustifiedRow = layout.JustifiedRow;
 
 // Widgets
-pub const Repl = @import("widgets/repl/root.zig").Repl;
-pub const History = @import("widgets/repl/root.zig").History;
-pub const LineBuffer = @import("widgets/repl/root.zig").LineBuffer;
-pub const LogView = @import("widgets/logview/root.zig").LogView;
+pub const widgets = @import("widgets/root.zig");
+pub const Repl = widgets.repl.Repl;
+pub const History = widgets.repl.History;
+pub const LineBuffer = widgets.repl.LineBuffer;
+pub const LogView = widgets.logview.LogView;
 pub const KeyTester = @import("widgets/keytester/root.zig").KeyTester;
-pub const Separator = @import("widgets/separator.zig").Separator;
+pub const Separator = widgets.Separator;
+pub const Box = widgets.Box;
+pub const Border = widgets.Border;
+pub const BorderStyle = widgets.BorderStyle;
+pub const TextInput = widgets.TextInput;
+pub const Button = widgets.Button;
+pub const List = widgets.List;
+pub const Select = widgets.Select;
+pub const Tabs = widgets.Tabs;
+pub const ProgressBar = widgets.ProgressBar;
+pub const Spinner = widgets.Spinner;
 
 // Terminal capabilities detection (re-exported from thermite)
 const thermite_mod = @import("thermite");
@@ -108,6 +131,8 @@ test {
     _ = effect;
     _ = layout;
     _ = runtime;
-    _ = @import("widgets/repl/root.zig");
-    _ = @import("widgets/logview/root.zig");
+    _ = hit_test;
+    _ = test_app;
+    _ = render_commands;
+    _ = widgets;
 }

@@ -685,9 +685,15 @@ pub fn App(comptime Module: type) type {
             // Install signal handlers (SIGINT cleanup + SIGWINCH resize + SIGCONT)
             thermite.terminal.installSignalHandlers(renderer.getTerminalFd());
 
-            // Key queue for threaded input (mapped through Subs(Msg) on main thread)
-            var queue = Queue(Key).init(allocator, io);
+            // Input queue for threaded input (keys + SGR mouse, mapped through Subs(Msg) on main thread)
+            var queue = Queue(thermite.InputEvent).init(allocator, io);
             defer queue.deinit();
+
+            // Track dynamic SGR 1006 mouse mode state
+            var mouse_enabled = false;
+            defer if (mouse_enabled) {
+                thermite.terminal.disableMouse(io, renderer.ttyfd) catch {};
+            };
 
             // Shared state for input thread
             var running = std.atomic.Value(bool).init(true);
@@ -739,8 +745,8 @@ pub fn App(comptime Module: type) type {
             root = Module.view(model, &ui);
             is_layout = findCanvasRef(&root) == null;
 
-            // Key buffer for draining queue
-            var key_buf: [64]Key = undefined;
+            // Input buffer for draining queue
+            var input_buf: [64]thermite.InputEvent = undefined;
 
             // Event loop
             while (running.load(.acquire)) {
@@ -750,17 +756,39 @@ pub fn App(comptime Module: type) type {
 
                 const subs: Subs(Msg) = Module.subs(model);
 
-                // 1. Collect effects from queued keyboard events
-                const keys = queue.drain(&key_buf);
-                if (subs.keyboard) |wrap_key| {
-                    for (keys) |key| {
-                        effects.append(allocator, Module.update(model, wrap_key(key), allocator)) catch {};
+                // Toggle SGR 1006 mouse tracking dynamically based on subs.mouse
+                const want_mouse = subs.mouse != null;
+                if (want_mouse and !mouse_enabled) {
+                    thermite.terminal.enableMouse(io, renderer.ttyfd) catch {};
+                    mouse_enabled = true;
+                } else if (!want_mouse and mouse_enabled) {
+                    thermite.terminal.disableMouse(io, renderer.ttyfd) catch {};
+                    mouse_enabled = false;
+                }
+
+                // 1. Collect effects from queued keyboard & mouse events
+                const events = queue.drain(&input_buf);
+                for (events) |ev| {
+                    switch (ev) {
+                        .key => |key| {
+                            if (subs.keyboard) |wrap_key| {
+                                effects.append(allocator, Module.update(model, wrap_key(key), allocator)) catch {};
+                            }
+                        },
+                        .mouse => |mouse_ev| {
+                            if (subs.mouse) |wrap_mouse| {
+                                effects.append(allocator, Module.update(model, wrap_mouse(mouse_ev), allocator)) catch {};
+                            }
+                        },
                     }
                 }
 
                 // Check if resumed from SIGSTOP/SIGTSTP - restore terminal state
                 if (thermite.terminal.checkContinue()) {
                     thermite.terminal.enterRawMode(io, renderer.ttyfd) catch {};
+                    if (mouse_enabled) {
+                        thermite.terminal.enableMouse(io, renderer.ttyfd) catch {};
+                    }
                     renderer.forceFullRedraw();
                 }
 
@@ -861,11 +889,11 @@ pub fn App(comptime Module: type) type {
             }
         }
 
-        /// Input thread function - reads keys and pushes to queue.
+        /// Input thread function - reads keys and SGR mouse events and pushes to queue.
         /// Uses blocking read for efficiency. Thread is woken via Device
         /// Status Report when it's time to shut down.
         fn inputThreadFn(
-            queue: *Queue(Key),
+            queue: *Queue(thermite.InputEvent),
             running: *std.atomic.Value(bool),
             term_fd: i32,
         ) void {
@@ -882,11 +910,11 @@ pub fn App(comptime Module: type) type {
                 // Check running - we might have been woken by DSR for shutdown
                 if (!running.load(.acquire)) break;
 
-                // Parse the input bytes into key events
+                // Parse the input bytes into key and mouse events
                 var i: usize = 0;
                 while (i < n) {
-                    if (thermite.terminal.parseKeyFromBytes(buf[i..n])) |result| {
-                        queue.push(result.key);
+                    if (thermite.terminal.parseInputFromBytes(buf[i..n])) |result| {
+                        queue.push(result.event);
                         i += result.bytes_consumed;
                     } else {
                         i += 1; // Skip unparseable byte
@@ -916,6 +944,7 @@ pub fn App(comptime Module: type) type {
             var cur_y: u32 = 0;
             var cur_fg: u32 = thermite.DEFAULT_COLOR;
             var cur_bg: u32 = thermite.DEFAULT_COLOR;
+            var cur_attrs: thermite.Cell.Attrs = .{};
 
             for (commands) |cmd| {
                 switch (cmd) {
@@ -939,6 +968,7 @@ pub fn App(comptime Module: type) type {
                                     .ch = codepoint,
                                     .fg = cur_fg,
                                     .bg = cur_bg,
+                                    .attrs = cur_attrs,
                                 });
                                 cur_x += 1;
                             }
@@ -957,12 +987,25 @@ pub fn App(comptime Module: type) type {
                         }
                     },
                     .set_color => |color| {
-                        if (color.fg) |fg| cur_fg = @intFromEnum(fg);
-                        if (color.bg) |bg| cur_bg = @intFromEnum(bg);
+                        const StyleColor = @import("render_commands.zig").StyleColor;
+                        if (color.fg) |fg| cur_fg = (StyleColor{ .ansi = fg }).toU32();
+                        if (color.bg) |bg| cur_bg = (StyleColor{ .ansi = bg }).toU32();
+                    },
+                    .set_style => |style| {
+                        if (style.fg) |fg| cur_fg = fg.toU32();
+                        if (style.bg) |bg| cur_bg = bg.toU32();
+                        cur_attrs = .{
+                            .bold = style.bold,
+                            .dim = style.dim,
+                            .italic = style.italic,
+                            .underline = style.underline,
+                            .reverse = style.reverse,
+                        };
                     },
                     .reset_attributes => {
                         cur_fg = thermite.DEFAULT_COLOR;
                         cur_bg = thermite.DEFAULT_COLOR;
+                        cur_attrs = .{};
                     },
                     // show_cursor and flush are handled after renderDifferential
                     .show_cursor, .flush => {},

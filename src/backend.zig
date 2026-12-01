@@ -767,6 +767,19 @@ pub const MemoryBackend = struct {
                         self.current_bg = colorToRgb(bg);
                     }
                 },
+                .set_style => |style| {
+                    if (style.fg) |fg| {
+                        self.current_fg = fg.toU32();
+                    }
+                    if (style.bg) |bg| {
+                        self.current_bg = bg.toU32();
+                    }
+                    self.current_bold = style.bold;
+                    self.current_dim = style.dim;
+                    self.current_italic = style.italic;
+                    self.current_underline = style.underline;
+                    self.current_reverse = style.reverse;
+                },
                 .reset_attributes => {
                     self.current_fg = DEFAULT_COLOR;
                     self.current_bg = DEFAULT_COLOR;
@@ -824,6 +837,7 @@ pub const ThermiteBackend = struct {
     cursor_y: u32,
     current_fg: u32,
     current_bg: u32,
+    current_attrs: ThermiteCell.Attrs = .{},
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) !ThermiteBackend {
         const tui = @import("tui.zig");
@@ -926,9 +940,25 @@ pub const ThermiteBackend = struct {
                         self.current_bg = colorToRgb(bg);
                     }
                 },
+                .set_style => |style| {
+                    if (style.fg) |fg| {
+                        self.current_fg = fg.toU32();
+                    }
+                    if (style.bg) |bg| {
+                        self.current_bg = bg.toU32();
+                    }
+                    self.current_attrs = .{
+                        .bold = style.bold,
+                        .dim = style.dim,
+                        .italic = style.italic,
+                        .underline = style.underline,
+                        .reverse = style.reverse,
+                    };
+                },
                 .reset_attributes => {
                     self.current_fg = DEFAULT_COLOR;
                     self.current_bg = DEFAULT_COLOR;
+                    self.current_attrs = .{};
                 },
                 .flush => {
                     // Present the frame
@@ -979,6 +1009,7 @@ pub const ThermiteBackend = struct {
                     .ch = codepoint,
                     .fg = self.current_fg,
                     .bg = self.current_bg,
+                    .attrs = self.current_attrs,
                 });
                 self.cursor_x += 1;
             }

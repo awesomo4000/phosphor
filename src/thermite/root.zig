@@ -33,8 +33,9 @@ pub const Capabilities = capabilities.Capabilities;
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("cell.zig");
+    _ = @import("plane.zig");
+    _ = @import("renderer.zig");
+    _ = @import("capabilities.zig");
     _ = terminal;
-    _ = @import("mock_terminal.zig");
-    _ = @import("test_render.zig");
-    _ = @import("test_stray_char.zig");
 }

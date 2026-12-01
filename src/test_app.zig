@@ -6,10 +6,13 @@ const layout = @import("layout.zig");
 const effect_mod = @import("effect.zig");
 const subs_mod = @import("subs.zig");
 const render_commands = @import("render_commands.zig");
+const hit_test = @import("hit_test.zig");
 const Separator = @import("widgets/separator.zig").Separator;
 
 pub const MemoryBackend = backend_mod.MemoryBackend;
 pub const Key = backend_mod.Key;
+pub const MouseEvent = subs_mod.MouseEvent;
+pub const HitResult = hit_test.HitResult;
 pub const LayoutNode = layout.LayoutNode;
 pub const Rect = layout.Rect;
 pub const WidgetPosition = layout.WidgetPosition;
@@ -215,6 +218,15 @@ pub fn TestApp(comptime Module: type) type {
             }
         }
 
+        /// Inject a mouse event via `Module.subs` (or `Msg.mouse` fallback) and re-render.
+        pub fn sendMouse(self: *Self, event: MouseEvent) !void {
+            if (self.quit_requested) return;
+            if (self.mouseMsg(event)) |msg| {
+                try self.runUpdateAndEffects(msg);
+                try self.render();
+            }
+        }
+
         /// Convenience: decode UTF-8 `text` and send each codepoint as `.{ .char = cp }`.
         pub fn sendText(self: *Self, text: []const u8) !void {
             var i: usize = 0;
@@ -342,11 +354,11 @@ pub fn TestApp(comptime Module: type) type {
         }
 
         pub fn widgetBounds(self: *const Self, widget_ptr: *const anyopaque) ?Rect {
-            const target: *anyopaque = @constCast(widget_ptr);
-            for (self.last_positions) |wp| {
-                if (wp.widget_ptr == target) return wp.bounds;
-            }
-            return null;
+            return hit_test.findWidgetBounds(self.last_positions, widget_ptr);
+        }
+
+        pub fn hitTest(self: *const Self, x: u16, y: u16) ?HitResult {
+            return hit_test.hitTest(self.last_positions, x, y);
         }
 
         pub fn hasQuit(self: *const Self) bool {
@@ -378,6 +390,23 @@ pub fn TestApp(comptime Module: type) type {
             }
             if (@hasField(Msg, "key")) {
                 return @unionInit(Msg, "key", key);
+            }
+            return null;
+        }
+
+        fn mouseMsg(self: *Self, event: MouseEvent) ?Msg {
+            if (@hasDecl(Module, "subs")) {
+                const s = Module.subs(self.model);
+                const SType = @TypeOf(s);
+                if (@hasField(SType, "mouse")) {
+                    if (s.mouse) |wrapper| {
+                        return wrapper(event);
+                    }
+                    return null;
+                }
+            }
+            if (@hasField(Msg, "mouse")) {
+                return @unionInit(Msg, "mouse", event);
             }
             return null;
         }

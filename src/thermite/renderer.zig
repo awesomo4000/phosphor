@@ -5,7 +5,6 @@ const cell_mod = @import("cell.zig");
 const Cell = cell_mod.Cell;
 const DEFAULT_COLOR = cell_mod.DEFAULT_COLOR;
 const terminal = @import("terminal.zig");
-const FastRenderer = @import("fast_renderer.zig").FastRenderer;
 const capabilities = @import("capabilities.zig");
 const Capabilities = capabilities.Capabilities;
 

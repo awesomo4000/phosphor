@@ -150,4 +150,10 @@ pub fn build(b: *std.Build) void {
         .root_module = unicode,
     });
     test_step.dependOn(&b.addRunArtifact(unicode_tests).step);
+
+    // Thermite module tests (mouse SGR 1006, cell attrs, differential renderer, capabilities, plane)
+    const thermite_tests = b.addTest(.{
+        .root_module = thermite,
+    });
+    test_step.dependOn(&b.addRunArtifact(thermite_tests).step);
 }
