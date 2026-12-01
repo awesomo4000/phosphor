@@ -2,22 +2,33 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const thermite = @import("thermite");
-const phosphor = @import("phosphor");
+
+const layout_mod = @import("layout.zig");
+const effect_mod = @import("effect.zig");
+const subs_mod = @import("subs.zig");
+const render_commands = @import("render_commands.zig");
+const runtime_mod = @import("runtime/root.zig");
+const Separator = @import("widgets/separator.zig").Separator;
 
 // Runtime queue for threaded input
-const Queue = phosphor.runtime.Queue;
+const Queue = runtime_mod.Queue;
 
-// Re-export phosphor types for text-based apps
-pub const DrawCommand = phosphor.DrawCommand;
-pub const LayoutNode = phosphor.LayoutNode;
-pub const Rect = phosphor.Rect;
-pub const renderTree = phosphor.renderTree;
-pub const renderTreeWithPositions = phosphor.renderTreeWithPositions;
-pub const RenderResult = phosphor.RenderResult;
-pub const WidgetPosition = phosphor.WidgetPosition;
+// Re-export core types
+pub const DrawCommand = render_commands.DrawCommand;
+pub const LayoutNode = layout_mod.LayoutNode;
+pub const Rect = layout_mod.Rect;
+pub const Sizing = layout_mod.Sizing;
+pub const Direction = layout_mod.Direction;
+pub const renderTree = layout_mod.renderTree;
+pub const renderTreeWithPositions = layout_mod.renderTreeWithPositions;
+pub const RenderResult = layout_mod.RenderResult;
+pub const WidgetPosition = layout_mod.WidgetPosition;
 
-// Re-export Key type for input handling
+// Re-export Key, Size, Subs, Effect
 pub const Key = thermite.terminal.Key;
+pub const Size = subs_mod.Size;
+pub const Subs = subs_mod.Subs;
+pub const Effect = effect_mod.Effect;
 
 /// Backend selection for rendering
 pub const Backend = enum {
@@ -34,24 +45,6 @@ pub const RunOptions = struct {
     target_fps: u32 = 120,
 };
 
-/// New Subs type - parameterized by Msg, wraps events in messages
-pub const SubsNew = phosphor.Subs;
-
-/// Legacy Subscriptions - what events the app wants
-/// TODO: Migrate to SubsNew after updating all apps
-pub const Subs = struct {
-    keyboard: bool = false,
-    mouse: bool = false,
-    animation_frame: bool = false,
-    paste: bool = false,
-};
-
-/// Terminal size
-pub const Size = struct {
-    w: u32,
-    h: u32,
-};
-
 /// Create a function that wraps a value into a tagged union variant.
 /// This enables Elm-style child-to-parent message passing.
 ///
@@ -63,15 +56,8 @@ pub const Size = struct {
 ///     tick: f32,
 /// };
 ///
-/// // Create wrapper functions
 /// const on_submit = wrap(Msg, .got_submit);  // fn([]const u8) Msg
-/// const on_change = wrap(Msg, .got_change);  // fn([]const u8) Msg
-///
-/// // Use in widget configuration
-/// repl(&model.repl_state, .{
-///     .on_submit = on_submit,
-///     .on_change = on_change,
-/// });
+/// const on_tick = wrap(Msg, .tick);          // fn(f32) Msg
 /// ```
 pub fn wrap(comptime Msg: type, comptime tag: std.meta.Tag(Msg)) WrapFn(Msg, tag) {
     const Payload = @FieldType(Msg, @tagName(tag));
@@ -90,20 +76,6 @@ fn WrapFn(comptime Msg: type, comptime tag: std.meta.Tag(Msg)) type {
 
 /// Create a function that transforms a value before wrapping into a tagged union.
 /// Use this when you need to add extra context or transform the payload.
-///
-/// Example:
-/// ```zig
-/// const Msg = union(enum) {
-///     key_event: struct { key: u8, source: []const u8 },
-/// };
-///
-/// // Transform u8 key into struct with extra context
-/// const on_key = wrapWith(Msg, .key_event, struct {
-///     fn f(key: u8) struct { key: u8, source: []const u8 } {
-///         return .{ .key = key, .source = "repl" };
-///     }
-/// }.f);
-/// ```
 pub fn wrapWith(
     comptime Msg: type,
     comptime tag: std.meta.Tag(Msg),
@@ -127,22 +99,7 @@ fn WrapWithFn(comptime TransformFn: type, comptime Msg: type) type {
 }
 
 /// Configuration for mapping child widget messages to parent messages.
-/// Use with `mapChildMsg` to translate widget events to your app's Msg type.
-///
-/// Example:
-/// ```zig
-/// const MsgMap = app.MsgMapper(Msg, Repl.ReplMsg){
-///     .submitted = wrap(Msg, .got_submit),
-///     .cancelled = wrapVoid(Msg, .cancelled),
-///     .eof = wrapVoid(Msg, .quit),
-/// };
-///
-/// if (model.repl.update(event) catch null) |child_msg| {
-///     if (MsgMap.map(child_msg)) |msg| {
-///         // Handle msg...
-///     }
-/// }
-/// ```
+/// Use to translate widget events to your app's Msg type.
 pub fn MsgMapper(comptime ParentMsg: type, comptime ChildMsg: type) type {
     const child_info = @typeInfo(ChildMsg).@"union";
 
@@ -164,12 +121,6 @@ pub fn MsgMapper(comptime ParentMsg: type, comptime ChildMsg: type) type {
 
 /// Wrap a void variant - creates a function that takes nothing and returns the message.
 /// Use for child message variants that have no payload (like .cancelled, .eof).
-///
-/// Example:
-/// ```zig
-/// const Msg = union(enum) { quit, cancelled };
-/// const on_eof = wrapVoid(Msg, .quit);  // fn() Msg
-/// ```
 pub fn wrapVoid(comptime Msg: type, comptime tag: std.meta.Tag(Msg)) *const fn () Msg {
     return struct {
         fn f() Msg {
@@ -177,24 +128,6 @@ pub fn wrapVoid(comptime Msg: type, comptime tag: std.meta.Tag(Msg)) *const fn (
         }
     }.f;
 }
-
-/// Effect - declarative side effects returned from update
-/// Re-exported from phosphor, parameterized by Msg type
-pub const Effect = phosphor.Effect;
-
-/// Legacy Cmd alias for backwards compatibility
-/// TODO: Remove after migrating all apps to Effect
-pub const Cmd = union(enum) {
-    /// No side effect
-    none,
-    /// Exit the application
-    quit,
-    /// Run multiple commands
-    batch: []const Cmd,
-    // Future:
-    // set_title: []const u8,
-    // copy_clipboard: []const u8,
-};
 
 /// Canvas buffer for pixel rendering - generic over context type
 pub fn Canvas(comptime Ctx: type) type {
@@ -289,71 +222,18 @@ pub fn Canvas(comptime Ctx: type) type {
     };
 }
 
-/// UI node types
-pub const Node = struct {
-    data: Data,
-    // Event handlers (type-erased, cast in App runtime)
-    on_key: ?*const anyopaque = null, // fn(Key) Msg
-    on_click: ?*const anyopaque = null, // fn() Msg
-
-    pub const Data = union(enum) {
-        text: []const u8,
-        canvas: CanvasRef,
-        column: []*Node,
-        row: []*Node,
-        flex: Flex,
-        fixed: Fixed,
-        /// Phosphor layout node - for text-based UIs
-        layout: LayoutRef,
-    };
-
-    /// Reference to a phosphor LayoutNode tree
-    pub const LayoutRef = struct {
-        node: *const LayoutNode,
-        cursor_x: ?u16 = null,
-        cursor_y: ?u16 = null,
-    };
-
-    /// Type-erased canvas reference (for generic Canvas(Ctx))
-    pub const CanvasRef = struct {
-        pixels: *[]u32,
-        width: *u32,
-        height: *u32,
-        render_fn: ?*const fn (*anyopaque) void,
-        render_ctx: *anyopaque,
-        overlay_text: ?[]const u8 = null,
-    };
-
-    pub const Flex = struct {
-        factor: u8,
-        child: *Node,
-    };
-
-    pub const Fixed = struct {
-        size: u16,
-        child: *Node,
-    };
-};
-
-/// Canvas options generator - creates typed options struct for canvas()
-pub fn CanvasOptions(comptime Ctx: type, comptime Msg: type) type {
+/// Canvas options generator - creates typed options struct for ui.canvas()
+pub fn CanvasOptions(comptime Ctx: type) type {
     return struct {
         buffer: *Canvas(Ctx),
         ctx: *Ctx,
-        on_key: ?*const fn (Key) Msg = null,
-        on_click: ?*const fn () Msg = null,
-        on_mouse: ?*const fn (u16, u16) Msg = null, // x, y
         overlay_text: ?[]const u8 = null, // status bar text drawn at bottom
     };
 }
 
-/// UI builder - holds allocator, provides node constructors
+/// UI builder - holds frame allocator, returns LayoutNode directly
 pub const Ui = struct {
     ally: Allocator,
-
-    // ─────────────────────────────────────────────────────────────
-    // Layout builders (return LayoutNode for text-based UIs)
-    // ─────────────────────────────────────────────────────────────
 
     /// Create a vertical box layout
     pub fn vbox(self: *Ui, children: anytype) LayoutNode {
@@ -365,7 +245,7 @@ pub const Ui = struct {
         return self.boxImpl(.horizontal, children);
     }
 
-    fn boxImpl(self: *Ui, direction: phosphor.Direction, children: anytype) LayoutNode {
+    fn boxImpl(self: *Ui, direction: Direction, children: anytype) LayoutNode {
         const ChildType = @TypeOf(children);
         const child_info = @typeInfo(ChildType);
 
@@ -386,38 +266,49 @@ pub const Ui = struct {
 
     /// Create a spacer that grows to fill available space
     pub fn spacer(_: *Ui) LayoutNode {
-        return phosphor.Spacer.node();
+        return layout_mod.Spacer.node();
     }
 
     /// Create a text layout node
-    pub fn ltext(_: *Ui, str: []const u8) LayoutNode {
+    pub fn text(_: *Ui, str: []const u8) LayoutNode {
         return LayoutNode.text(str);
+    }
+
+    /// Create a formatted text layout node (allocated in frame arena)
+    pub fn textFmt(self: *Ui, comptime fmt: []const u8, args: anytype) LayoutNode {
+        const str = std.fmt.allocPrint(self.ally, fmt, args) catch @panic("OOM");
+        return LayoutNode.text(str);
+    }
+
+    /// Alias for text()
+    pub fn ltext(self: *Ui, str: []const u8) LayoutNode {
+        return self.text(str);
     }
 
     /// Create a justified row with left and right text.
     /// Right text has priority - if space is limited, left text is truncated first.
     /// Useful for headers like "Title ... 80x24" where the size should always be visible.
     pub fn justified(self: *Ui, left: []const u8, right: []const u8) LayoutNode {
-        const justified_row = self.ally.create(phosphor.JustifiedRow) catch @panic("OOM");
-        justified_row.* = phosphor.JustifiedRow.init(left, right);
+        const justified_row = self.ally.create(layout_mod.JustifiedRow) catch @panic("OOM");
+        justified_row.* = layout_mod.JustifiedRow.init(left, right);
         return justified_row.node();
     }
 
     /// Create a horizontal separator line (fills available width)
     pub fn separator(_: *Ui) LayoutNode {
-        return phosphor.Separator.node();
+        return Separator.node();
     }
 
     /// Create a layout node from any widget with localWidget() method.
     /// Uses fit sizing for height (asks widget for preferred height).
     pub fn widget(_: *Ui, w: anytype) LayoutNode {
         var node = LayoutNode.localWidget(w.localWidget());
-        node.sizing.h = .{ .fit = .{} };  // Ask widget for preferred height
+        node.sizing.h = .{ .fit = .{} }; // Ask widget for preferred height
         return node;
     }
 
     /// Create a widget node with explicit sizing
-    pub fn widgetSized(_: *Ui, w: anytype, sizing: phosphor.Sizing) LayoutNode {
+    pub fn widgetSized(_: *Ui, w: anytype, sizing: Sizing) LayoutNode {
         return LayoutNode.localWidgetSized(w.localWidget(), sizing);
     }
 
@@ -435,88 +326,20 @@ pub const Ui = struct {
         return node;
     }
 
-    // ─────────────────────────────────────────────────────────────
-    // Legacy Node builders (for canvas-based UIs)
-    // ─────────────────────────────────────────────────────────────
-
-    pub fn text(self: *Ui, str: []const u8) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        node.* = .{ .data = .{ .text = str } };
-        return node;
-    }
-
-    pub fn textFmt(self: *Ui, comptime fmt: []const u8, args: anytype) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        const str = std.fmt.allocPrint(self.ally, fmt, args) catch @panic("OOM");
-        node.* = .{ .data = .{ .text = str } };
-        return node;
-    }
-
-    /// Create canvas node with optional handlers
+    /// Create a pixel canvas layout node
     pub fn canvas(
-        self: *Ui,
+        _: *Ui,
         comptime Ctx: type,
-        comptime Msg: type,
-        opts: CanvasOptions(Ctx, Msg),
-    ) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        node.* = .{
-            .data = .{ .canvas = .{
-                .pixels = &opts.buffer.pixels,
-                .width = &opts.buffer.width,
-                .height = &opts.buffer.height,
-                .render_fn = if (opts.buffer.render_fn) |f| @ptrCast(f) else null,
-                .render_ctx = opts.ctx,
-                .overlay_text = opts.overlay_text,
-            } },
-            .on_key = if (opts.on_key) |h| @ptrCast(h) else null,
-            .on_click = if (opts.on_click) |h| @ptrCast(h) else null,
-        };
-        return node;
-    }
-
-    pub fn column(self: *Ui, children: []const *Node) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        const owned = self.ally.dupe(*Node, children) catch @panic("OOM");
-        node.* = .{ .data = .{ .column = owned } };
-        return node;
-    }
-
-    pub fn row(self: *Ui, children: []const *Node) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        const owned = self.ally.dupe(*Node, children) catch @panic("OOM");
-        node.* = .{ .data = .{ .row = owned } };
-        return node;
-    }
-
-    pub fn flex(self: *Ui, factor: u8, child: *Node) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        node.* = .{ .data = .{ .flex = .{ .factor = factor, .child = child } } };
-        return node;
-    }
-
-    pub fn fixed(self: *Ui, size: u16, child: *Node) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        node.* = .{ .data = .{ .fixed = .{ .size = size, .child = child } } };
-        return node;
-    }
-
-    /// Create a layout node wrapping a phosphor LayoutNode tree
-    pub fn layout(self: *Ui, layout_node: *const LayoutNode) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        node.* = .{ .data = .{ .layout = .{ .node = layout_node } } };
-        return node;
-    }
-
-    /// Create a layout node with cursor position
-    pub fn layoutWithCursor(self: *Ui, layout_node: *const LayoutNode, cursor_x: u16, cursor_y: u16) *Node {
-        const node = self.ally.create(Node) catch @panic("OOM");
-        node.* = .{ .data = .{ .layout = .{
-            .node = layout_node,
-            .cursor_x = cursor_x,
-            .cursor_y = cursor_y,
-        } } };
-        return node;
+        opts: CanvasOptions(Ctx),
+    ) LayoutNode {
+        return LayoutNode.canvas(.{
+            .pixels = &opts.buffer.pixels,
+            .width = &opts.buffer.width,
+            .height = &opts.buffer.height,
+            .render_fn = if (opts.buffer.render_fn) |f| @ptrCast(f) else null,
+            .render_ctx = opts.ctx,
+            .overlay_text = opts.overlay_text,
+        });
     }
 };
 
@@ -534,10 +357,6 @@ pub fn App(comptime Module: type) type {
     const update_info = @typeInfo(UpdateFn).@"fn";
     const update_params = update_info.param_types;
     const Msg = update_params[1].?;
-
-    // Check if update() returns Effect(Msg) or legacy Cmd
-    const UpdateReturnType = update_info.return_type.?;
-    const returns_effect = UpdateReturnType == Effect(Msg);
 
     return struct {
         /// Run the app with options
@@ -588,28 +407,32 @@ pub fn App(comptime Module: type) type {
             // Timing
             var last_frame = milliTimestamp(io);
 
-            // Send initial resize
-            if (shouldQuit(callUpdate(model, msgFromResize(Msg, term.width, term.height), allocator), model, allocator)) return;
+            // Send initial resize if subscribed
+            const initial_subs: Subs(Msg) = Module.subs(model);
+            if (initial_subs.resize) |wrap_resize| {
+                const msg = wrap_resize(.{ .w = term.width, .h = term.height });
+                if (shouldQuit(Module.update(model, msg, allocator), model, allocator)) return;
+            }
 
             // Build initial view
-            var root = Module.view(model, &ui);
+            var root: LayoutNode = Module.view(model, &ui);
 
             // Event loop
             while (true) {
-                const subs = Module.subs(model);
+                const subs: Subs(Msg) = Module.subs(model);
+                const is_animating = subs.animation_frame != null;
 
                 // Block if not animating - saves CPU
-                if (!subs.animation_frame) {
+                if (!is_animating) {
                     term.waitForEvent(io);
                 }
 
                 // Check for terminal resize (SIGWINCH)
                 if (term.checkResize()) |resize_event| {
-                    // Resize screen buffer
                     screen.resize(allocator, resize_event.resize.w, resize_event.resize.h) catch {};
-                    // Send resize message to model
-                    if (msgFromEvent(Msg, resize_event)) |msg| {
-                        if (shouldQuit(callUpdate(model, msg, allocator), model, allocator)) return;
+                    if (subs.resize) |wrap_resize| {
+                        const msg = wrap_resize(.{ .w = resize_event.resize.w, .h = resize_event.resize.h });
+                        if (shouldQuit(Module.update(model, msg, allocator), model, allocator)) return;
                     }
                 }
 
@@ -617,19 +440,13 @@ pub fn App(comptime Module: type) type {
                 while (term.pollEvent()) |event| {
                     switch (event) {
                         .key => |key| {
-                            // Check view tree for on_key handler first
-                            if (findKeyHandler(root)) |handler| {
-                                const typed_handler: *const fn (Key) Msg = @ptrCast(@alignCast(handler));
-                                const msg = typed_handler(key);
-                                if (shouldQuit(callUpdate(model, msg, allocator), model, allocator)) return;
-                            } else if (msgFromEvent(Msg, event)) |msg| {
-                                // Fall back to direct event
-                                if (shouldQuit(callUpdate(model, msg, allocator), model, allocator)) return;
+                            if (subs.keyboard) |wrap_key| {
+                                if (shouldQuit(Module.update(model, wrap_key(key), allocator), model, allocator)) return;
                             }
                         },
-                        else => {
-                            if (msgFromEvent(Msg, event)) |msg| {
-                                if (shouldQuit(callUpdate(model, msg, allocator), model, allocator)) return;
+                        .resize => |s| {
+                            if (subs.resize) |wrap_resize| {
+                                if (shouldQuit(Module.update(model, wrap_resize(.{ .w = s.w, .h = s.h }), allocator), model, allocator)) return;
                             }
                         },
                     }
@@ -641,10 +458,8 @@ pub fn App(comptime Module: type) type {
                 last_frame = now;
 
                 // Send tick if animating
-                if (subs.animation_frame) {
-                    if (msgFromTick(Msg, dt)) |msg| {
-                        if (shouldQuit(callUpdate(model, msg, allocator), model, allocator)) return;
-                    }
+                if (subs.animation_frame) |wrap_tick| {
+                    if (shouldQuit(Module.update(model, wrap_tick(dt), allocator), model, allocator)) return;
                 }
 
                 // Reset frame arena, rebuild view
@@ -655,13 +470,13 @@ pub fn App(comptime Module: type) type {
 
                 // Clear screen buffer and render
                 screen.clear();
-                renderToScreen(&screen, root, term.width, term.height);
+                renderToScreen(&screen, &root, term.width, term.height);
 
                 // Present
                 try term.present(&screen);
 
                 // Frame pacing
-                if (subs.animation_frame) {
+                if (is_animating) {
                     const frame_time = milliTimestamp(io) - last_frame;
                     const target: i64 = if (options.target_fps == 0) 1 else @divFloor(1000, options.target_fps);
                     if (frame_time < target) {
@@ -681,7 +496,7 @@ pub fn App(comptime Module: type) type {
             const renderer = try thermite.Renderer.init(allocator, io, env);
             defer renderer.deinit();
 
-            // Install signal handlers (SIGINT cleanup + SIGWINCH resize)
+            // Install signal handlers (SIGINT cleanup + SIGWINCH resize + SIGCONT)
             thermite.terminal.installSignalHandlers(renderer.getTerminalFd());
 
             // UI builder using frame arena
@@ -691,35 +506,47 @@ pub fn App(comptime Module: type) type {
             var last_frame = milliTimestamp(io);
 
             // Build initial view to detect type (layout vs canvas)
-            var root = Module.view(model, &ui);
+            var root: LayoutNode = Module.view(model, &ui);
 
-            // Send initial resize with appropriate dimensions based on view type
-            // Layout nodes use cell dimensions, canvas nodes use pixel dimensions
-            const is_layout = findLayoutRef(root) != null;
+            // Dynamic is_layout tracking: layout uses cell dims, canvas uses pixel dims (2x2)
+            var is_layout = findCanvasRef(&root) == null;
             const initial_width: u32 = if (is_layout) renderer.term_width else renderer.term_width * 2;
             const initial_height: u32 = if (is_layout) renderer.term_height else renderer.term_height * 2;
-            if (shouldQuit(callUpdate(model, msgFromResize(Msg, initial_width, initial_height), allocator), model, allocator)) return;
+
+            // Effects list - reused each frame
+            var effects: std.ArrayList(Effect(Msg)) = .empty;
+            defer effects.deinit(allocator);
+
+            const initial_subs: Subs(Msg) = Module.subs(model);
+            if (initial_subs.resize) |wrap_resize| {
+                const msg = wrap_resize(.{ .w = initial_width, .h = initial_height });
+                effects.append(allocator, Module.update(model, msg, allocator)) catch {};
+                var init_after_paint: ?Effect(Msg).AfterPaint = null;
+                if (processEffects(&effects, model, allocator, &init_after_paint)) return;
+            }
 
             // Rebuild view with correct dimensions
             _ = frame_arena.reset(.retain_capacity);
             ui.ally = frame_arena.allocator();
             root = Module.view(model, &ui);
+            is_layout = findCanvasRef(&root) == null;
 
             const term_fd = renderer.getTerminalFd();
 
             // Event loop
             while (true) {
-                const subs = Module.subs(model);
+                effects.clearRetainingCapacity();
+                var after_paint: ?Effect(Msg).AfterPaint = null;
+
+                const subs: Subs(Msg) = Module.subs(model);
+                const is_animating = subs.animation_frame != null;
 
                 // Input handling
-                if (subs.animation_frame) {
+                if (is_animating) {
                     // Non-blocking key check when animating
                     if (thermite.terminal.readKeyEvent(io, term_fd)) |key| {
-                        if (findKeyHandler(root)) |handler| {
-                            const typed_handler: *const fn (Key) Msg = @ptrCast(@alignCast(handler));
-                            if (shouldQuit(callUpdate(model, typed_handler(key), allocator), model, allocator)) return;
-                        } else if (@hasField(Msg, "key")) {
-                            if (shouldQuit(callUpdate(model, @unionInit(Msg, "key", key), allocator), model, allocator)) return;
+                        if (subs.keyboard) |wrap_key| {
+                            effects.append(allocator, Module.update(model, wrap_key(key), allocator)) catch {};
                         }
                     }
                 } else {
@@ -727,16 +554,19 @@ pub fn App(comptime Module: type) type {
                     switch (thermite.terminal.pollInput(term_fd, 100) catch .timeout) {
                         .ready => {
                             if (thermite.terminal.readKeyEvent(io, term_fd)) |key| {
-                                if (findKeyHandler(root)) |handler| {
-                                    const typed_handler: *const fn (Key) Msg = @ptrCast(@alignCast(handler));
-                                    if (shouldQuit(callUpdate(model, typed_handler(key), allocator), model, allocator)) return;
-                                } else if (@hasField(Msg, "key")) {
-                                    if (shouldQuit(callUpdate(model, @unionInit(Msg, "key", key), allocator), model, allocator)) return;
+                                if (subs.keyboard) |wrap_key| {
+                                    effects.append(allocator, Module.update(model, wrap_key(key), allocator)) catch {};
                                 }
                             }
                         },
                         .resize, .timeout => {},
                     }
+                }
+
+                // Check if resumed from SIGSTOP/SIGTSTP - restore terminal state
+                if (thermite.terminal.checkContinue()) {
+                    thermite.terminal.enterRawMode(io, renderer.ttyfd) catch {};
+                    renderer.forceFullRedraw();
                 }
 
                 // Check for terminal resize - use ioctl to get actual size, not just signal
@@ -752,11 +582,11 @@ pub fn App(comptime Module: type) type {
                         renderer.resize(actual.width, actual.height) catch {};
                     }
                     // Send resize with appropriate dimensions based on view type
-                    if (@hasField(Msg, "resize")) {
+                    if (subs.resize) |wrap_resize| {
                         const new_width: u32 = if (is_layout) renderer.term_width else renderer.term_width * 2;
                         const new_height: u32 = if (is_layout) renderer.term_height else renderer.term_height * 2;
-                        const msg = @unionInit(Msg, "resize", Size{ .w = new_width, .h = new_height });
-                        if (shouldQuit(callUpdate(model, msg, allocator), model, allocator)) return;
+                        const msg = wrap_resize(.{ .w = new_width, .h = new_height });
+                        effects.append(allocator, Module.update(model, msg, allocator)) catch {};
                     }
                 }
 
@@ -766,10 +596,13 @@ pub fn App(comptime Module: type) type {
                 last_frame = now;
 
                 // Send tick if animating
-                if (subs.animation_frame) {
-                    if (msgFromTick(Msg, dt)) |msg| {
-                        if (shouldQuit(callUpdate(model, msg, allocator), model, allocator)) return;
-                    }
+                if (subs.animation_frame) |wrap_tick| {
+                    effects.append(allocator, Module.update(model, wrap_tick(dt), allocator)) catch {};
+                }
+
+                // Process all effects centrally
+                if (processEffects(&effects, model, allocator, &after_paint)) {
+                    return; // quit
                 }
 
                 // Reset frame arena, rebuild view
@@ -777,9 +610,10 @@ pub fn App(comptime Module: type) type {
                 ui.ally = frame_arena.allocator();
 
                 root = Module.view(model, &ui);
+                is_layout = findCanvasRef(&root) == null;
 
                 // Render based on node type
-                if (findCanvasRef(root)) |ref| {
+                if (findCanvasRef(&root)) |ref| {
                     // Canvas: render pixels
                     if (ref.render_fn) |render_fn| {
                         render_fn(ref.render_ctx);
@@ -790,7 +624,7 @@ pub fn App(comptime Module: type) type {
                     if (ref.overlay_text) |text| {
                         drawOverlayText(io, renderer.ttyfd, renderer.term_width, renderer.term_height, text);
                     }
-                } else if (findLayoutRef(root)) |ref| {
+                } else {
                     // Layout: render text via draw commands
                     // Clear back buffer first to remove stale content
                     renderer.clearBackBuffer();
@@ -804,7 +638,7 @@ pub fn App(comptime Module: type) type {
 
                     // Use renderTreeWithPositions to track widget locations
                     // This enables Effect.after.set_cursor to resolve absolute positions
-                    const render_result = try renderTreeWithPositions(ref.node, bounds, frame_arena.allocator());
+                    const render_result = try renderTreeWithPositions(&root, bounds, frame_arena.allocator());
                     executeDrawCommands(renderer, render_result.commands);
 
                     // Skip output if terminal size changed during layout/drawing
@@ -817,28 +651,18 @@ pub fn App(comptime Module: type) type {
 
                     try renderer.renderDifferential();
 
-                    // Position and show cursor AFTER render
-                    // First check for cursor from draw commands (widgets can emit show_cursor)
-                    if (findCursorInCommands(render_result.commands)) |cursor| {
+                    // Execute after-paint effect or position cursor from draw commands
+                    if (after_paint) |ap| {
+                        executeAfterPaint(io, ap, renderer.ttyfd, render_result.widget_positions);
+                    } else if (findCursorInCommands(render_result.commands)) |cursor| {
                         var pos_buf: [32]u8 = undefined;
                         const pos_seq = std.fmt.bufPrint(&pos_buf, "\x1b[{};{}H\x1b[?25h", .{ cursor.y + 1, cursor.x + 1 }) catch continue;
                         thermite.terminal.writeAll(io, renderer.ttyfd, pos_seq) catch {};
-                    } else if (ref.cursor_x) |cx| {
-                        // Legacy: use explicit cursor position from layoutWithCursor
-                        if (ref.cursor_y) |cy| {
-                            var pos_buf: [32]u8 = undefined;
-                            const pos_seq = std.fmt.bufPrint(&pos_buf, "\x1b[{};{}H\x1b[?25h", .{ cy + 1, cx + 1 }) catch continue;
-                            thermite.terminal.writeAll(io, renderer.ttyfd, pos_seq) catch {};
-                        }
                     }
-
-                    // Store widget_positions for Effect.after.set_cursor resolution
-                    // (currently unused, but available for future Effect-based cursor handling)
-                    _ = render_result.widget_positions;
                 }
 
                 // Frame pacing
-                if (subs.animation_frame) {
+                if (is_animating) {
                     const frame_time = milliTimestamp(io) - now;
                     const target: i64 = if (options.target_fps == 0) 1 else @divFloor(1000, options.target_fps);
                     if (frame_time < target) {
@@ -858,18 +682,18 @@ pub fn App(comptime Module: type) type {
             const renderer = try thermite.Renderer.init(allocator, io, env);
             defer renderer.deinit();
 
-            // Install signal handlers (SIGINT cleanup + SIGWINCH resize)
+            // Install signal handlers (SIGINT cleanup + SIGWINCH resize + SIGCONT)
             thermite.terminal.installSignalHandlers(renderer.getTerminalFd());
 
-            // Message queue for threaded input
-            var queue = Queue(Msg).init(allocator, io);
+            // Key queue for threaded input (mapped through Subs(Msg) on main thread)
+            var queue = Queue(Key).init(allocator, io);
             defer queue.deinit();
 
             // Shared state for input thread
             var running = std.atomic.Value(bool).init(true);
             const term_fd = renderer.getTerminalFd();
 
-            // Start input thread - uses blocking poll so it won't interfere with writes
+            // Start input thread - uses blocking read so it won't interfere with writes
             const input_thread = try std.Thread.spawn(.{}, inputThreadFn, .{
                 &queue,
                 &running,
@@ -877,7 +701,7 @@ pub fn App(comptime Module: type) type {
             });
             defer {
                 running.store(false, .release);
-                // Wake the blocking poll by sending DSR - terminal responds, unblocking read
+                // Wake the blocking read by sending DSR - terminal responds, unblocking read
                 thermite.terminal.wakeReader(io, term_fd);
                 input_thread.join();
             }
@@ -889,29 +713,34 @@ pub fn App(comptime Module: type) type {
             var last_frame = milliTimestamp(io);
 
             // Build initial view to detect type (layout vs canvas)
-            var root = Module.view(model, &ui);
+            var root: LayoutNode = Module.view(model, &ui);
 
-            // Detect view type
-            const is_layout = findLayoutRef(root) != null;
+            // Dynamic is_layout tracking
+            var is_layout = findCanvasRef(&root) == null;
             const initial_width: u32 = if (is_layout) renderer.term_width else renderer.term_width * 2;
             const initial_height: u32 = if (is_layout) renderer.term_height else renderer.term_height * 2;
 
             // Effects list - reused each frame
-            var effects: std.ArrayListUnmanaged(Effect(Msg)) = .empty;
+            var effects: std.ArrayList(Effect(Msg)) = .empty;
             defer effects.deinit(allocator);
 
-            // Send initial resize
-            effects.append(allocator, callUpdate(model, msgFromResize(Msg, initial_width, initial_height), allocator)) catch {};
+            // Send initial resize if subscribed
             var after_paint: ?Effect(Msg).AfterPaint = null;
-            if (processEffects(&effects, model, allocator, &after_paint)) return;
+            const initial_subs: Subs(Msg) = Module.subs(model);
+            if (initial_subs.resize) |wrap_resize| {
+                const msg = wrap_resize(.{ .w = initial_width, .h = initial_height });
+                effects.append(allocator, Module.update(model, msg, allocator)) catch {};
+                if (processEffects(&effects, model, allocator, &after_paint)) return;
+            }
 
             // Rebuild view with correct dimensions
             _ = frame_arena.reset(.retain_capacity);
             ui.ally = frame_arena.allocator();
             root = Module.view(model, &ui);
+            is_layout = findCanvasRef(&root) == null;
 
-            // Message buffer for draining queue
-            var msg_buf: [64]Msg = undefined;
+            // Key buffer for draining queue
+            var key_buf: [64]Key = undefined;
 
             // Event loop
             while (running.load(.acquire)) {
@@ -919,10 +748,14 @@ pub fn App(comptime Module: type) type {
                 effects.clearRetainingCapacity();
                 after_paint = null;
 
-                // 1. Collect effects from queued messages
-                const messages = queue.drain(&msg_buf);
-                for (messages) |msg| {
-                    effects.append(allocator, callUpdate(model, msg, allocator)) catch {};
+                const subs: Subs(Msg) = Module.subs(model);
+
+                // 1. Collect effects from queued keyboard events
+                const keys = queue.drain(&key_buf);
+                if (subs.keyboard) |wrap_key| {
+                    for (keys) |key| {
+                        effects.append(allocator, Module.update(model, wrap_key(key), allocator)) catch {};
+                    }
                 }
 
                 // Check if resumed from SIGSTOP/SIGTSTP - restore terminal state
@@ -942,11 +775,11 @@ pub fn App(comptime Module: type) type {
                     if (actual_size) |actual| {
                         renderer.resize(actual.width, actual.height) catch {};
                     }
-                    if (@hasField(Msg, "resize")) {
+                    if (subs.resize) |wrap_resize| {
                         const new_width: u32 = if (is_layout) renderer.term_width else renderer.term_width * 2;
                         const new_height: u32 = if (is_layout) renderer.term_height else renderer.term_height * 2;
-                        const msg = @unionInit(Msg, "resize", Size{ .w = new_width, .h = new_height });
-                        effects.append(allocator, callUpdate(model, msg, allocator)) catch {};
+                        const msg = wrap_resize(.{ .w = new_width, .h = new_height });
+                        effects.append(allocator, Module.update(model, msg, allocator)) catch {};
                     }
                 }
 
@@ -956,11 +789,8 @@ pub fn App(comptime Module: type) type {
                 last_frame = now;
 
                 // 3. Collect effect from tick if animating
-                const subs = Module.subs(model);
-                if (subs.animation_frame) {
-                    if (msgFromTick(Msg, dt)) |msg| {
-                        effects.append(allocator, callUpdate(model, msg, allocator)) catch {};
-                    }
+                if (subs.animation_frame) |wrap_tick| {
+                    effects.append(allocator, Module.update(model, wrap_tick(dt), allocator)) catch {};
                 }
 
                 // 4. Process ALL effects centrally
@@ -972,9 +802,10 @@ pub fn App(comptime Module: type) type {
                 _ = frame_arena.reset(.retain_capacity);
                 ui.ally = frame_arena.allocator();
                 root = Module.view(model, &ui);
+                is_layout = findCanvasRef(&root) == null;
 
-                // Render (same as runThermite)
-                if (findCanvasRef(root)) |ref| {
+                // Render
+                if (findCanvasRef(&root)) |ref| {
                     if (ref.render_fn) |render_fn| {
                         render_fn(ref.render_ctx);
                     }
@@ -984,7 +815,7 @@ pub fn App(comptime Module: type) type {
                     if (ref.overlay_text) |text| {
                         drawOverlayText(io, renderer.ttyfd, renderer.term_width, renderer.term_height, text);
                     }
-                } else if (findLayoutRef(root)) |ref| {
+                } else {
                     renderer.clearBackBuffer();
 
                     const bounds = Rect{
@@ -994,9 +825,10 @@ pub fn App(comptime Module: type) type {
                         .h = @intCast(renderer.term_height),
                     };
 
-                    const render_result = try renderTreeWithPositions(ref.node, bounds, frame_arena.allocator());
+                    const render_result = try renderTreeWithPositions(&root, bounds, frame_arena.allocator());
                     executeDrawCommands(renderer, render_result.commands);
 
+                    // Skip output if terminal size changed during layout/drawing
                     if (thermite.terminal.getCurrentSize(renderer.ttyfd)) |current| {
                         if (current.width != renderer.term_width or current.height != renderer.term_height) {
                             continue;
@@ -1005,23 +837,18 @@ pub fn App(comptime Module: type) type {
 
                     try renderer.renderDifferential();
 
-                    if (findCursorInCommands(render_result.commands)) |cursor| {
+                    if (after_paint) |ap| {
+                        executeAfterPaint(io, ap, renderer.ttyfd, render_result.widget_positions);
+                    } else if (findCursorInCommands(render_result.commands)) |cursor| {
                         var pos_buf: [32]u8 = undefined;
                         const pos_seq = std.fmt.bufPrint(&pos_buf, "\x1b[{};{}H\x1b[?25h", .{ cursor.y + 1, cursor.x + 1 }) catch continue;
                         thermite.terminal.writeAll(io, renderer.ttyfd, pos_seq) catch {};
-                    } else if (ref.cursor_x) |cx| {
-                        if (ref.cursor_y) |cy| {
-                            var pos_buf: [32]u8 = undefined;
-                            const pos_seq = std.fmt.bufPrint(&pos_buf, "\x1b[{};{}H\x1b[?25h", .{ cy + 1, cx + 1 }) catch continue;
-                            thermite.terminal.writeAll(io, renderer.ttyfd, pos_seq) catch {};
-                        }
                     }
-
-                    _ = render_result.widget_positions;
                 }
 
                 // Frame pacing
-                if (subs.animation_frame) {
+                const is_animating = Module.subs(model).animation_frame != null;
+                if (is_animating) {
                     const frame_time = milliTimestamp(io) - now;
                     const target: i64 = if (options.target_fps == 0) 1 else @divFloor(1000, options.target_fps);
                     if (frame_time < target) {
@@ -1038,7 +865,7 @@ pub fn App(comptime Module: type) type {
         /// Uses blocking read for efficiency. Thread is woken via Device
         /// Status Report when it's time to shut down.
         fn inputThreadFn(
-            queue: *Queue(Msg),
+            queue: *Queue(Key),
             running: *std.atomic.Value(bool),
             term_fd: i32,
         ) void {
@@ -1059,9 +886,7 @@ pub fn App(comptime Module: type) type {
                 var i: usize = 0;
                 while (i < n) {
                     if (thermite.terminal.parseKeyFromBytes(buf[i..n])) |result| {
-                        if (@hasField(Msg, "key")) {
-                            queue.push(@unionInit(Msg, "key", result.key));
-                        }
+                        queue.push(result.key);
                         i += result.bytes_consumed;
                     } else {
                         i += 1; // Skip unparseable byte
@@ -1070,43 +895,16 @@ pub fn App(comptime Module: type) type {
             }
         }
 
-        /// Find first canvas in view tree
-        fn findCanvasRef(node: *Node) ?Node.CanvasRef {
-            switch (node.data) {
+        /// Find first canvas in layout tree
+        fn findCanvasRef(node: *const LayoutNode) ?LayoutNode.Content.CanvasRef {
+            switch (node.content) {
                 .canvas => |ref| return ref,
-                .column => |children| {
-                    for (children) |child| {
+                .children => |children| {
+                    for (children) |*child| {
                         if (findCanvasRef(child)) |ref| return ref;
                     }
                 },
-                .row => |children| {
-                    for (children) |child| {
-                        if (findCanvasRef(child)) |ref| return ref;
-                    }
-                },
-                .flex => |f| return findCanvasRef(f.child),
-                .fixed => |f| return findCanvasRef(f.child),
-                else => {},
-            }
-            return null;
-        }
-
-        /// Find first layout in view tree
-        fn findLayoutRef(node: *Node) ?Node.LayoutRef {
-            switch (node.data) {
-                .layout => |ref| return ref,
-                .column => |children| {
-                    for (children) |child| {
-                        if (findLayoutRef(child)) |ref| return ref;
-                    }
-                },
-                .row => |children| {
-                    for (children) |child| {
-                        if (findLayoutRef(child)) |ref| return ref;
-                    }
-                },
-                .flex => |f| return findLayoutRef(f.child),
-                .fixed => |f| return findLayoutRef(f.child),
+                .styled => |s| return findCanvasRef(s.child),
                 else => {},
             }
             return null;
@@ -1173,62 +971,11 @@ pub fn App(comptime Module: type) type {
             }
         }
 
-        /// Find first on_key handler in view tree (depth-first)
-        fn findKeyHandler(node: *Node) ?*const anyopaque {
-            // Check this node
-            if (node.on_key) |handler| return handler;
-
-            // Check children
-            switch (node.data) {
-                .column => |children| {
-                    for (children) |child| {
-                        if (findKeyHandler(child)) |h| return h;
-                    }
-                },
-                .row => |children| {
-                    for (children) |child| {
-                        if (findKeyHandler(child)) |h| return h;
-                    }
-                },
-                .flex => |f| return findKeyHandler(f.child),
-                .fixed => |f| return findKeyHandler(f.child),
-                else => {},
-            }
-            return null;
-        }
-
-        fn msgFromEvent(comptime M: type, event: Terminal.Event) ?M {
-            return switch (event) {
-                .key => |k| if (@hasField(M, "key")) @unionInit(M, "key", k) else null,
-                .resize => |s| if (@hasField(M, "resize")) @unionInit(M, "resize", Size{ .w = s.w, .h = s.h }) else null,
-            };
-        }
-
-        fn msgFromResize(comptime M: type, w: u32, h: u32) M {
-            return @unionInit(M, "resize", Size{ .w = w, .h = h });
-        }
-
-        fn msgFromTick(comptime M: type, dt: f32) ?M {
-            return if (@hasField(M, "tick")) @unionInit(M, "tick", dt) else null;
-        }
-
-        /// Call update and normalize return to Effect(Msg)
-        /// Handles both new Effect(Msg) and legacy Cmd return types
-        fn callUpdate(model: *Model, msg: Msg, allocator: Allocator) Effect(Msg) {
-            const result = Module.update(model, msg, allocator);
-            if (returns_effect) {
-                return result;
-            } else {
-                // Legacy Cmd return - convert to Effect
-                return cmdToEffect(result);
-            }
-        }
-
         /// Centralized effect processor
         /// Processes all effects, handling .dispatch by queuing more effects
         /// Returns true if app should quit
         fn processEffects(
-            effects: *std.ArrayListUnmanaged(Effect(Msg)),
+            effects: *std.ArrayList(Effect(Msg)),
             model: *Model,
             allocator: Allocator,
             after_paint: *?Effect(Msg).AfterPaint,
@@ -1240,7 +987,7 @@ pub fn App(comptime Module: type) type {
                     .quit => return true,
                     .dispatch => |msg| {
                         // Process dispatched message, append resulting effect
-                        const new_effect = callUpdate(model, msg, allocator);
+                        const new_effect = Module.update(model, msg, allocator);
                         effects.append(allocator, new_effect) catch {};
                     },
                     .after => |ap| {
@@ -1258,75 +1005,13 @@ pub fn App(comptime Module: type) type {
             return false;
         }
 
-        /// Legacy helper for simpler runtimes that don't need full effect processing
+        /// Helper for simple runtime that processes a single Effect
         fn shouldQuit(effect: Effect(Msg), model: *Model, allocator: Allocator) bool {
-            var effects: std.ArrayListUnmanaged(Effect(Msg)) = .empty;
+            var effects: std.ArrayList(Effect(Msg)) = .empty;
             defer effects.deinit(allocator);
             effects.append(allocator, effect) catch return false;
             var after_paint: ?Effect(Msg).AfterPaint = null;
             return processEffects(&effects, model, allocator, &after_paint);
-        }
-
-        /// Convert legacy Cmd to Effect(Msg)
-        fn cmdToEffect(cmd: Cmd) Effect(Msg) {
-            return switch (cmd) {
-                .none => .none,
-                .quit => .quit,
-                .batch => |cmds| blk: {
-                    // Note: this loses batch info, but batch is rarely used
-                    // For full batch support, caller should use Effect directly
-                    for (cmds) |c| {
-                        const e = cmdToEffect(c);
-                        if (e == .quit) break :blk .quit;
-                    }
-                    break :blk .none;
-                },
-            };
-        }
-
-        /// Execute a command, returns true if should quit
-        /// Legacy wrapper - converts Cmd to Effect internally
-        fn executeCmd(cmd: Cmd) bool {
-            const effect = cmdToEffect(cmd);
-            return effect == .quit;
-        }
-
-        /// Result of processing an Effect
-        const EffectResult = struct {
-            should_quit: bool = false,
-            after_paint: ?Effect(Msg).AfterPaint = null,
-        };
-
-        /// Process an Effect, collecting dispatched messages and after-paint effects
-        fn processEffect(
-            effect: Effect(Msg),
-            model: *Model,
-            message_queue: *std.ArrayList(Msg),
-        ) EffectResult {
-            var result = EffectResult{};
-
-            switch (effect) {
-                .none => {},
-                .quit => {
-                    result.should_quit = true;
-                },
-                .dispatch => |msg| {
-                    // Queue message for processing
-                    message_queue.append(msg) catch {};
-                },
-                .after => |ap| {
-                    result.after_paint = ap;
-                },
-                .batch => |effects| {
-                    for (effects) |e| {
-                        const sub_result = processEffect(e, model, message_queue);
-                        if (sub_result.should_quit) result.should_quit = true;
-                        if (sub_result.after_paint) |ap| result.after_paint = ap;
-                    }
-                },
-            }
-
-            return result;
         }
 
         /// Execute after-paint effect (cursor positioning, etc.)
@@ -1334,7 +1019,6 @@ pub fn App(comptime Module: type) type {
         fn executeAfterPaint(io: Io, ap: Effect(Msg).AfterPaint, fd: i32, widget_positions: []const WidgetPosition) void {
             switch (ap) {
                 .set_cursor => |c| {
-                    // Look up widget position from layout
                     var abs_x: u16 = c.x;
                     var abs_y: u16 = c.y;
 
@@ -1371,7 +1055,6 @@ pub fn App(comptime Module: type) type {
                         last_pos = .{ .x = pos.x, .y = pos.y };
                     },
                     .show_cursor => {
-                        // Found show_cursor - return the last move_cursor position
                         return last_pos;
                     },
                     else => {},
@@ -1405,49 +1088,39 @@ pub fn App(comptime Module: type) type {
             thermite.terminal.writeAll(io, fd, "\x1b[0m") catch {};
         }
 
-        fn renderToScreen(screen: *ScreenBuffer, root: *Node, width: u32, height: u32) void {
-            // Simple layout: for now just handle full-screen canvas or text
-            renderNode(screen, root, 0, 0, width, height);
+        fn renderToScreen(screen: *ScreenBuffer, root: *const LayoutNode, width: u32, height: u32) void {
+            renderSimpleNode(screen, root, 0, 0, width, height);
         }
 
-        fn renderNode(screen: *ScreenBuffer, node: *Node, x: u32, y: u32, w: u32, h: u32) void {
-            switch (node.data) {
+        fn renderSimpleNode(screen: *ScreenBuffer, node: *const LayoutNode, x: u32, y: u32, w: u32, h: u32) void {
+            switch (node.content) {
                 .canvas => |ref| {
-                    // Call render function first (draws to canvas)
-                    if (ref.render_fn) |render| {
-                        render(ref.render_ctx);
+                    if (ref.render_fn) |render_fn| {
+                        render_fn(ref.render_ctx);
                     }
-                    // Blit canvas pixels to screen using half-blocks
                     screen.blitCanvasRef(ref, x, y, w, h);
                 },
                 .text => |str| {
                     screen.drawText(str, x, y);
                 },
-                .column => |children| {
+                .children => |children| {
                     if (children.len == 0) return;
-                    const child_h = h / @as(u32, @intCast(children.len));
-                    for (children, 0..) |child, i| {
-                        renderNode(screen, child, x, y + @as(u32, @intCast(i)) * child_h, w, child_h);
+                    if (node.direction == .vertical) {
+                        const child_h = h / @as(u32, @intCast(children.len));
+                        for (children, 0..) |*child, i| {
+                            renderSimpleNode(screen, child, x, y + @as(u32, @intCast(i)) * child_h, w, child_h);
+                        }
+                    } else {
+                        const child_w = w / @as(u32, @intCast(children.len));
+                        for (children, 0..) |*child, i| {
+                            renderSimpleNode(screen, child, x + @as(u32, @intCast(i)) * child_w, y, child_w, h);
+                        }
                     }
                 },
-                .row => |children| {
-                    if (children.len == 0) return;
-                    const child_w = w / @as(u32, @intCast(children.len));
-                    for (children, 0..) |child, i| {
-                        renderNode(screen, child, x + @as(u32, @intCast(i)) * child_w, y, child_w, h);
-                    }
+                .styled => |s| {
+                    renderSimpleNode(screen, s.child, x, y, w, h);
                 },
-                .flex => |f| {
-                    renderNode(screen, f.child, x, y, w, h);
-                },
-                .fixed => |f| {
-                    _ = f;
-                    // TODO: handle fixed sizing
-                },
-                .layout => {
-                    // Layout nodes are handled separately in runThermite/runSimple
-                    // For now, just ignore in this legacy renderer
-                },
+                .widget, .local_widget, .empty, .cursor => {},
             }
         }
     };
@@ -1459,7 +1132,7 @@ fn milliTimestamp(io: Io) i64 {
 }
 
 // ============================================
-// Terminal abstraction (minimal for now)
+// Terminal abstraction (minimal for simple backend)
 // ============================================
 
 // Global state for signal handler
@@ -1556,7 +1229,6 @@ const Terminal = struct {
 
     pub fn waitForEvent(self: *const Terminal, io: Io) void {
         _ = self;
-        // TODO: proper poll
         io.sleep(.fromMilliseconds(50), .awake) catch {};
     }
 
@@ -1601,7 +1273,6 @@ const ScreenBuffer = struct {
 
     pub fn init(allocator: Allocator, width: u32, height: u32) !ScreenBuffer {
         // Each cell needs ~45 bytes for full RGB color escape sequences
-        // \x1b[38;2;RRR;GGG;BBB;48;2;RRR;GGG;BBBm▀ = ~43 bytes worst case
         const size = width * height * 50;
         const buffer = try allocator.alloc(u8, size);
         return .{
@@ -1647,7 +1318,7 @@ const ScreenBuffer = struct {
     }
 
     /// Blit a type-erased canvas reference to screen
-    pub fn blitCanvasRef(self: *ScreenBuffer, ref: Node.CanvasRef, x: u32, y: u32, w: u32, h: u32) void {
+    pub fn blitCanvasRef(self: *ScreenBuffer, ref: LayoutNode.Content.CanvasRef, x: u32, y: u32, w: u32, h: u32) void {
         _ = w;
         const pixels = ref.pixels.*;
         const canvas_width = ref.width.*;
@@ -1657,7 +1328,6 @@ const ScreenBuffer = struct {
         // Each character cell represents 2 vertical pixels
         var row: u32 = 0;
         while (row < h and row * 2 + 1 < canvas_height) : (row += 1) {
-            // Move to position
             var buf: [32]u8 = undefined;
             const pos = std.fmt.bufPrint(&buf, "\x1b[{};{}H", .{ y + row + 1, x + 1 }) catch continue;
             self.append(pos);
@@ -1687,3 +1357,61 @@ const ScreenBuffer = struct {
         self.append("\x1b[0m");
     }
 };
+
+// ============================================
+// Tests
+// ============================================
+
+test "wrap and wrapVoid create message constructors" {
+    const Msg = union(enum) {
+        key: Key,
+        resize: Size,
+        quit,
+    };
+
+    const onKey = wrap(Msg, .key);
+    const onResize = wrap(Msg, .resize);
+    const onQuit = wrapVoid(Msg, .quit);
+
+    try std.testing.expectEqual(Msg{ .key = .enter }, onKey(.enter));
+    try std.testing.expectEqual(Msg{ .resize = .{ .w = 80, .h = 24 } }, onResize(.{ .w = 80, .h = 24 }));
+    try std.testing.expectEqual(Msg.quit, onQuit());
+}
+
+test "Ui builders return LayoutNode directly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var ui = Ui{ .ally = arena.allocator() };
+
+    const tree = ui.vbox(.{
+        ui.text("Header"),
+        ui.separator(),
+        ui.spacer(),
+        ui.justified("Left", "Right"),
+    });
+
+    try std.testing.expectEqual(Direction.vertical, tree.direction);
+    try std.testing.expectEqual(@as(usize, 4), tree.content.children.len);
+    try std.testing.expectEqualStrings("Header", tree.content.children[0].content.text);
+}
+
+test "Ui canvas returns LayoutNode with canvas variant" {
+    const DummyCtx = struct {
+        canvas: Canvas(@This()) = .{},
+    };
+    var ctx = DummyCtx{};
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var ui = Ui{ .ally = arena.allocator() };
+    const node = ui.canvas(DummyCtx, .{
+        .buffer = &ctx.canvas,
+        .ctx = &ctx,
+        .overlay_text = "status",
+    });
+
+    try std.testing.expect(node.content == .canvas);
+    try std.testing.expectEqualStrings("status", node.content.canvas.overlay_text.?);
+}

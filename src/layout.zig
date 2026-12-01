@@ -223,10 +223,23 @@ pub const LayoutNode = struct {
         /// Styled content - applies fg/bg color to child
         styled: StyledContent,
 
+        /// Pixel canvas content (for graphics/pixel rendering)
+        canvas: CanvasRef,
+
         pub const StyledContent = struct {
             fg: ?u32 = null,
             bg: ?u32 = null,
             child: *const LayoutNode,
+        };
+
+        /// Type-erased canvas reference (for generic Canvas(Ctx))
+        pub const CanvasRef = struct {
+            pixels: *[]u32,
+            width: *u32,
+            height: *u32,
+            render_fn: ?*const fn (*anyopaque) void,
+            render_ctx: *anyopaque,
+            overlay_text: ?[]const u8 = null,
         };
     };
 
@@ -291,6 +304,14 @@ pub const LayoutNode = struct {
             .content = .{ .styled = .{ .fg = fg, .bg = bg, .child = child } },
         };
     }
+
+    /// Create a canvas node (grows to fill available space)
+    pub fn canvas(ref: Content.CanvasRef) LayoutNode {
+        return .{
+            .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+            .content = .{ .canvas = ref },
+        };
+    }
 };
 
 /// Translate all position-related commands by an offset.
@@ -329,10 +350,10 @@ pub fn renderTree(
     bounds: Rect,
     allocator: Allocator,
 ) ![]DrawCommand {
-    var commands: std.ArrayListUnmanaged(DrawCommand) = .empty;
+    var commands: std.ArrayList(DrawCommand) = .empty;
     errdefer commands.deinit(allocator);
 
-    var widget_positions: std.ArrayListUnmanaged(WidgetPosition) = .empty;
+    var widget_positions: std.ArrayList(WidgetPosition) = .empty;
     defer widget_positions.deinit(allocator); // Not returned in legacy API
 
     try renderNode(node, bounds, allocator, &commands, &widget_positions);
@@ -347,10 +368,10 @@ pub fn renderTreeWithPositions(
     bounds: Rect,
     allocator: Allocator,
 ) !RenderResult {
-    var commands: std.ArrayListUnmanaged(DrawCommand) = .empty;
+    var commands: std.ArrayList(DrawCommand) = .empty;
     errdefer commands.deinit(allocator);
 
-    var widget_positions: std.ArrayListUnmanaged(WidgetPosition) = .empty;
+    var widget_positions: std.ArrayList(WidgetPosition) = .empty;
     errdefer widget_positions.deinit(allocator);
 
     try renderNode(node, bounds, allocator, &commands, &widget_positions);
@@ -365,8 +386,8 @@ fn renderNode(
     node: *const LayoutNode,
     bounds: Rect,
     allocator: Allocator,
-    commands: *std.ArrayListUnmanaged(DrawCommand),
-    widget_positions: *std.ArrayListUnmanaged(WidgetPosition),
+    commands: *std.ArrayList(DrawCommand),
+    widget_positions: *std.ArrayList(WidgetPosition),
 ) !void {
     // Apply padding to get content area
     const content_bounds = Rect{
@@ -442,6 +463,9 @@ fn renderNode(
             if (style.fg != null or style.bg != null) {
                 try commands.append(allocator, .reset_attributes);
             }
+        },
+        .canvas => {
+            // Pixel canvas nodes are rendered directly by the pixel backend
         },
     }
 }
@@ -593,6 +617,13 @@ fn getPreferredSize(node: *const LayoutNode, available: Rect, is_vertical: bool)
         .cursor => return 0, // Cursor has no size
         .styled => |style| {
             return getPreferredSize(style.child, available, is_vertical);
+        },
+        .canvas => |ref| {
+            if (is_vertical) {
+                return @intCast(@min(ref.height.*, 65535));
+            } else {
+                return @intCast(@min(ref.width.*, 65535));
+            }
         },
     }
 }

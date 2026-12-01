@@ -1,8 +1,35 @@
 /// Phosphor - High-performance terminal UI framework for Zig
 ///
 /// Architecture:
-///   - Phosphor: High-level TUI framework (widgets, layout, events)
+///   - Phosphor: High-level TUI framework (TEA App, widgets, layout, events)
 ///   - Thermite: Low-level pixel rendering (RGBA buffers → Unicode blocks)
+
+// TEA Application Framework (single unified entry point)
+pub const app = @import("app.zig");
+pub const App = app.App;
+pub const RunOptions = app.RunOptions;
+pub const Backend = app.Backend;
+pub const Ui = app.Ui;
+pub const Canvas = app.Canvas;
+pub const CanvasOptions = app.CanvasOptions;
+pub const wrap = app.wrap;
+pub const wrapVoid = app.wrapVoid;
+pub const wrapWith = app.wrapWith;
+pub const MsgMapper = app.MsgMapper;
+
+// Effect system (Lustre-inspired)
+pub const effect = @import("effect.zig");
+pub const Effect = effect.Effect;
+
+// Subscriptions & event types
+pub const subs_mod = @import("subs.zig");
+pub const Subs = subs_mod.Subs;
+pub const Sub = subs_mod.Sub;
+pub const Size = subs_mod.Size;
+pub const MouseEvent = subs_mod.MouseEvent;
+pub const MouseButton = subs_mod.MouseButton;
+pub const MouseKind = subs_mod.MouseKind;
+pub const Modifiers = subs_mod.Modifiers;
 
 // Core terminal UI
 pub const tui = @import("tui.zig");
@@ -15,56 +42,43 @@ pub const Color = render_commands.Color;
 
 // Backend abstraction (imperative shell)
 pub const backend = @import("backend.zig");
-pub const Backend = backend.Backend;
+pub const BackendInterface = backend.Backend;
 pub const Event = backend.Event;
 pub const Key = backend.Key;
-pub const Size = backend.Size;
+pub const BackendSize = backend.Size;
 pub const TerminalBackend = backend.TerminalBackend;
 pub const MemoryBackend = backend.MemoryBackend;
 pub const ThermiteBackend = backend.ThermiteBackend;
 
-// Old runtime (event loop) - to be replaced
-pub const runtime_old = @import("runtime.zig");
-pub const RuntimeOld = runtime_old.Runtime;
-pub const Widget = runtime_old.Widget;
-
-// New runtime (queue-based architecture)
+// Queue-based runtime primitives
 pub const runtime = @import("runtime/root.zig");
-
-// Elm-style Application
-pub const application = @import("application.zig");
-pub const Application = application.Application;
-pub const Sub = application.Sub;
-
-// Effect system (Lustre-inspired)
-pub const effect = @import("effect.zig");
-pub const Effect = effect.Effect;
-
-// Subscriptions
-pub const subs_mod = @import("subs.zig");
-pub const Subs = subs_mod.Subs;
 
 // Layout system (flexbox-style)
 pub const layout = @import("layout.zig");
 pub const LayoutNode = layout.LayoutNode;
 pub const Rect = layout.Rect;
-pub const LayoutSize = layout.Size; // Widget size (w, h) - distinct from backend.Size (terminal size)
+pub const LayoutSize = layout.Size; // Widget size (w, h) - distinct from Size (terminal size)
 pub const Sizing = layout.Sizing;
 pub const SizingAxis = layout.SizingAxis;
 pub const Padding = layout.Padding;
 pub const Direction = layout.Direction;
 pub const WidgetVTable = layout.WidgetVTable;
-pub const LocalWidgetVTable = layout.LocalWidgetVTable; // New: widgets draw at (0,0)
+pub const LocalWidgetVTable = layout.LocalWidgetVTable;
 pub const renderTree = layout.renderTree;
-pub const renderTreeWithPositions = layout.renderTreeWithPositions; // For Effect.after.set_cursor
+pub const renderTreeWithPositions = layout.renderTreeWithPositions;
 pub const RenderResult = layout.RenderResult;
 pub const WidgetPosition = layout.WidgetPosition;
 pub const Text = layout.Text;
-pub const LocalText = layout.LocalText; // New: example local widget
+pub const LocalText = layout.LocalText;
 pub const Spacer = layout.Spacer;
-pub const JustifiedRow = layout.JustifiedRow; // Left/right text with right priority
+pub const JustifiedRow = layout.JustifiedRow;
 
 // Widgets
+pub const Repl = @import("widgets/repl/root.zig").Repl;
+pub const History = @import("widgets/repl/root.zig").History;
+pub const LineBuffer = @import("widgets/repl/root.zig").LineBuffer;
+pub const LogView = @import("widgets/logview/root.zig").LogView;
+pub const KeyTester = @import("widgets/keytester/root.zig").KeyTester;
 pub const Separator = @import("widgets/separator.zig").Separator;
 
 // Terminal capabilities detection (re-exported from thermite)
@@ -78,15 +92,6 @@ pub const unicode = @import("unicode");
 
 /// Returns the display width of a string in terminal columns.
 /// Handles grapheme clusters correctly (emoji ZWJ sequences, combining marks, CJK, etc.).
-///
-/// Examples:
-///   unicodeWidth("Hello")        // 5
-///   unicodeWidth("Hello 😊")     // 8  (emoji is width 2)
-///   unicodeWidth("👨‍👩‍👧")           // 2  (family emoji ZWJ sequence)
-///   unicodeWidth("你好")          // 4  (CJK, each char width 2)
-///
-/// Note: Automatically initialized by the runtime. If called before runtime init,
-/// falls back to byte length (incorrect for non-ASCII, but won't crash).
 pub const unicodeWidth = unicode.strWidth;
 
 // Debug utilities
@@ -98,5 +103,11 @@ pub const version = "0.1.0";
 test {
     // Pull in tests from submodules
     @import("std").testing.refAllDecls(@This());
+    _ = app;
+    _ = subs_mod;
+    _ = effect;
+    _ = layout;
     _ = runtime;
+    _ = @import("widgets/repl/root.zig");
+    _ = @import("widgets/logview/root.zig");
 }

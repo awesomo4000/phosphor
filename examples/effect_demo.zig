@@ -7,19 +7,19 @@
 /// - Effect.after for cursor positioning
 ///
 const std = @import("std");
-const app = @import("app");
+const phosphor = @import("phosphor");
 
 // Re-exports
-const Effect = app.Effect;
-const Size = app.Size;
-const Ui = app.Ui;
-const Node = app.Node;
-const LayoutNode = app.LayoutNode;
-const Key = app.Key;
+const Effect = phosphor.Effect;
+const Subs = phosphor.Subs;
+const Size = phosphor.Size;
+const Ui = phosphor.Ui;
+const LayoutNode = phosphor.LayoutNode;
+const Key = phosphor.Key;
 
 // Widgets
-const Repl = @import("repl").Repl;
-const LogView = @import("logview").LogView;
+const Repl = phosphor.Repl;
+const LogView = phosphor.LogView;
 
 // ─────────────────────────────────────────────────────────────
 // Model
@@ -84,20 +84,13 @@ const repl_config = Repl.MsgConfig(Msg){
 // Update - returns Effect(Msg)
 // ─────────────────────────────────────────────────────────────
 
-pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) app.Cmd {
-    // For now, we still return Cmd for compatibility
-    // The Effect flow is demonstrated within key handling
-
+pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
     switch (msg) {
         .resize => |new_size| {
             model.size = new_size;
         },
         .key => |key| {
-            // Use the new Effect-based API
-            const effect = model.repl.handleKeyEffect(key, Msg, repl_config) catch return .none;
-
-            // Process the effect manually for now (until runtime is updated)
-            return processEffectToCmd(effect, model);
+            return model.repl.handleKeyEffect(key, Msg, repl_config) catch .none;
         },
         .got_submit => |text| {
             return handleCommand(model, text);
@@ -113,31 +106,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) app.Cmd {
     return .none;
 }
 
-/// Temporary: Convert Effect to Cmd until runtime is updated
-fn processEffectToCmd(effect: Effect(Msg), model: *Model) app.Cmd {
-    switch (effect) {
-        .none => return .none,
-        .quit => return .quit,
-        .dispatch => |msg| {
-            // Recursively handle dispatched message
-            return update(model, msg, model.allocator);
-        },
-        .after => {
-            // After-paint effects are ignored for now
-            // (cursor positioning handled by view's layoutWithCursor)
-            return .none;
-        },
-        .batch => |effects| {
-            for (effects) |e| {
-                const result = processEffectToCmd(e, model);
-                if (result == .quit) return .quit;
-            }
-            return .none;
-        },
-    }
-}
-
-fn handleCommand(model: *Model, text: []const u8) app.Cmd {
+fn handleCommand(model: *Model, text: []const u8) Effect(Msg) {
     const trimmed = std.mem.trim(u8, text, " \t\n\r");
 
     // Echo the command
@@ -158,26 +127,23 @@ fn handleCommand(model: *Model, text: []const u8) app.Cmd {
 // View
 // ─────────────────────────────────────────────────────────────
 
-pub fn view(model: *Model, ui: *Ui) *Node {
-    // Build the layout tree - widgets get their size from the layout system
-    const root = ui.ally.create(LayoutNode) catch @panic("OOM");
-    root.* = ui.vbox(.{
-        ui.ltext("Effect Demo (Effect-based architecture)"),
+pub fn view(model: *Model, ui: *Ui) LayoutNode {
+    return ui.vbox(.{
+        ui.text("Effect Demo (Effect-based architecture)"),
         ui.separator(),
-        ui.widgetGrow(&model.log),   // LogView grows to fill
-        ui.widget(&model.repl),       // Repl uses preferred height
+        ui.widgetGrow(&model.log), // LogView grows to fill
+        ui.widget(&model.repl), // Repl uses preferred height
     });
-
-    return ui.layout(root);
 }
 
 // ─────────────────────────────────────────────────────────────
 // Subscriptions
 // ─────────────────────────────────────────────────────────────
 
-pub fn subs(_: *Model) app.Subs {
+pub fn subs(_: *Model) Subs(Msg) {
     return .{
-        .keyboard = true,
+        .keyboard = phosphor.wrap(Msg, .key),
+        .resize = phosphor.wrap(Msg, .resize),
     };
 }
 
@@ -186,7 +152,7 @@ pub fn subs(_: *Model) app.Subs {
 // ─────────────────────────────────────────────────────────────
 
 pub fn main(proc: std.process.Init) !void {
-    try app.App(@This()).run(proc, .{
+    try phosphor.App(@This()).run(proc, .{
         .backend = .thermite_threaded,
         .target_fps = 30,
     });

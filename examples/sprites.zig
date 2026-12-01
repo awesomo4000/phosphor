@@ -1,12 +1,12 @@
 const std = @import("std");
-const app = @import("app");
+const phosphor = @import("phosphor");
 
 // ============================================
 // Model
 // ============================================
 
 pub const Model = struct {
-    canvas: app.Canvas(Model) = .{ .render_fn = render },
+    canvas: phosphor.Canvas(Model) = .{ .render_fn = render },
 
     // Smiley animation
     smiley_x: f32 = 10,
@@ -53,8 +53,8 @@ pub const Model = struct {
 
 pub const Msg = union(enum) {
     tick: f32,
-    key: app.Key,
-    resize: app.Size,
+    key: phosphor.Key,
+    resize: phosphor.Size,
 };
 
 // ============================================
@@ -65,7 +65,7 @@ pub fn init() Model {
     return .{};
 }
 
-pub fn update(model: *Model, msg: Msg, allocator: std.mem.Allocator) app.Effect(Msg) {
+pub fn update(model: *Model, msg: Msg, allocator: std.mem.Allocator) phosphor.Effect(Msg) {
     switch (msg) {
         .tick => |dt| {
             const width = model.canvas.width;
@@ -153,9 +153,6 @@ pub fn update(model: *Model, msg: Msg, allocator: std.mem.Allocator) app.Effect(
     return .none;
 }
 
-// Use wrap() to create key handler - no need for custom function
-const onKey = app.wrap(Msg, .key);
-
 fn render(model: *Model) void {
     const width = model.canvas.width;
     const height = model.canvas.height;
@@ -236,19 +233,19 @@ fn render(model: *Model) void {
     }
 }
 
-pub fn view(model: *Model, ui: *app.Ui) *app.Node {
-    return ui.canvas(Model, Msg, .{
+pub fn view(model: *Model, ui: *phosphor.Ui) phosphor.LayoutNode {
+    return ui.canvas(Model, .{
         .buffer = &model.canvas,
         .ctx = model,
-        .on_key = onKey,
         .overlay_text = model.getStatusText(),
     });
 }
 
-pub fn subs(_: *Model) app.Subs {
+pub fn subs(_: *Model) phosphor.Subs(Msg) {
     return .{
-        .keyboard = true,
-        .animation_frame = true,
+        .keyboard = phosphor.wrap(Msg, .key),
+        .resize = phosphor.wrap(Msg, .resize),
+        .animation_frame = phosphor.wrap(Msg, .tick),
     };
 }
 
@@ -257,5 +254,5 @@ pub fn subs(_: *Model) app.Subs {
 // ============================================
 
 pub fn main(proc: std.process.Init) !void {
-    try app.App(@This()).run(proc, .{ .backend = .thermite_threaded, .target_fps = 120 });
+    try phosphor.App(@This()).run(proc, .{ .backend = .thermite_threaded, .target_fps = 120 });
 }
