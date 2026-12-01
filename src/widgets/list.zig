@@ -318,3 +318,23 @@ test "List renders visible window and highlights selected row" {
     try std.testing.expect(saw_three_selected);
     try std.testing.expect(saw_highlight);
 }
+
+test "List clamps scroll_offset on viewport resize and clears hover on arrow keys" {
+    const items = [_][]const u8{ "A", "B", "C", "D", "E", "F", "G", "H" };
+    var list = List.init(&items, .{ .page_size = 3 });
+
+    // Move to end in short viewport (3 rows -> scroll_offset = 5)
+    _ = list.handleKey(.end);
+    try std.testing.expectEqual(@as(usize, 7), list.selected);
+    try std.testing.expectEqual(@as(usize, 5), list.scroll_offset);
+
+    // Growing viewport to fit all 8 items must reset scroll_offset to 0
+    list.setViewportHeight(20);
+    try std.testing.expectEqual(@as(usize, 0), list.scroll_offset);
+
+    // Setting hover then pressing Up clears hover
+    list.hovered = 3;
+    _ = list.handleKey(.up);
+    try std.testing.expectEqual(@as(?usize, null), list.hovered);
+    try std.testing.expectEqual(@as(usize, 6), list.selected);
+}

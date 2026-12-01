@@ -625,26 +625,30 @@ fn calculateChildBounds(
         }
     }
 
-    // Third pass: position children
+    // Third pass: position children, clamped strictly within `available` bounds
     var pos: u16 = if (is_vertical) available.y else available.x;
+    const max_end: u16 = if (is_vertical) available.y +| available.h else available.x +| available.w;
 
     for (0..children.len) |i| {
+        const clamped_pos = @min(pos, max_end);
+        const rem = max_end -| clamped_pos;
+        const clamped_size = @min(child_sizes[i], rem);
         if (is_vertical) {
             bounds[i] = .{
                 .x = available.x,
-                .y = pos,
+                .y = clamped_pos,
                 .w = available.w,
-                .h = child_sizes[i],
+                .h = clamped_size,
             };
         } else {
             bounds[i] = .{
-                .x = pos,
+                .x = clamped_pos,
                 .y = available.y,
-                .w = child_sizes[i],
+                .w = clamped_size,
                 .h = available.h,
             };
         }
-        pos += child_sizes[i] + parent.gap;
+        pos = clamped_pos +| clamped_size +| parent.gap;
     }
 
     return bounds;
@@ -1049,4 +1053,42 @@ test "translateCommands offsets positions correctly" {
 
     // Check draw_text is unchanged (no position)
     try std.testing.expectEqualStrings("hello", commands[3].draw_text.text);
+}
+
+test "wrapText: word boundaries, newlines, hard breaks, UTF-8, and tiny widths" {
+    const allocator = std.testing.allocator;
+
+    // Word wrap on spaces
+    const w1 = try wrapText(allocator, "hello world from phosphor", 11);
+    defer allocator.free(w1);
+    try std.testing.expectEqual(@as(usize, 3), w1.len);
+    try std.testing.expectEqualStrings("hello world", w1[0]);
+    try std.testing.expectEqualStrings("from", w1[1]);
+    try std.testing.expectEqualStrings("phosphor", w1[2]);
+
+    // Explicit newlines preserved
+    const w2 = try wrapText(allocator, "line1\n\nline3", 20);
+    defer allocator.free(w2);
+    try std.testing.expectEqual(@as(usize, 3), w2.len);
+    try std.testing.expectEqualStrings("line1", w2[0]);
+    try std.testing.expectEqualStrings("", w2[1]);
+    try std.testing.expectEqualStrings("line3", w2[2]);
+
+    // Long word hard-breaks safely on UTF-8 boundaries
+    const w3 = try wrapText(allocator, "αβγδεζ", 3);
+    defer allocator.free(w3);
+    try std.testing.expectEqual(@as(usize, 2), w3.len);
+    try std.testing.expectEqualStrings("αβγ", w3[0]);
+    try std.testing.expectEqualStrings("δεζ", w3[1]);
+
+    // Width 1 and width 0
+    const w4 = try wrapText(allocator, "ab", 1);
+    defer allocator.free(w4);
+    try std.testing.expectEqual(@as(usize, 2), w4.len);
+    try std.testing.expectEqualStrings("a", w4[0]);
+    try std.testing.expectEqualStrings("b", w4[1]);
+
+    const w0 = try wrapText(allocator, "abc", 0);
+    defer allocator.free(w0);
+    try std.testing.expectEqual(@as(usize, 0), w0.len);
 }

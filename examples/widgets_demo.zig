@@ -1507,3 +1507,67 @@ test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arr
     try t.sendKey(.{ .char = '=' });
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), t.model.progress.ratio, 0.001);
 }
+
+test "widgets_demo: crazy fast resize + mouse/key fuzzing across all tabs (zero panics/leaks)" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
+        .width = 80,
+        .height = 24,
+    });
+    defer t.deinit();
+
+    // 1. Exhaustive edge-case sizes across all 3 tabs
+    const edge_sizes = [_][2]u16{
+        .{ 1, 1 },   .{ 2, 2 },   .{ 3, 3 },   .{ 5, 4 },   .{ 8, 5 },
+        .{ 10, 6 },  .{ 15, 8 },  .{ 20, 10 }, .{ 29, 12 }, .{ 30, 12 },
+        .{ 31, 15 }, .{ 35, 18 }, .{ 37, 20 }, .{ 38, 20 }, .{ 40, 12 },
+        .{ 80, 24 }, .{ 160, 60 }, .{ 200, 10 }, .{ 12, 80 }, .{ 90, 30 },
+    };
+
+    for (0..3) |tab_idx| {
+        t.model.tabs.active = tab_idx;
+        t.model.syncFocus();
+        for (edge_sizes) |sz| {
+            try t.sendResize(sz[0], sz[1]);
+            // Verify every registered HitMap rect stays within screen bounds
+            for (t.last_positions) |wp| {
+                try std.testing.expect(wp.bounds.x <= sz[0]);
+                try std.testing.expect(wp.bounds.y <= sz[1]);
+            }
+        }
+    }
+
+    // 2. Deterministic rapid random resize + mouse + sizer drag + key fuzzing (120 steps)
+    var prng = std.Random.DefaultPrng.init(0x50484F53);
+    const rng = prng.random();
+    t.model.tabs.active = 1;
+    t.model.syncFocus();
+
+    for (0..120) |step| {
+        const w: u16 = rng.intRangeAtMost(u16, 1, 160);
+        const h: u16 = rng.intRangeAtMost(u16, 1, 65);
+        try t.sendResize(w, h);
+
+        const mx: u16 = rng.intRangeLessThan(u16, 0, w);
+        const my: u16 = rng.intRangeLessThan(u16, 0, h);
+        switch (step % 5) {
+            0 => try t.sendMouse(.{ .x = mx, .y = my, .button = .none, .kind = .move }),
+            1 => try t.sendMouse(.{ .x = mx, .y = my, .button = .left, .kind = .press }),
+            2 => try t.sendMouse(.{ .x = mx, .y = my, .button = .left, .kind = .drag }),
+            3 => try t.sendMouse(.{ .x = mx, .y = my, .button = .left, .kind = .release }),
+            4 => try t.sendMouse(.{ .x = mx, .y = my, .button = if (step % 2 == 0) .wheel_up else .wheel_down, .kind = .scroll }),
+            else => unreachable,
+        }
+
+        switch (step % 4) {
+            0 => try t.sendKey(.down),
+            1 => try t.sendKey(.up),
+            2 => try t.sendKey(.{ .char = '[' }),
+            3 => try t.sendKey(.{ .char = ']' }),
+            else => unreachable,
+        }
+    }
+
+    // Return to normal size and verify clean render
+    try t.sendResize(90, 30);
+    try std.testing.expect(t.containsText("Phosphor Widgets Showcase"));
+}

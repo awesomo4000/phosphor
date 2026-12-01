@@ -749,3 +749,37 @@ test "Renderer force_full preserves Ghostty invariants" {
     try testing.expect(std.mem.indexOf(u8, out, "\x1b[2;1H") != null);
     try testing.expect(std.mem.indexOf(u8, out, "\x1b[2;2H") != null);
 }
+
+test "Renderer buildDifferentialBufferWithCursor hides atomically and emits 0 bytes when idle" {
+    const allocator = testing.allocator;
+    var r = try makeTestRenderer(allocator, 4, 2);
+    defer deinitTestRenderer(&r);
+    r.first_frame = false;
+    r.caps.synchronized_output = true;
+
+    // Frame 1: draw 'A' and show cursor at (2, 1)
+    r.back_plane.setCell(0, 0, .{ .ch = 'A', .fg = DEFAULT_COLOR, .bg = DEFAULT_COLOR });
+    try r.buildDifferentialBufferWithCursor(.{ .x = 2, .y = 1 });
+    try testing.expect(std.mem.indexOf(u8, r.output_buffer.items, "\x1b[2;3H\x1b[?25h") != null);
+    try testing.expect(r.cursor_visible);
+    r.front_plane.copyFrom(r.back_plane);
+
+    // Frame 2: idle (no cell changes, same cursor) -> 0 bytes emitted!
+    try r.buildDifferentialBufferWithCursor(.{ .x = 2, .y = 1 });
+    try testing.expectEqual(@as(usize, 0), r.output_buffer.items.len);
+
+    // Frame 3: cell changes while cursor is visible -> hides cursor BEFORE writing cell, then restores
+    r.back_plane.setCell(1, 0, .{ .ch = 'B', .fg = DEFAULT_COLOR, .bg = DEFAULT_COLOR });
+    try r.buildDifferentialBufferWithCursor(.{ .x = 2, .y = 1 });
+    const hide_pos = std.mem.indexOf(u8, r.output_buffer.items, "\x1b[?25l").?;
+    const cell_pos = std.mem.indexOfScalar(u8, r.output_buffer.items, 'B').?;
+    const show_pos = std.mem.indexOf(u8, r.output_buffer.items, "\x1b[?25h").?;
+    try testing.expect(hide_pos < cell_pos);
+    try testing.expect(cell_pos < show_pos);
+    r.front_plane.copyFrom(r.back_plane);
+
+    // Frame 4: cursor hidden (null) -> emits hide and marks cursor_visible = false
+    try r.buildDifferentialBufferWithCursor(null);
+    try testing.expect(std.mem.indexOf(u8, r.output_buffer.items, "\x1b[?25l") != null);
+    try testing.expect(!r.cursor_visible);
+}

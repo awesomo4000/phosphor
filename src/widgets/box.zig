@@ -439,3 +439,60 @@ test "Box supports all border styles" {
     try std.testing.expectEqualStrings("╭", BorderStyle.rounded.chars().top_left);
     try std.testing.expectEqualStrings("┏", BorderStyle.heavy.chars().top_left);
 }
+
+test "Box UTF-8 title width aligns across wide and tiny sizes without panicking" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const child = LayoutNode.text("Body");
+    const box = Box.init(&child, .{
+        .border = .rounded,
+        .title = "Themes (↑/↓/Wheel)",
+        .padding = Padding.xy(1, 1),
+    });
+
+    // Sweep degenerate and normal widths/heights
+    const sizes = [_]LayoutSize{
+        .{ .w = 0, .h = 0 },
+        .{ .w = 1, .h = 1 },
+        .{ .w = 2, .h = 2 },
+        .{ .w = 3, .h = 3 },
+        .{ .w = 5, .h = 4 },
+        .{ .w = 10, .h = 5 },
+        .{ .w = 26, .h = 8 },
+    };
+    for (sizes) |sz| {
+        const res = try box.localWidget().renderWithPositionsFn.?(box.localWidget().ptr, sz, arena.allocator());
+        if (sz.w >= 2 and sz.h >= 2) {
+            try std.testing.expect(res.commands.len > 0);
+        }
+    }
+}
+
+test "Box renderWithPositions bubbles child widget bounds with border + padding offset" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var marker = layout.LocalText.init("Inner");
+    const child = LayoutNode.localWidget(marker.localWidget());
+    const box = Box.init(&child, .{
+        .border = .rounded,
+        .padding = Padding.xy(1, 2),
+    });
+
+    const root = box.node();
+    const res = try layout.renderTreeWithPositions(&root, .{ .x = 5, .y = 3, .w = 20, .h = 8 }, arena.allocator());
+
+    var found_child = false;
+    for (res.widget_positions) |wp| {
+        if (wp.widget_ptr == @as(*anyopaque, @ptrCast(&marker))) {
+            // Expected inner origin: box(5,3) + border(1,1) + padding(left=2,top=1) = (8, 5)
+            try std.testing.expectEqual(@as(u16, 8), wp.bounds.x);
+            try std.testing.expectEqual(@as(u16, 5), wp.bounds.y);
+            try std.testing.expectEqual(@as(u16, 14), wp.bounds.w);
+            try std.testing.expectEqual(@as(u16, 4), wp.bounds.h);
+            found_child = true;
+        }
+    }
+    try std.testing.expect(found_child);
+}
