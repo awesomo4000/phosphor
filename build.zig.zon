@@ -2,7 +2,7 @@
     .name = .phosphor,
     .version = "0.1.0",
     .fingerprint = 0x476e369788cc865f,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .zg = .{
             .url = "https://codeberg.org/atman/zg/archive/v0.18.0.tar.gz",

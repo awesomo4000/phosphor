@@ -14,7 +14,7 @@ changed between frames, and supports 24-bit color.
 
 ## Build
 
-Requires Zig 0.17.0 (pinned in `mise.toml`).
+Requires Zig 0.17.1 (pinned in `mise.toml`).
 
 ```sh
 zig build            # library + caps-check tool
