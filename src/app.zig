@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const thermite = @import("thermite");
 
 const layout_mod = @import("layout.zig");
+const live_reload = @import("live_reload.zig");
 const effect_mod = @import("effect.zig");
 const subs_mod = @import("subs.zig");
 const render_commands = @import("render_commands.zig");
@@ -368,6 +369,9 @@ pub fn App(comptime Module: type) type {
                 Module.init(allocator)
             else
                 Module.init();
+
+            // Stage 1 live reload: hydrate model from ZON snapshot if PHOSPHOR_STATE_FILE is set
+            live_reload.maybeLoadSnapshot(Module, &model, io, allocator, init.environ_map);
 
             defer if (@hasDecl(Model, "deinit")) {
                 // Check if deinit takes allocator
@@ -782,6 +786,12 @@ pub fn App(comptime Module: type) type {
                         thermite.terminal.enableMouse(io, renderer.ttyfd) catch {};
                     }
                     renderer.forceFullRedraw();
+                }
+
+                // Stage 1 live reload: SIGUSR1 -> save ZON snapshot and exit cleanly for respawn
+                if (thermite.terminal.checkReload()) {
+                    live_reload.maybeSaveSnapshot(Module, model, io, allocator, env);
+                    return;
                 }
 
                 // 2. Collect effect from resize if needed

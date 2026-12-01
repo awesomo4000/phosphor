@@ -61,6 +61,18 @@ pub fn build(b: *std.Build) void {
     run_caps_check.step.dependOn(b.getInstallStep());
     b.step("run-caps-check", "Run terminal capabilities checker").dependOn(&run_caps_check.step);
 
+    // Live-reload dev watcher (Stage 1: watch + rebuild + SIGUSR1 ZON state handoff)
+    const phosphor_dev = b.addExecutable(.{
+        .name = "phosphor-dev",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/dev_runner.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    phosphor_dev.root_module.addImport("phosphor", phosphor);
+    b.installArtifact(phosphor_dev);
+
     // ============================================
     // Examples
     // ============================================

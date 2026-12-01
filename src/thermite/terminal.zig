@@ -32,6 +32,7 @@ var original_termios: ?termios = null;
 var terminal_fd: ?i32 = null;
 var resize_pending: bool = false;
 var cont_pending: bool = false;
+var reload_pending: bool = false;
 
 /// Write all bytes to a terminal fd
 pub fn writeAll(io: Io, fd: std.posix.fd_t, bytes: []const u8) Io.File.Writer.Error!void {
@@ -793,6 +794,11 @@ fn handleSigcont(_: std.posix.SIG) callconv(.c) void {
     cont_pending = true;
 }
 
+/// SIGUSR1 handler - live reload requested by dev runner (signal-safe)
+fn handleSigusr1(_: std.posix.SIG) callconv(.c) void {
+    reload_pending = true;
+}
+
 /// Cleanup signal handler - restores terminal state AND re-raises signal
 fn handleCleanupSignal(sig: std.posix.SIG) callconv(.c) void {
     if (terminal_fd) |fd| {
@@ -845,6 +851,14 @@ pub fn installSignalHandlers(fd: i32) void {
         .flags = 0,
     };
     _ = std.posix.sigaction(std.posix.SIG.CONT, &cont_act, null);
+
+    // SIGUSR1 - live reload requested by phosphor-dev
+    var usr1_act = std.posix.Sigaction{
+        .handler = .{ .handler = handleSigusr1 },
+        .mask = std.posix.sigemptyset(),
+        .flags = 0,
+    };
+    _ = std.posix.sigaction(std.posix.SIG.USR1, &usr1_act, null);
 }
 
 /// Check if resize is pending without clearing the flag
@@ -858,6 +872,15 @@ pub fn isResizePending() bool {
 pub fn checkContinue() bool {
     if (cont_pending) {
         cont_pending = false;
+        return true;
+    }
+    return false;
+}
+
+/// Check if a live reload was requested via SIGUSR1. Clears the flag after checking.
+pub fn checkReload() bool {
+    if (reload_pending) {
+        reload_pending = false;
         return true;
     }
     return false;

@@ -783,6 +783,43 @@ pub fn init(allocator: std.mem.Allocator) Model {
     return Model.initModel(allocator);
 }
 
+/// Stage 1 Live Reload snapshot — serialized as ZON across rebuilds so tab, theme,
+/// split width, charge, and typed text survive code edits seamlessly.
+pub const Snapshot = struct {
+    active_tab: usize = 0,
+    selected_theme: usize = 0,
+    split_col: u16 = 26,
+    progress_ratio: f32 = 0.35,
+    click_count: u32 = 0,
+    input_text: []const u8 = "",
+    last_submitted: []const u8 = "",
+};
+
+pub fn saveSnapshot(model: *const Model) Snapshot {
+    return .{
+        .active_tab = model.tabs.active,
+        .selected_theme = model.list.selected,
+        .split_col = model.split_col,
+        .progress_ratio = model.progress.ratio,
+        .click_count = model.click_count,
+        .input_text = model.input.text(),
+        .last_submitted = model.last_submitted.items,
+    };
+}
+
+pub fn loadSnapshot(model: *Model, snap: Snapshot) void {
+    model.tabs.active = @min(snap.active_tab, tab_labels.len - 1);
+    model.list.selected = @min(snap.selected_theme, themes.len - 1);
+    model.split_col = model.clampSplit(snap.split_col);
+    model.progress.setRatio(snap.progress_ratio);
+    model.click_count = snap.click_count;
+    model.input.setText(snap.input_text) catch {};
+    model.last_submitted.clearRetainingCapacity();
+    model.last_submitted.appendSlice(model.allocator, snap.last_submitted) catch {};
+    model.applyTheme();
+    model.syncFocus();
+}
+
 pub const Msg = union(enum) {
     key: Key,
     mouse: MouseEvent,
