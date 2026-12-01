@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const thermite = @import("thermite");
 
 const layout_mod = @import("layout.zig");
+const hit_test = @import("hit_test.zig");
 const live_reload = @import("live_reload.zig");
 const effect_mod = @import("effect.zig");
 const subs_mod = @import("subs.zig");
@@ -643,6 +644,7 @@ pub fn App(comptime Module: type) type {
                     // Use renderTreeWithPositions to track widget locations
                     // This enables Effect.after.set_cursor to resolve absolute positions
                     const render_result = try renderTreeWithPositions(&root, bounds, frame_arena.allocator());
+                    hit_test.setCurrentPositions(render_result.widget_positions);
                     executeDrawCommands(renderer, render_result.commands);
 
                     // Skip output if terminal size changed during layout/drawing
@@ -856,6 +858,7 @@ pub fn App(comptime Module: type) type {
                     };
 
                     const render_result = try renderTreeWithPositions(&root, bounds, frame_arena.allocator());
+                    hit_test.setCurrentPositions(render_result.widget_positions);
                     executeDrawCommands(renderer, render_result.commands);
 
                     // Skip output if terminal size changed during layout/drawing

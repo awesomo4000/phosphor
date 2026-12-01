@@ -47,6 +47,8 @@ pub const LineStyle = render_commands.LineStyle;
 // Hit testing
 pub const hit_test = @import("hit_test.zig");
 pub const HitResult = hit_test.HitResult;
+pub const HitMap = hit_test.HitMap;
+pub const hitMap = hit_test.current;
 
 // Deterministic testing harness
 pub const test_app = @import("test_app.zig");
@@ -83,6 +85,7 @@ pub const WidgetVTable = layout.WidgetVTable;
 pub const LocalWidgetVTable = layout.LocalWidgetVTable;
 pub const renderTree = layout.renderTree;
 pub const renderTreeWithPositions = layout.renderTreeWithPositions;
+pub const wrapText = layout.wrapText;
 pub const RenderResult = layout.RenderResult;
 pub const WidgetPosition = layout.WidgetPosition;
 pub const Text = layout.Text;

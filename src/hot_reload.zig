@@ -21,6 +21,7 @@ const effect_mod = @import("effect.zig");
 const subs_mod = @import("subs.zig");
 const render_commands = @import("render_commands.zig");
 const app_mod = @import("app.zig");
+const hit_test = @import("hit_test.zig");
 const unicode = @import("unicode");
 
 pub const ABI_VERSION: u32 = 1;
@@ -483,6 +484,7 @@ pub fn HotApp(comptime Module: type) type {
             };
 
             const result = layout_mod.renderTreeWithPositions(&root, bounds, arena) catch return;
+            hit_test.setCurrentPositions(result.widget_positions);
             executeDrawCommandsToFrame(frame, result.commands);
 
             // Resolve after_paint cursor override if present

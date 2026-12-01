@@ -12,6 +12,46 @@ pub const LocalPos = struct {
     y: u16,
 };
 
+/// Read-only view over the most recently rendered frame's widget bounding boxes.
+/// Enables layout-driven mouse hit-testing in `update()` with zero hardcoded coordinates.
+pub const HitMap = struct {
+    positions: []const WidgetPosition = &.{},
+
+    /// Return the topmost widget containing `(x, y)` along with its local coordinates.
+    pub fn hit(self: HitMap, x: u16, y: u16) ?HitResult {
+        return hitTest(self.positions, x, y);
+    }
+
+    /// Look up the rendered screen `Rect` for a specific widget pointer.
+    pub fn boundsOf(self: HitMap, widget_ptr: *const anyopaque) ?Rect {
+        return findWidgetBounds(self.positions, widget_ptr);
+    }
+
+    /// Return true if `(x, y)` falls inside the rendered bounds of `widget_ptr`.
+    pub fn contains(self: HitMap, widget_ptr: *const anyopaque, x: u16, y: u16) bool {
+        const bounds = self.boundsOf(widget_ptr) orelse return false;
+        return @import("hit_test.zig").contains(bounds, x, y);
+    }
+
+    /// Convert screen `(x, y)` to widget-local coordinates if inside `widget_ptr`'s bounds.
+    pub fn localPos(self: HitMap, widget_ptr: *const anyopaque, x: u16, y: u16) ?LocalPos {
+        const bounds = self.boundsOf(widget_ptr) orelse return null;
+        return toLocal(bounds, x, y);
+    }
+};
+
+threadlocal var current_positions: []const WidgetPosition = &.{};
+
+/// Called by runtimes (`App`, `HotApp`, `TestApp`) after each frame render.
+pub fn setCurrentPositions(positions: []const WidgetPosition) void {
+    current_positions = positions;
+}
+
+/// Access the current frame's `HitMap` from `update()` without changing signatures.
+pub fn current() HitMap {
+    return .{ .positions = current_positions };
+}
+
 /// Result of hit-testing a point against rendered widget positions.
 pub const HitResult = struct {
     widget_ptr: *anyopaque,

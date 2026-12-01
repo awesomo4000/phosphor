@@ -25,6 +25,56 @@ fn utf8BytesForColumns(str: []const u8, max_cols: u16) usize {
     return bytes;
 }
 
+/// Word-wrap `text` into lines of at most `max_cols` columns (UTF-8 safe).
+/// Respects explicit `\n` newlines, wraps on spaces when possible, and hard-breaks
+/// single words longer than `max_cols`.
+pub fn wrapText(allocator: Allocator, text: []const u8, max_cols: u16) ![]const []const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    errdefer lines.deinit(allocator);
+
+    if (max_cols == 0) return lines.toOwnedSlice(allocator);
+    if (text.len == 0) {
+        try lines.append(allocator, "");
+        return lines.toOwnedSlice(allocator);
+    }
+
+    var para_iter = std.mem.splitScalar(u8, text, '\n');
+    while (para_iter.next()) |para| {
+        if (para.len == 0) {
+            try lines.append(allocator, "");
+            continue;
+        }
+
+        var rem = para;
+        while (rem.len > 0) {
+            const fit = utf8BytesForColumns(rem, max_cols);
+            if (fit == 0) break;
+            if (fit >= rem.len) {
+                try lines.append(allocator, rem);
+                break;
+            }
+
+            // Look for last space within [0..fit] for clean word wrap
+            var cut = fit;
+            if (rem[fit] != ' ') {
+                if (std.mem.lastIndexOfScalar(u8, rem[0..fit], ' ')) |sp| {
+                    if (sp > 0) cut = sp;
+                }
+            }
+
+            const line = std.mem.trimEnd(u8, rem[0..cut], " ");
+            try lines.append(allocator, line);
+
+            rem = rem[cut..];
+            while (rem.len > 0 and rem[0] == ' ') {
+                rem = rem[1..];
+            }
+        }
+    }
+
+    return lines.toOwnedSlice(allocator);
+}
+
 /// Size without position (for widgets that draw in local coords)
 pub const Size = struct {
     w: u16,
@@ -160,6 +210,11 @@ pub const LocalWidgetVTable = struct {
     /// Widget only needs to know its SIZE, not its position.
     /// Layout will translate all coordinates to final screen position.
     viewFn: *const fn (ptr: *anyopaque, size: Size, allocator: Allocator) anyerror![]DrawCommand,
+
+    /// Optional render hook for container widgets (e.g. `Box`, `SplitPane`) that
+    /// render nested `LayoutNode` children and want to bubble child `widget_positions`
+    /// up to the root `HitMap` for layout-driven mouse hit-testing.
+    renderWithPositionsFn: ?*const fn (ptr: *anyopaque, size: Size, allocator: Allocator) anyerror!RenderResult = null,
 
     pub fn getPreferredHeight(self: LocalWidgetVTable, width: u16) u16 {
         if (self.getPreferredHeightFn) |f| {
@@ -417,11 +472,30 @@ fn renderNode(
                 .widget_ptr = widget.ptr,
                 .bounds = content_bounds,
             });
-            const widget_commands = try widget.view(content_bounds.size(), allocator);
-            defer allocator.free(widget_commands);
-            // Translate local (0,0) coords to actual screen position
-            translateCommands(widget_commands, content_bounds.x, content_bounds.y);
-            try commands.appendSlice(allocator, widget_commands);
+            if (widget.renderWithPositionsFn) |render_with_pos| {
+                const sub = try render_with_pos(widget.ptr, content_bounds.size(), allocator);
+                defer allocator.free(sub.commands);
+                defer allocator.free(sub.widget_positions);
+                translateCommands(sub.commands, content_bounds.x, content_bounds.y);
+                try commands.appendSlice(allocator, sub.commands);
+                for (sub.widget_positions) |wp| {
+                    try widget_positions.append(allocator, .{
+                        .widget_ptr = wp.widget_ptr,
+                        .bounds = .{
+                            .x = wp.bounds.x + content_bounds.x,
+                            .y = wp.bounds.y + content_bounds.y,
+                            .w = wp.bounds.w,
+                            .h = wp.bounds.h,
+                        },
+                    });
+                }
+            } else {
+                const widget_commands = try widget.view(content_bounds.size(), allocator);
+                defer allocator.free(widget_commands);
+                // Translate local (0,0) coords to actual screen position
+                translateCommands(widget_commands, content_bounds.x, content_bounds.y);
+                try commands.appendSlice(allocator, widget_commands);
+            }
         },
         .children => |children| {
             // Branch: calculate child bounds and render each

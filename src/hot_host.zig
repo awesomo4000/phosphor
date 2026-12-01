@@ -226,12 +226,21 @@ fn drawBadge(renderer: *thermite.Renderer, text: []const u8, fg: u32, bg: u32) v
     }
 }
 
-fn replayEvents(guest: *LoadedGuest, events: []const HostEvent, w: u32, h: u32) void {
+fn replayEvents(guest: *LoadedGuest, events: []const HostEvent, frame_cells: []HostCell, w: u32, h: u32) void {
     guest.api.deinit(guest.state);
     guest.state = guest.api.init() orelse return;
     const init_resize = HostEvent.fromResize(w, h);
     _ = guest.api.on_event(guest.state, &init_resize);
+    var frame = HostFrame{
+        .width = @intCast(w),
+        .height = @intCast(h),
+        .cells = frame_cells.ptr,
+    };
     for (events) |*ev| {
+        // Refresh widget HitMap before replaying mouse events so layout-driven hit testing is deterministic
+        if (ev.kind == .mouse) {
+            guest.api.render(guest.state, &frame);
+        }
         _ = guest.api.on_event(guest.state, ev);
     }
 }
@@ -355,14 +364,14 @@ pub fn main(init: std.process.Init) !void {
 
                 if (time_travel_cursor) |cursor| {
                     // Replay historical events up to scrubbed cursor through the NEW .dylib!
-                    replayEvents(&guest, event_log.items[0..@min(cursor, event_log.items.len)], renderer.term_width, renderer.term_height);
+                    replayEvents(&guest, event_log.items[0..@min(cursor, event_log.items.len)], frame_cells, renderer.term_width, renderer.term_height);
                 } else if (zon_len > 0) {
                     if (!guest.api.load_zon(guest.state, &zon_buf, zon_len)) {
                         // Fallback: replay event log if ZON hydration declined
-                        replayEvents(&guest, event_log.items, renderer.term_width, renderer.term_height);
+                        replayEvents(&guest, event_log.items, frame_cells, renderer.term_width, renderer.term_height);
                     }
                 } else {
-                    replayEvents(&guest, event_log.items, renderer.term_width, renderer.term_height);
+                    replayEvents(&guest, event_log.items, frame_cells, renderer.term_width, renderer.term_height);
                 }
                 reload_flash_frames = 45; // ~1.5s subtle "HOT #N" badge
             } else |_| {
@@ -424,7 +433,7 @@ pub fn main(init: std.process.Init) !void {
                             const cur = time_travel_cursor orelse event_log.items.len;
                             const next = cur -| 1;
                             time_travel_cursor = next;
-                            replayEvents(&guest, event_log.items[0..next], renderer.term_width, renderer.term_height);
+                            replayEvents(&guest, event_log.items[0..next], frame_cells, renderer.term_width, renderer.term_height);
                         }
                         continue;
                     } else if (k == .f and k.f == 8) {
@@ -433,7 +442,7 @@ pub fn main(init: std.process.Init) !void {
                             if (cur < event_log.items.len) {
                                 const next = cur + 1;
                                 time_travel_cursor = next;
-                                replayEvents(&guest, event_log.items[0..next], renderer.term_width, renderer.term_height);
+                                replayEvents(&guest, event_log.items[0..next], frame_cells, renderer.term_width, renderer.term_height);
                             }
                         }
                         continue;
@@ -458,8 +467,8 @@ pub fn main(init: std.process.Init) !void {
                 .mouse => |m| {
                     if (time_travel_cursor != null and m.kind == .move) continue;
                     const hev = HostEvent.fromMouse(m);
-                    // Record state-changing mouse events (skip noisy hover moves in time-travel log)
-                    if (m.kind != .move) {
+                    // Record state-changing mouse events (skip noisy hover moves and standalone releases)
+                    if (m.kind == .press or m.kind == .scroll or m.kind == .drag) {
                         if (time_travel_cursor) |cur| {
                             event_log.shrinkRetainingCapacity(@min(cur, event_log.items.len));
                             time_travel_cursor = null;

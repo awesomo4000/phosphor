@@ -111,6 +111,7 @@ pub const Box = struct {
             .getPreferredWidthFn = getPreferredWidth,
             .getPreferredHeightFn = getPreferredHeight,
             .viewFn = render,
+            .renderWithPositionsFn = renderWithPositions,
         };
     }
 
@@ -310,6 +311,55 @@ pub const Box = struct {
         }
 
         return commands.toOwnedSlice(allocator);
+    }
+
+    fn renderWithPositions(ptr: *anyopaque, size: LayoutSize, allocator: Allocator) !layout.RenderResult {
+        const self: *const Box = @ptrCast(@alignCast(ptr));
+        var commands: std.ArrayListUnmanaged(DrawCommand) = .empty;
+        errdefer commands.deinit(allocator);
+        var positions: std.ArrayListUnmanaged(layout.WidgetPosition) = .empty;
+        errdefer positions.deinit(allocator);
+
+        if (size.w == 0 or size.h == 0) {
+            return .{
+                .commands = try commands.toOwnedSlice(allocator),
+                .widget_positions = try positions.toOwnedSlice(allocator),
+            };
+        }
+
+        const bt = self.borderThickness();
+        const has_border = bt > 0 and size.w >= 2 and size.h >= 2;
+        const effective_bt: u16 = if (has_border) 1 else 0;
+        const inner = Rect{
+            .x = effective_bt + self.padding.left,
+            .y = effective_bt + self.padding.top,
+            .w = size.w -| (effective_bt * 2 + self.padding.horizontal()),
+            .h = size.h -| (effective_bt * 2 + self.padding.vertical()),
+        };
+
+        // Draw border using existing render logic by temporarily rendering without child?
+        // Simpler: render border + child with positions directly.
+        if (has_border) {
+            const empty_child: LayoutNode = .{ .content = .empty };
+            var border_only = self.*;
+            border_only.child = &empty_child;
+            const border_cmds = try render(@ptrCast(&border_only), size, allocator);
+            defer allocator.free(border_cmds);
+            try commands.appendSlice(allocator, border_cmds);
+        }
+
+        if (inner.w > 0 and inner.h > 0) {
+            const sub = try layout.renderTreeWithPositions(self.child, inner, allocator);
+            defer allocator.free(sub.commands);
+            defer allocator.free(sub.widget_positions);
+            try commands.appendSlice(allocator, sub.commands);
+            try positions.appendSlice(allocator, sub.widget_positions);
+        }
+
+        return .{
+            .commands = try commands.toOwnedSlice(allocator),
+            .widget_positions = try positions.toOwnedSlice(allocator),
+        };
     }
 };
 

@@ -309,8 +309,10 @@ pub fn TestApp(comptime Module: type) type {
                 const result = try layout.renderTreeWithPositions(node, bounds, arena);
                 self.backend.execute(result.commands);
                 self.last_positions = result.widget_positions;
+                hit_test.setCurrentPositions(result.widget_positions);
             } else {
                 self.last_positions = &.{};
+                hit_test.setCurrentPositions(&.{});
             }
 
             // Apply post-paint effects (cursor positioning resolved against widget_positions)
