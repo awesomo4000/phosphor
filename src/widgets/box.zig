@@ -173,6 +173,18 @@ pub const Box = struct {
         return self.measureHeight(width);
     }
 
+    fn sliceToCols(str: []const u8, max_cols: usize) struct { slice: []const u8, cols: usize } {
+        var bytes: usize = 0;
+        var cols: usize = 0;
+        while (bytes < str.len and cols < max_cols) {
+            const cp_len = std.unicode.utf8ByteSequenceLength(str[bytes]) catch 1;
+            if (bytes + cp_len > str.len) break;
+            bytes += cp_len;
+            cols += 1;
+        }
+        return .{ .slice = str[0..bytes], .cols = cols };
+    }
+
     fn appendRepeated(buf: *std.ArrayListUnmanaged(u8), allocator: Allocator, glyph: []const u8, count: usize) !void {
         for (0..count) |_| {
             try buf.appendSlice(allocator, glyph);
@@ -207,14 +219,15 @@ pub const Box = struct {
                 if (title.len == 0 or inner_span < 2) break :blk;
                 // Format: ┌─ Title ────┐ (or truncated if narrow)
                 const max_title = inner_span -| 2; // leave at least 1 space on each side or 1 edge
-                const shown_len = @min(title.len, max_title);
-                const shown_title = title[0..shown_len];
+                const shown = sliceToCols(title, max_title);
+                const shown_title = shown.slice;
+                const shown_cols = shown.cols;
 
                 if (self.title_style) |tstyle| {
                     // Emit corner + leading horizontal, then styled title, then trailing horizontal + corner
                     var left_buf: std.ArrayListUnmanaged(u8) = .empty;
                     try left_buf.appendSlice(allocator, c.top_left);
-                    if (inner_span > shown_len) {
+                    if (inner_span > shown_cols) {
                         try left_buf.appendSlice(allocator, c.horizontal);
                     }
                     try commands.append(allocator, .{ .draw_text = .{ .text = try left_buf.toOwnedSlice(allocator) } });
@@ -227,7 +240,7 @@ pub const Box = struct {
                         try commands.append(allocator, .reset_attributes);
                     }
 
-                    const used = (if (inner_span > shown_len) @as(usize, 1) else @as(usize, 0)) + shown_len;
+                    const used = (if (inner_span > shown_cols) @as(usize, 1) else @as(usize, 0)) + shown_cols;
                     const rem = inner_span -| used;
                     var right_buf: std.ArrayListUnmanaged(u8) = .empty;
                     try appendRepeated(&right_buf, allocator, c.horizontal, rem);
@@ -236,16 +249,16 @@ pub const Box = struct {
                 } else {
                     var top_buf: std.ArrayListUnmanaged(u8) = .empty;
                     try top_buf.appendSlice(allocator, c.top_left);
-                    if (inner_span >= shown_len + 3) {
+                    if (inner_span >= shown_cols + 3) {
                         try top_buf.appendSlice(allocator, c.horizontal);
                         try top_buf.append(allocator, ' ');
                         try top_buf.appendSlice(allocator, shown_title);
                         try top_buf.append(allocator, ' ');
-                        const rem = inner_span - (shown_len + 3);
+                        const rem = inner_span - (shown_cols + 3);
                         try appendRepeated(&top_buf, allocator, c.horizontal, rem);
                     } else {
                         try top_buf.appendSlice(allocator, shown_title);
-                        const rem = inner_span -| shown_len;
+                        const rem = inner_span -| shown_cols;
                         try appendRepeated(&top_buf, allocator, c.horizontal, rem);
                     }
                     try top_buf.appendSlice(allocator, c.top_right);

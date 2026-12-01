@@ -172,14 +172,8 @@ pub const Repl = struct {
                 self.buffer.moveCursorWordRight();
                 return .redraw;
             },
-            .ctrl_o => {
-                // Emacs-style open-line: insert newline, keep cursor on current line
-                try self.buffer.insertChar('\n');
-                self.buffer.moveCursorLeft(1);
-                return .redraw;
-            },
-            .shift_enter, .alt_enter => {
-                // Insert newline and move to it (standard multiline editing)
+            .ctrl_o, .shift_enter, .alt_enter => {
+                // Insert newline and advance cursor to the new line
                 try self.buffer.insertChar('\n');
                 return .redraw;
             },
@@ -1132,15 +1126,15 @@ test "ctrl+o inserts newline but keeps cursor before it" {
     _ = try repl.handleKey(.left);
     try std.testing.expectEqual(@as(usize, 5), repl.getCursor());
 
-    // Ctrl+O - insert newline but cursor stays before it
+    // Ctrl+O - insert newline and advance cursor to the new line
     _ = try repl.handleKey(.ctrl_o);
 
     const text = try repl.getText();
     defer std.testing.allocator.free(text);
     try std.testing.expectEqualStrings("hello\nworld", text);
 
-    // Cursor should still be at position 5 (before the newline)
-    try std.testing.expectEqual(@as(usize, 5), repl.getCursor());
+    // Cursor should advance past the newline to position 6
+    try std.testing.expectEqual(@as(usize, 6), repl.getCursor());
 }
 
 test "getText works correctly when cursor is in middle" {
