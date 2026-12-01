@@ -12,9 +12,9 @@
 //!   - Background watcher rebuilds `.dylib` silently on save; main thread swaps it in <1ms
 //!     via std.DynLib, preserving state via ZON Snapshot (or replaying EventLog).
 //!   - Stage 3 Time-Travel Debugger:
-//!       F9  -> Step backward in event history (replays 0..cursor-1 in <1ms)
-//!       F10 -> Step forward in event history
-//!       F11 -> Resume live mode from current scrubbed position
+//!       F7 -> Step backward in event history (replays 0..cursor-1 in <1ms)
+//!       F8 -> Step forward in event history
+//!       F9 -> Resume live mode from current scrubbed position
 //!     Hot-reloading while scrubbed replays history through your NEW `.dylib` code!
 const std = @import("std");
 const Io = std.Io;
@@ -413,12 +413,12 @@ pub fn main(init: std.process.Init) !void {
             if (guest.api.on_event(guest.state, &rev_ev) != 0) break;
         }
 
-        // 5. Drain input events (intercept F9/F10/F11 for Stage 3 Time-Travel Debugging)
+        // 5. Drain input events (intercept F7/F8/F9 for Stage 3 Time-Travel Debugging)
         const events = queue.drain(&input_buf);
         for (events) |ev| {
             switch (ev) {
                 .key => |k| {
-                    if (k == .f and k.f == 9) {
+                    if (k == .f and k.f == 7) {
                         // Step backward in time
                         if (event_log.items.len > 0) {
                             const cur = time_travel_cursor orelse event_log.items.len;
@@ -427,7 +427,7 @@ pub fn main(init: std.process.Init) !void {
                             replayEvents(&guest, event_log.items[0..next], renderer.term_width, renderer.term_height);
                         }
                         continue;
-                    } else if (k == .f and k.f == 10) {
+                    } else if (k == .f and k.f == 8) {
                         // Step forward in time
                         if (time_travel_cursor) |cur| {
                             if (cur < event_log.items.len) {
@@ -437,7 +437,7 @@ pub fn main(init: std.process.Init) !void {
                             }
                         }
                         continue;
-                    } else if (k == .f and k.f == 11) {
+                    } else if (k == .f and k.f == 9) {
                         // Resume live mode from current scrubbed point (truncate future)
                         if (time_travel_cursor) |cur| {
                             event_log.shrinkRetainingCapacity(@min(cur, event_log.items.len));
@@ -507,7 +507,7 @@ pub fn main(init: std.process.Init) !void {
         // Subtle dev HUD badge in bottom-right corner
         var badge_buf: [64]u8 = undefined;
         if (time_travel_cursor) |cur| {
-            const txt = std.fmt.bufPrint(&badge_buf, " ⏪ {d}/{d} [F9◀ F10▶ F11●] ", .{ cur, event_log.items.len }) catch "";
+            const txt = std.fmt.bufPrint(&badge_buf, " ⏪ {d}/{d} [F7◀ F8▶ F9●] ", .{ cur, event_log.items.len }) catch "";
             drawBadge(renderer, txt, 0xFFCC44, 0x282010);
         } else if (build_failed.load(.acquire)) {
             drawBadge(renderer, " ✕ BUILD ERR (/tmp/phosphor-hot-build.log) ", 0xFF6666, 0x2A1212);
