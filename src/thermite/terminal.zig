@@ -12,6 +12,8 @@ pub const RESET_ALL = "\x1b[0m";
 pub const ENTER_ALT_SCREEN = "\x1b[?1049h";
 pub const EXIT_ALT_SCREEN = "\x1b[?1049l";
 pub const DEVICE_STATUS_REPORT = "\x1b[5n"; // Terminal responds with \x1b[0n
+pub const ENABLE_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+pub const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 
 pub const TerminalInfo = struct {
     fd: i32,
@@ -135,6 +137,9 @@ pub fn exitRawMode(io: Io, fd: i32) !void {
     }
 
     // Thorough cleanup sequence to ensure terminal is in good state:
+    // 0. Disable SGR 1006 mouse tracking so terminal never emits mouse garbage on exit
+    writeAll(io, fd, DISABLE_MOUSE) catch {};
+
     // 1. Reset all attributes (colors, bold, etc.)
     writeAll(io, fd, RESET_ALL) catch {};
 
@@ -156,6 +161,18 @@ pub fn exitRawMode(io: Io, fd: i32) !void {
     if (original_termios) |tios| {
         _ = try std.posix.tcsetattr(fd, .FLUSH, tios);
     }
+}
+
+/// Enable SGR 1006 mouse tracking (press/release, button-event drag, any-event motion, SGR encoding)
+pub fn enableMouse(io: Io, fd: i32) !void {
+    if (system == .windows) return;
+    try writeAll(io, fd, ENABLE_MOUSE);
+}
+
+/// Disable SGR 1006 mouse tracking
+pub fn disableMouse(io: Io, fd: i32) !void {
+    if (system == .windows) return;
+    try writeAll(io, fd, DISABLE_MOUSE);
 }
 
 pub fn clearScreen(io: Io, fd: i32) !void {
@@ -333,6 +350,47 @@ pub const Key = union(enum) {
     unknown: u8, // Stores the first byte of unrecognized input
 };
 
+/// Mouse button identifier for SGR 1006 mouse events
+pub const MouseButton = enum { left, middle, right, wheel_up, wheel_down, none };
+
+/// Mouse event kind
+pub const MouseKind = enum { press, release, drag, move, scroll };
+
+/// Keyboard modifier flags attached to a mouse event
+pub const Modifiers = packed struct(u8) {
+    shift: bool = false,
+    alt: bool = false,
+    ctrl: bool = false,
+    _pad: u5 = 0,
+};
+
+/// Parsed SGR 1006 mouse event with 0-based terminal coordinates
+pub const MouseEvent = struct {
+    x: u16,
+    y: u16,
+    button: MouseButton,
+    kind: MouseKind,
+    mods: Modifiers = .{},
+};
+
+/// Unified terminal input event (keyboard or mouse)
+pub const InputEvent = union(enum) {
+    key: Key,
+    mouse: MouseEvent,
+};
+
+/// Result of parsing an SGR 1006 mouse event from a byte buffer
+pub const MouseParseResult = struct {
+    mouse: MouseEvent,
+    bytes_consumed: usize,
+};
+
+/// Result of parsing a unified input event from a byte buffer
+pub const InputParseResult = struct {
+    event: InputEvent,
+    bytes_consumed: usize,
+};
+
 /// Read a key event, parsing escape sequences for arrow keys, etc.
 /// Returns null if no input available.
 pub fn readKeyEvent(io: Io, fd: i32) ?Key {
@@ -409,6 +467,143 @@ pub fn parseKeyFromBytes(buf: []const u8) ?ParseResult {
     if (parseKeySequence(buf[0..1])) |key| {
         return .{ .key = key, .bytes_consumed = 1 };
     }
+    return null;
+}
+
+/// Parse a base-10 unsigned u16 parameter starting at `bytes[idx.*]`, advancing `idx.*`.
+/// Returns null if there are no digits or if the value overflows u16.
+fn parseDecimalU16(bytes: []const u8, idx: *usize) ?u16 {
+    const start = idx.*;
+    var val: u32 = 0;
+    while (idx.* < bytes.len) {
+        const c = bytes[idx.*];
+        if (c < '0' or c > '9') break;
+        val = val * 10 + (c - '0');
+        if (val > std.math.maxInt(u16)) return null;
+        idx.* += 1;
+    }
+    if (idx.* == start) return null;
+    return @intCast(val);
+}
+
+/// Parse an SGR 1006 mouse sequence (`\x1b[<Cb;Cx;CyM` or `\x1b[<Cb;Cx;Cym`).
+/// Converts 1-based Cx/Cy to 0-based x/y and decodes button, kind, and modifiers.
+/// Returns null if `bytes` does not begin with a complete, valid SGR mouse sequence.
+pub fn parseMouseSgr(bytes: []const u8) ?MouseParseResult {
+    // Shortest valid sequence is "\x1b[<0;1;1M" (9 bytes)
+    if (bytes.len < 9) return null;
+    if (bytes[0] != 0x1b or bytes[1] != '[' or bytes[2] != '<') return null;
+
+    var idx: usize = 3;
+    const cb = parseDecimalU16(bytes, &idx) orelse return null;
+    if (idx >= bytes.len or bytes[idx] != ';') return null;
+    idx += 1;
+
+    const cx = parseDecimalU16(bytes, &idx) orelse return null;
+    if (idx >= bytes.len or bytes[idx] != ';') return null;
+    idx += 1;
+
+    const cy = parseDecimalU16(bytes, &idx) orelse return null;
+    if (idx >= bytes.len) return null;
+
+    const final_char = bytes[idx];
+    if (final_char != 'M' and final_char != 'm') return null;
+    idx += 1;
+
+    const mods = Modifiers{
+        .shift = (cb & 4) != 0,
+        .alt = (cb & 8) != 0,
+        .ctrl = (cb & 16) != 0,
+    };
+
+    const is_motion = (cb & 32) != 0;
+    const is_wheel = (cb & 64) != 0;
+    const low_bits = cb & 3;
+
+    var button: MouseButton = undefined;
+    var kind: MouseKind = undefined;
+
+    if (is_wheel) {
+        button = switch (low_bits) {
+            0 => .wheel_up,
+            1 => .wheel_down,
+            else => .none,
+        };
+        kind = .scroll;
+    } else if (final_char == 'm') {
+        button = switch (low_bits) {
+            0 => .left,
+            1 => .middle,
+            2 => .right,
+            else => .none,
+        };
+        kind = .release;
+    } else {
+        button = switch (low_bits) {
+            0 => .left,
+            1 => .middle,
+            2 => .right,
+            else => .none,
+        };
+        if (is_motion) {
+            kind = if (button == .none) .move else .drag;
+        } else {
+            kind = if (button == .none) .release else .press;
+        }
+    }
+
+    return .{
+        .mouse = .{
+            .x = cx -| 1,
+            .y = cy -| 1,
+            .button = button,
+            .kind = kind,
+            .mods = mods,
+        },
+        .bytes_consumed = idx,
+    };
+}
+
+/// Check if `bytes` is a valid-so-far incomplete prefix of an SGR 1006 mouse sequence (`\x1b[<...`).
+fn isIncompleteMouseSgr(bytes: []const u8) bool {
+    if (bytes.len < 3) return false;
+    if (bytes[0] != 0x1b or bytes[1] != '[' or bytes[2] != '<') return false;
+    var semis: u8 = 0;
+    for (bytes[3..]) |c| {
+        if (c >= '0' and c <= '9') continue;
+        if (c == ';') {
+            semis += 1;
+            if (semis > 2) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+/// Parse either an SGR 1006 mouse event or a keyboard event from a byte buffer.
+/// Delegates non-mouse sequences to `parseKeyFromBytes`.
+/// Returns null if `bytes` is empty or contains an incomplete SGR mouse sequence.
+pub fn parseInputFromBytes(bytes: []const u8) ?InputParseResult {
+    if (bytes.len == 0) return null;
+
+    if (bytes.len >= 3 and bytes[0] == 0x1b and bytes[1] == '[' and bytes[2] == '<') {
+        if (parseMouseSgr(bytes)) |res| {
+            return .{
+                .event = .{ .mouse = res.mouse },
+                .bytes_consumed = res.bytes_consumed,
+            };
+        }
+        if (isIncompleteMouseSgr(bytes)) return null;
+    }
+
+    if (parseKeyFromBytes(bytes)) |res| {
+        return .{
+            .event = .{ .key = res.key },
+            .bytes_consumed = res.bytes_consumed,
+        };
+    }
+
     return null;
 }
 
@@ -602,7 +797,7 @@ fn handleSigcont(_: std.posix.SIG) callconv(.c) void {
 fn handleCleanupSignal(sig: std.posix.SIG) callconv(.c) void {
     if (terminal_fd) |fd| {
         // Restore terminal state (signal-safe writes only)
-        const restore = "\x1b[?2026l" ++ EXIT_ALT_SCREEN ++ SHOW_CURSOR ++ RESET_ALL;
+        const restore = DISABLE_MOUSE ++ "\x1b[?2026l" ++ EXIT_ALT_SCREEN ++ SHOW_CURSOR ++ RESET_ALL;
         _ = std.posix.system.write(fd, restore, restore.len);
         if (original_termios) |tios| {
             _ = std.posix.tcsetattr(fd, .FLUSH, tios) catch {};
@@ -742,4 +937,245 @@ pub fn pollInput(fd: i32, timeout_ms: i32) !PollResult {
 /// Call this before joining an input thread that uses blocking poll.
 pub fn wakeReader(io: Io, fd: i32) void {
     writeAll(io, fd, DEVICE_STATUS_REPORT) catch {};
+}
+
+// ============================================================================
+// Unit Tests
+// ============================================================================
+
+test "parseMouseSgr: press and release for left, middle, right buttons" {
+    const testing = std.testing;
+
+    const left_press = parseMouseSgr("\x1b[<0;1;1M").?;
+    try testing.expectEqual(@as(usize, 9), left_press.bytes_consumed);
+    try testing.expectEqual(MouseEvent{
+        .x = 0,
+        .y = 0,
+        .button = .left,
+        .kind = .press,
+    }, left_press.mouse);
+
+    const left_release = parseMouseSgr("\x1b[<0;1;1m").?;
+    try testing.expectEqual(@as(usize, 9), left_release.bytes_consumed);
+    try testing.expectEqual(MouseEvent{
+        .x = 0,
+        .y = 0,
+        .button = .left,
+        .kind = .release,
+    }, left_release.mouse);
+
+    const middle_press = parseMouseSgr("\x1b[<1;10;5M").?;
+    try testing.expectEqual(@as(usize, 10), middle_press.bytes_consumed);
+    try testing.expectEqual(MouseEvent{
+        .x = 9,
+        .y = 4,
+        .button = .middle,
+        .kind = .press,
+    }, middle_press.mouse);
+
+    const middle_release = parseMouseSgr("\x1b[<1;10;5m").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 9,
+        .y = 4,
+        .button = .middle,
+        .kind = .release,
+    }, middle_release.mouse);
+
+    const right_press = parseMouseSgr("\x1b[<2;80;24M").?;
+    try testing.expectEqual(@as(usize, 11), right_press.bytes_consumed);
+    try testing.expectEqual(MouseEvent{
+        .x = 79,
+        .y = 23,
+        .button = .right,
+        .kind = .press,
+    }, right_press.mouse);
+
+    const right_release = parseMouseSgr("\x1b[<2;80;24m").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 79,
+        .y = 23,
+        .button = .right,
+        .kind = .release,
+    }, right_release.mouse);
+}
+
+test "parseMouseSgr: drag and move" {
+    const testing = std.testing;
+
+    const left_drag = parseMouseSgr("\x1b[<32;15;20M").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 14,
+        .y = 19,
+        .button = .left,
+        .kind = .drag,
+    }, left_drag.mouse);
+
+    const middle_drag = parseMouseSgr("\x1b[<33;15;20M").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 14,
+        .y = 19,
+        .button = .middle,
+        .kind = .drag,
+    }, middle_drag.mouse);
+
+    const right_drag = parseMouseSgr("\x1b[<34;15;20M").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 14,
+        .y = 19,
+        .button = .right,
+        .kind = .drag,
+    }, right_drag.mouse);
+
+    const move_ev = parseMouseSgr("\x1b[<35;42;13M").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 41,
+        .y = 12,
+        .button = .none,
+        .kind = .move,
+    }, move_ev.mouse);
+}
+
+test "parseMouseSgr: scroll wheel up and down" {
+    const testing = std.testing;
+
+    const up = parseMouseSgr("\x1b[<64;12;34M").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 11,
+        .y = 33,
+        .button = .wheel_up,
+        .kind = .scroll,
+    }, up.mouse);
+
+    const down = parseMouseSgr("\x1b[<65;12;34M").?;
+    try testing.expectEqual(MouseEvent{
+        .x = 11,
+        .y = 33,
+        .button = .wheel_down,
+        .kind = .scroll,
+    }, down.mouse);
+}
+
+test "parseMouseSgr: shift, alt, ctrl modifiers and combinations" {
+    const testing = std.testing;
+
+    // Shift (4) + left press (0) = 4
+    const shift_click = parseMouseSgr("\x1b[<4;5;6M").?;
+    try testing.expectEqual(Modifiers{ .shift = true }, shift_click.mouse.mods);
+    try testing.expectEqual(MouseButton.left, shift_click.mouse.button);
+    try testing.expectEqual(MouseKind.press, shift_click.mouse.kind);
+
+    // Alt (8) + right press (2) = 10
+    const alt_click = parseMouseSgr("\x1b[<10;5;6M").?;
+    try testing.expectEqual(Modifiers{ .alt = true }, alt_click.mouse.mods);
+    try testing.expectEqual(MouseButton.right, alt_click.mouse.button);
+
+    // Ctrl (16) + wheel_up (64) = 80
+    const ctrl_scroll = parseMouseSgr("\x1b[<80;5;6M").?;
+    try testing.expectEqual(Modifiers{ .ctrl = true }, ctrl_scroll.mouse.mods);
+    try testing.expectEqual(MouseButton.wheel_up, ctrl_scroll.mouse.button);
+    try testing.expectEqual(MouseKind.scroll, ctrl_scroll.mouse.kind);
+
+    // Shift (4) + Alt (8) + Ctrl (16) + motion (32) + middle (1) = 61
+    const all_mods_drag = parseMouseSgr("\x1b[<61;5;6M").?;
+    try testing.expectEqual(Modifiers{ .shift = true, .alt = true, .ctrl = true }, all_mods_drag.mouse.mods);
+    try testing.expectEqual(MouseButton.middle, all_mods_drag.mouse.button);
+    try testing.expectEqual(MouseKind.drag, all_mods_drag.mouse.kind);
+
+    // Shift (4) + Ctrl (16) + left release (0) = 20 with 'm'
+    const shift_ctrl_release = parseMouseSgr("\x1b[<20;5;6m").?;
+    try testing.expectEqual(Modifiers{ .shift = true, .ctrl = true }, shift_ctrl_release.mouse.mods);
+    try testing.expectEqual(MouseButton.left, shift_ctrl_release.mouse.button);
+    try testing.expectEqual(MouseKind.release, shift_ctrl_release.mouse.kind);
+}
+
+test "parseMouseSgr: multi-digit coordinates and trailing bytes" {
+    const testing = std.testing;
+
+    const seq = "\x1b[<0;250;1234Mextra";
+    const res = parseMouseSgr(seq).?;
+    try testing.expectEqual(@as(usize, 14), res.bytes_consumed);
+    try testing.expectEqual(@as(u16, 249), res.mouse.x);
+    try testing.expectEqual(@as(u16, 1233), res.mouse.y);
+
+    // Saturating subtraction if terminal ever sends 0
+    const zero = parseMouseSgr("\x1b[<0;0;0M").?;
+    try testing.expectEqual(@as(u16, 0), zero.mouse.x);
+    try testing.expectEqual(@as(u16, 0), zero.mouse.y);
+}
+
+test "parseMouseSgr: partial and malformed sequences return null" {
+    const testing = std.testing;
+
+    const invalid = [_][]const u8{
+        "",
+        "a",
+        "\x1b",
+        "\x1b[",
+        "\x1b[<",
+        "\x1b[<0",
+        "\x1b[<0;",
+        "\x1b[<0;1",
+        "\x1b[<0;1;",
+        "\x1b[<0;1;1",
+        "\x1b[<;1;1M",
+        "\x1b[<0;;1M",
+        "\x1b[<0;1;M",
+        "\x1b[<0;1;1X",
+        "\x1b[<abc;1;1M",
+        "\x1b[<0;1;1;2M",
+        "\x1b[<70000;1;1M",
+        "\x1b[<0;70000;1M",
+        "\x1b[<0;1;70000M",
+        "\x1b[A",
+    };
+
+    for (invalid) |seq| {
+        try testing.expectEqual(@as(?MouseParseResult, null), parseMouseSgr(seq));
+    }
+}
+
+test "parseInputFromBytes: mixed key and mouse byte stream" {
+    const testing = std.testing;
+
+    const stream = "a\x1b[<0;10;5M\x1b[A\x1b[<35;11;5M\x03\x1b[<0;10;5m\x1b[<65;10;5Mz";
+    var events: [8]InputEvent = undefined;
+    var count: usize = 0;
+    var offset: usize = 0;
+
+    while (offset < stream.len) {
+        const res = parseInputFromBytes(stream[offset..]).?;
+        events[count] = res.event;
+        count += 1;
+        offset += res.bytes_consumed;
+    }
+
+    try testing.expectEqual(@as(usize, 8), count);
+    try testing.expectEqual(InputEvent{ .key = .{ .char = 'a' } }, events[0]);
+    try testing.expectEqual(InputEvent{ .mouse = .{ .x = 9, .y = 4, .button = .left, .kind = .press } }, events[1]);
+    try testing.expectEqual(InputEvent{ .key = .up }, events[2]);
+    try testing.expectEqual(InputEvent{ .mouse = .{ .x = 10, .y = 4, .button = .none, .kind = .move } }, events[3]);
+    try testing.expectEqual(InputEvent{ .key = .ctrl_c }, events[4]);
+    try testing.expectEqual(InputEvent{ .mouse = .{ .x = 9, .y = 4, .button = .left, .kind = .release } }, events[5]);
+    try testing.expectEqual(InputEvent{ .mouse = .{ .x = 9, .y = 4, .button = .wheel_down, .kind = .scroll } }, events[6]);
+    try testing.expectEqual(InputEvent{ .key = .{ .char = 'z' } }, events[7]);
+}
+
+test "mouse enable/disable escape sequences" {
+    const testing = std.testing;
+    try testing.expectEqualStrings("\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h", ENABLE_MOUSE);
+    try testing.expectEqualStrings("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l", DISABLE_MOUSE);
+}
+
+test "parseInputFromBytes: empty and partial SGR return null" {
+    const testing = std.testing;
+
+    try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes(""));
+    try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b[<"));
+    try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b[<0;12;"));
+    try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b[<0;12;34"));
+
+    // Malformed SGR with wrong terminator falls through cleanly instead of stalling
+    const bad = parseInputFromBytes("\x1b[<0;1;1X").?;
+    try testing.expectEqual(@as(usize, 9), bad.bytes_consumed);
+    try testing.expect(bad.event == .key);
 }
