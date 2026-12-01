@@ -663,6 +663,19 @@ fn visualPresentIfEnabled(backend: *const MemoryBackend, frame: u64, time_ms: i6
     }
 }
 
+fn visualCleanupIfEnabled() void {
+    const enabled_ptr = std.c.getenv("PHOSPHOR_VISUAL_TEST") orelse return;
+    const enabled = std.mem.span(enabled_ptr);
+    if (enabled.len == 0 or std.mem.eql(u8, enabled, "0")) return;
+
+    const fd = std.c.open("/dev/tty", .{ .ACCMODE = .WRONLY }, @as(std.posix.mode_t, 0));
+    if (fd < 0) return;
+    defer _ = std.c.close(fd);
+
+    const restore = "\x1b[0m\x1b[?25h\r\n";
+    _ = std.posix.system.write(fd, restore, restore.len);
+}
+
 // ─────────────────────────────────────────────────────────────
 // Deterministic Tests
 // ─────────────────────────────────────────────────────────────
