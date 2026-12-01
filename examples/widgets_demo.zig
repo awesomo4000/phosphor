@@ -771,8 +771,8 @@ pub const Model = struct {
                 self.list.hovered = null;
             }
 
-            // Preview buttons live at row 21 (5 + 16) inside right pane
-            if (in_split_y and x > split + 1 and y == 21) {
+            // Preview buttons live at row 22 (5 + 17) inside right pane
+            if (in_split_y and x > split + 1 and y == 22) {
                 const rx = x - (split + 2);
                 self.hover_preview_primary = (rx < 15);
                 self.hover_preview_secondary = (rx >= 18 and rx < 31);
