@@ -849,8 +849,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         },
         .boost_progress => {
             model.click_count += 1;
-            const next = model.progress.ratio + 0.10;
-            model.progress.setRatio(if (model.progress.ratio >= 0.999) 0.0 else if (next > 1.0) 1.0 else next);
+            model.progress.setRatio(model.progress.ratio + 0.10);
         },
         .reset_progress => {
             model.click_count = 0;
@@ -881,12 +880,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.applyTheme();
                 } else {
                     const delta: f32 = if (ev.button == .wheel_up) -0.05 else 0.05;
-                    const next = model.progress.ratio + delta;
-                    if (delta > 0 and model.progress.ratio >= 0.999) {
-                        model.progress.setRatio(0.0);
-                    } else {
-                        model.progress.setRatio(next);
-                    }
+                    model.progress.setRatio(model.progress.ratio + delta);
                 }
             } else if (ev.kind == .press and ev.button == .left) {
                 if (ev.y == 2) {
@@ -1019,13 +1013,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.applyTheme();
                 },
                 2 => {
-                    if (key == .up) {
-                        if (model.progress.ratio >= 0.999) {
-                            model.progress.setRatio(0.0);
-                        } else {
-                            model.progress.setRatio(model.progress.ratio + 0.05);
-                        }
-                    }
+                    if (key == .up) model.progress.setRatio(model.progress.ratio + 0.05);
                     if (key == .down) model.progress.setRatio(model.progress.ratio - 0.05);
                 },
                 else => {},
@@ -1314,8 +1302,8 @@ test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arr
     try std.testing.expectEqual(@as(usize, 2), t.model.list.selected);
     try std.testing.expectEqual(@as(usize, 2), t.model.list.scroll_offset);
 
-    // Charge wraps past 100% -> 0%
+    // Charge clamps strictly at 100% (never wraps past 100%)
     t.model.progress.setRatio(1.0);
     try t.sendKey(.{ .char = '=' });
-    try std.testing.expectApproxEqAbs(@as(f32, 0.0), t.model.progress.ratio, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), t.model.progress.ratio, 0.001);
 }
