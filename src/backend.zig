@@ -2,12 +2,35 @@ const std = @import("std");
 const render_commands = @import("render_commands.zig");
 const DrawCommand = render_commands.DrawCommand;
 const BoxStyle = render_commands.BoxStyle;
+const unicode = @import("unicode");
 
 // Thermite imports for ThermiteBackend (use module import, not path)
 const thermite = @import("thermite");
 const ThermiteRenderer = thermite.Renderer;
 const ThermiteCell = thermite.Cell;
 const DEFAULT_COLOR = thermite.DEFAULT_COLOR;
+
+/// Convert CGA Color enum to 24-bit RGB
+pub fn colorToRgb(color: render_commands.Color) u32 {
+    return switch (color) {
+        .black => 0x000000,
+        .blue => 0x0000AA,
+        .green => 0x00AA00,
+        .cyan => 0x00AAAA,
+        .red => 0xAA0000,
+        .magenta => 0xAA00AA,
+        .brown => 0xAA5500,
+        .light_gray => 0xAAAAAA,
+        .dark_gray => 0x555555,
+        .light_blue => 0x5555FF,
+        .light_green => 0x55FF55,
+        .light_cyan => 0x55FFFF,
+        .light_red => 0xFF5555,
+        .light_magenta => 0xFF55FF,
+        .yellow => 0xFFFF55,
+        .white => 0xFFFFFF,
+    };
+}
 
 /// Event types that backends produce
 pub const Event = union(enum) {
@@ -349,23 +372,31 @@ pub const MemoryBackend = struct {
     height: u16,
     cursor_x: u16,
     cursor_y: u16,
-    event_queue: std.ArrayListUnmanaged(Event),
+    cursor_visible: bool = false,
+    current_fg: u32 = DEFAULT_COLOR,
+    current_bg: u32 = DEFAULT_COLOR,
+    current_bold: bool = false,
+    current_dim: bool = false,
+    current_italic: bool = false,
+    current_underline: bool = false,
+    current_reverse: bool = false,
+    event_queue: std.ArrayList(Event),
     allocator: std.mem.Allocator,
 
     pub const Cell = struct {
         char: u21 = ' ',
-        fg: u8 = 7,
-        bg: u8 = 0,
+        fg: u32 = thermite.DEFAULT_COLOR,
+        bg: u32 = thermite.DEFAULT_COLOR,
+        bold: bool = false,
+        dim: bool = false,
+        italic: bool = false,
+        underline: bool = false,
+        reverse: bool = false,
+        wide_continuation: bool = false,
     };
 
     pub fn init(allocator: std.mem.Allocator, width: u16, height: u16) !MemoryBackend {
-        var cells = try allocator.alloc([]Cell, height);
-        for (0..height) |y| {
-            cells[y] = try allocator.alloc(Cell, width);
-            for (0..width) |x| {
-                cells[y][x] = .{};
-            }
-        }
+        const cells = try allocGrid(allocator, width, height);
 
         return .{
             .cells = cells,
@@ -373,9 +404,36 @@ pub const MemoryBackend = struct {
             .height = height,
             .cursor_x = 0,
             .cursor_y = 0,
+            .cursor_visible = false,
+            .current_fg = DEFAULT_COLOR,
+            .current_bg = DEFAULT_COLOR,
+            .current_bold = false,
+            .current_dim = false,
+            .current_italic = false,
+            .current_underline = false,
+            .current_reverse = false,
             .event_queue = .empty,
             .allocator = allocator,
         };
+    }
+
+    fn allocGrid(allocator: std.mem.Allocator, width: u16, height: u16) ![][]Cell {
+        var cells = try allocator.alloc([]Cell, height);
+        var allocated_rows: usize = 0;
+        errdefer {
+            for (cells[0..allocated_rows]) |row| {
+                allocator.free(row);
+            }
+            allocator.free(cells);
+        }
+        for (0..height) |y| {
+            cells[y] = try allocator.alloc(Cell, width);
+            allocated_rows += 1;
+            for (0..width) |x| {
+                cells[y][x] = .{};
+            }
+        }
+        return cells;
     }
 
     pub fn deinit(self: *MemoryBackend) void {
@@ -384,6 +442,36 @@ pub const MemoryBackend = struct {
         }
         self.allocator.free(self.cells);
         self.event_queue.deinit(self.allocator);
+    }
+
+    /// Resize the virtual screen buffer, clearing contents and clamping cursor.
+    pub fn resize(self: *MemoryBackend, width: u16, height: u16) !void {
+        const new_cells = try allocGrid(self.allocator, width, height);
+        for (self.cells) |row| {
+            self.allocator.free(row);
+        }
+        self.allocator.free(self.cells);
+        self.cells = new_cells;
+        self.width = width;
+        self.height = height;
+        self.cursor_x = @min(self.cursor_x, width -| 1);
+        self.cursor_y = @min(self.cursor_y, height -| 1);
+    }
+
+    /// Clear all cells and reset cursor to (0, 0).
+    pub fn clear(self: *MemoryBackend) void {
+        for (self.cells) |row| {
+            for (row) |*cell| {
+                cell.* = .{};
+            }
+        }
+        self.cursor_x = 0;
+        self.cursor_y = 0;
+    }
+
+    /// Execute draw commands directly on this MemoryBackend.
+    pub fn execute(self: *MemoryBackend, cmds: []const DrawCommand) void {
+        executeImpl(self, cmds);
     }
 
     pub fn backend(self: *MemoryBackend) Backend {
@@ -409,14 +497,15 @@ pub const MemoryBackend = struct {
         return self.cells[y][x];
     }
 
-    /// Get line as string (for assertions)
-    pub fn getLine(self: *const MemoryBackend, y: u16, allocator: std.mem.Allocator) ![]u8 {
+    /// Get row y as a UTF-8 string with trailing spaces trimmed (skips wide continuation cells).
+    pub fn rowText(self: *const MemoryBackend, y: u16, allocator: std.mem.Allocator) ![]u8 {
         if (y >= self.height) return try allocator.alloc(u8, 0);
 
-        var result: std.ArrayListUnmanaged(u8) = .empty;
+        var result: std.ArrayList(u8) = .empty;
         defer result.deinit(allocator);
 
         for (self.cells[y]) |cell| {
+            if (cell.wide_continuation) continue;
             var buf: [4]u8 = undefined;
             const len = std.unicode.utf8Encode(cell.char, &buf) catch continue;
             try result.appendSlice(allocator, buf[0..len]);
@@ -430,6 +519,228 @@ pub const MemoryBackend = struct {
         return result.toOwnedSlice(allocator);
     }
 
+    /// Get line as string (alias for rowText for backwards compatibility)
+    pub fn getLine(self: *const MemoryBackend, y: u16, allocator: std.mem.Allocator) ![]u8 {
+        return self.rowText(y, allocator);
+    }
+
+    /// Snapshot the entire screen as rows joined by '\n' with trailing spaces trimmed per line.
+    pub fn screenText(self: *const MemoryBackend, allocator: std.mem.Allocator) ![]u8 {
+        var result: std.ArrayList(u8) = .empty;
+        defer result.deinit(allocator);
+
+        for (0..self.height) |y| {
+            if (y > 0) {
+                try result.append(allocator, '\n');
+            }
+            const line_start = result.items.len;
+            for (self.cells[y]) |cell| {
+                if (cell.wide_continuation) continue;
+                var buf: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(cell.char, &buf) catch continue;
+                try result.appendSlice(allocator, buf[0..len]);
+            }
+            while (result.items.len > line_start and result.items[result.items.len - 1] == ' ') {
+                _ = result.pop();
+            }
+        }
+
+        return result.toOwnedSlice(allocator);
+    }
+
+    /// Encode row y into `out_buf`, trimming trailing spaces and skipping wide continuations.
+    fn encodeRowTrimmed(self: *const MemoryBackend, y: usize, out_buf: []u8) []const u8 {
+        var len: usize = 0;
+        for (self.cells[y]) |cell| {
+            if (cell.wide_continuation) continue;
+            var utf8_buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cell.char, &utf8_buf) catch continue;
+            if (len + n > out_buf.len) break;
+            @memcpy(out_buf[len..][0..n], utf8_buf[0..n]);
+            len += n;
+        }
+        while (len > 0 and out_buf[len - 1] == ' ') {
+            len -= 1;
+        }
+        return out_buf[0..len];
+    }
+
+    /// Return true if the rendered screen text contains `needle` (supports single- and multi-line needles).
+    pub fn containsText(self: *const MemoryBackend, needle: []const u8) bool {
+        if (needle.len == 0) return true;
+        if (self.height == 0) return false;
+
+        var row_buf: [4096]u8 = undefined;
+
+        if (std.mem.indexOfScalar(u8, needle, '\n') == null) {
+            // Fast single-line search
+            for (0..self.height) |y| {
+                const row = self.encodeRowTrimmed(y, &row_buf);
+                if (std.mem.indexOf(u8, row, needle) != null) return true;
+            }
+            return false;
+        }
+
+        // Multi-line needle: match against consecutive trimmed rows
+        var part_count: usize = 1;
+        for (needle) |b| {
+            if (b == '\n') part_count += 1;
+        }
+        if (part_count > self.height) return false;
+
+        const max_start = self.height - part_count;
+        for (0..max_start + 1) |start_y| {
+            var iter = std.mem.splitScalar(u8, needle, '\n');
+            var part_idx: usize = 0;
+            var matched = true;
+            while (iter.next()) |part| : (part_idx += 1) {
+                const row = self.encodeRowTrimmed(start_y + part_idx, &row_buf);
+                if (part_idx == 0) {
+                    if (!std.mem.endsWith(u8, row, part)) {
+                        matched = false;
+                        break;
+                    }
+                } else if (part_idx == part_count - 1) {
+                    if (!std.mem.startsWith(u8, row, part)) {
+                        matched = false;
+                        break;
+                    }
+                } else {
+                    if (!std.mem.eql(u8, row, part)) {
+                        matched = false;
+                        break;
+                    }
+                }
+            }
+            if (matched) return true;
+        }
+        return false;
+    }
+
+    fn setCellStyled(self: *MemoryBackend, x: u16, y: u16, cp: u21, wide_continuation: bool) void {
+        if (x >= self.width or y >= self.height) return;
+        self.cells[y][x] = .{
+            .char = cp,
+            .fg = self.current_fg,
+            .bg = self.current_bg,
+            .bold = self.current_bold,
+            .dim = self.current_dim,
+            .italic = self.current_italic,
+            .underline = self.current_underline,
+            .reverse = self.current_reverse,
+            .wide_continuation = wide_continuation,
+        };
+    }
+
+    fn drawText(self: *MemoryBackend, text: []const u8) void {
+        var i: usize = 0;
+        while (i < text.len) {
+            const byte = text[i];
+            if (byte == '\n') {
+                if (self.cursor_y + 1 < self.height) {
+                    self.cursor_y += 1;
+                } else {
+                    self.cursor_y = self.height;
+                }
+                self.cursor_x = 0;
+                i += 1;
+                continue;
+            }
+            if (byte == '\r') {
+                self.cursor_x = 0;
+                i += 1;
+                continue;
+            }
+
+            const cp_len = std.unicode.utf8ByteSequenceLength(byte) catch 1;
+            const valid_len = if (i + cp_len <= text.len) cp_len else 1;
+            const cp: u21 = if (i + cp_len <= text.len)
+                std.unicode.utf8Decode(text[i..][0..cp_len]) catch byte
+            else
+                byte;
+
+            const raw_w = unicode.codePointWidth(cp);
+            if (raw_w > 0) {
+                const w: u16 = @intCast(raw_w);
+                if (self.cursor_y < self.height and self.cursor_x < self.width) {
+                    if (w == 2 and self.cursor_x + 1 >= self.width) {
+                        // Wide character does not fit in the last column
+                        self.cursor_x = self.width;
+                    } else {
+                        self.setCellStyled(self.cursor_x, self.cursor_y, cp, false);
+                        if (w == 2) {
+                            self.setCellStyled(self.cursor_x + 1, self.cursor_y, 0, true);
+                        }
+                        self.cursor_x +|= w;
+                    }
+                }
+            }
+
+            i += valid_len;
+        }
+    }
+
+    fn drawBox(self: *MemoryBackend, x: u16, y: u16, width: u16, height: u16, style: BoxStyle) void {
+        if (width < 2 or height < 2) return;
+
+        const Chars = struct { tl: u21, tr: u21, bl: u21, br: u21, h: u21, v: u21 };
+        const chars: Chars = switch (style) {
+            .single, .square => .{ .tl = '┌', .tr = '┐', .bl = '└', .br = '┘', .h = '─', .v = '│' },
+            .rounded => .{ .tl = '╭', .tr = '╮', .bl = '╰', .br = '╯', .h = '─', .v = '│' },
+            .double => .{ .tl = '╔', .tr = '╗', .bl = '╚', .br = '╝', .h = '═', .v = '║' },
+            .heavy => .{ .tl = '┏', .tr = '┓', .bl = '┗', .br = '┛', .h = '━', .v = '┃' },
+            .dotted => .{ .tl = '┌', .tr = '┐', .bl = '└', .br = '┘', .h = '┄', .v = '┆' },
+        };
+
+        const right = x +| (width - 1);
+        const bottom = y +| (height - 1);
+
+        // Corners
+        self.setCellStyled(x, y, chars.tl, false);
+        self.setCellStyled(right, y, chars.tr, false);
+        self.setCellStyled(x, bottom, chars.bl, false);
+        self.setCellStyled(right, bottom, chars.br, false);
+
+        // Horizontal edges
+        var dx: u16 = 1;
+        while (dx < width - 1) : (dx += 1) {
+            self.setCellStyled(x +| dx, y, chars.h, false);
+            self.setCellStyled(x +| dx, bottom, chars.h, false);
+        }
+
+        // Vertical edges
+        var dy: u16 = 1;
+        while (dy < height - 1) : (dy += 1) {
+            self.setCellStyled(x, y +| dy, chars.v, false);
+            self.setCellStyled(right, y +| dy, chars.v, false);
+        }
+    }
+
+    fn drawLine(self: *MemoryBackend, x: u16, y: u16, length: u16, direction: render_commands.Direction, style: render_commands.LineStyle) void {
+        const ch: u21 = switch (direction) {
+            .horizontal => switch (style) {
+                .single => '─',
+                .double => '═',
+                .dotted => '┄',
+                .heavy => '━',
+            },
+            .vertical => switch (style) {
+                .single => '│',
+                .double => '║',
+                .dotted => '┆',
+                .heavy => '┃',
+            },
+        };
+
+        var i: u16 = 0;
+        while (i < length) : (i += 1) {
+            switch (direction) {
+                .horizontal => self.setCellStyled(x +| i, y, ch, false),
+                .vertical => self.setCellStyled(x, y +| i, ch, false),
+            }
+        }
+    }
+
     fn executeImpl(ptr: *anyopaque, cmds: []const DrawCommand) void {
         const self: *MemoryBackend = @ptrCast(@alignCast(ptr));
 
@@ -440,21 +751,36 @@ pub const MemoryBackend = struct {
                     self.cursor_y = @min(pos.y, self.height -| 1);
                 },
                 .draw_text => |text| {
-                    for (text.text) |c| {
-                        if (self.cursor_x < self.width and self.cursor_y < self.height) {
-                            self.cells[self.cursor_y][self.cursor_x].char = c;
-                            self.cursor_x += 1;
-                        }
+                    self.drawText(text.text);
+                },
+                .draw_box => |box| {
+                    self.drawBox(box.x, box.y, box.width, box.height, box.style);
+                },
+                .draw_line => |line| {
+                    self.drawLine(line.x, line.y, line.length, line.direction, line.style);
+                },
+                .set_color => |color| {
+                    if (color.fg) |fg| {
+                        self.current_fg = colorToRgb(fg);
+                    }
+                    if (color.bg) |bg| {
+                        self.current_bg = colorToRgb(bg);
                     }
                 },
+                .reset_attributes => {
+                    self.current_fg = DEFAULT_COLOR;
+                    self.current_bg = DEFAULT_COLOR;
+                    self.current_bold = false;
+                    self.current_dim = false;
+                    self.current_italic = false;
+                    self.current_underline = false;
+                    self.current_reverse = false;
+                },
+                .show_cursor => |vis| {
+                    self.cursor_visible = vis.visible;
+                },
                 .clear_screen => {
-                    for (self.cells) |row| {
-                        for (row) |*cell| {
-                            cell.* = .{};
-                        }
-                    }
-                    self.cursor_x = 0;
-                    self.cursor_y = 0;
+                    self.clear();
                 },
                 .clear_line => {
                     if (self.cursor_y < self.height) {
@@ -463,7 +789,7 @@ pub const MemoryBackend = struct {
                         }
                     }
                 },
-                else => {},
+                .flush => {},
             }
         }
     }
@@ -670,28 +996,6 @@ pub const ThermiteBackend = struct {
         }
     }
 
-    fn colorToRgb(color: render_commands.Color) u32 {
-        // Convert CGA Color enum to RGB
-        return switch (color) {
-            .black => 0x000000,
-            .blue => 0x0000AA,
-            .green => 0x00AA00,
-            .cyan => 0x00AAAA,
-            .red => 0xAA0000,
-            .magenta => 0xAA00AA,
-            .brown => 0xAA5500,
-            .light_gray => 0xAAAAAA,
-            .dark_gray => 0x555555,
-            .light_blue => 0x5555FF,
-            .light_green => 0x55FF55,
-            .light_cyan => 0x55FFFF,
-            .light_red => 0xFF5555,
-            .light_magenta => 0xFF55FF,
-            .yellow => 0xFFFF55,
-            .white => 0xFFFFFF,
-        };
-    }
-
     fn readEventImpl(ptr: *anyopaque) anyerror!?Event {
         _ = ptr;
         // Use the shared key reading logic
@@ -765,4 +1069,93 @@ test "MemoryBackend getLine" {
     defer std.testing.allocator.free(line);
 
     try std.testing.expectEqualStrings("Test Line", line);
+}
+
+test "MemoryBackend UTF-8 and wide characters" {
+    var mem = try MemoryBackend.init(std.testing.allocator, 20, 4);
+    defer mem.deinit();
+
+    mem.execute(&.{
+        .{ .move_cursor = .{ .x = 0, .y = 0 } },
+        .{ .draw_text = .{ .text = "Hi 你好!" } },
+    });
+
+    try std.testing.expectEqual(@as(u21, 'H'), mem.getCell(0, 0).char);
+    try std.testing.expect(!mem.getCell(0, 0).wide_continuation);
+    try std.testing.expectEqual(@as(u21, '你'), mem.getCell(3, 0).char);
+    try std.testing.expect(!mem.getCell(3, 0).wide_continuation);
+    try std.testing.expect(mem.getCell(4, 0).wide_continuation);
+    try std.testing.expectEqual(@as(u21, '好'), mem.getCell(5, 0).char);
+    try std.testing.expect(mem.getCell(6, 0).wide_continuation);
+    try std.testing.expectEqual(@as(u21, '!'), mem.getCell(7, 0).char);
+    try std.testing.expectEqual(@as(u16, 8), mem.cursor_x);
+
+    const row = try mem.rowText(0, std.testing.allocator);
+    defer std.testing.allocator.free(row);
+    try std.testing.expectEqualStrings("Hi 你好!", row);
+    try std.testing.expect(mem.containsText("你好"));
+}
+
+test "MemoryBackend colors, attributes, reset, and cursor visibility" {
+    var mem = try MemoryBackend.init(std.testing.allocator, 20, 4);
+    defer mem.deinit();
+
+    try std.testing.expect(!mem.cursor_visible);
+    try std.testing.expectEqual(DEFAULT_COLOR, mem.getCell(0, 0).fg);
+    try std.testing.expectEqual(DEFAULT_COLOR, mem.getCell(0, 0).bg);
+
+    mem.execute(&.{
+        .{ .set_color = .{ .fg = .light_green, .bg = .blue } },
+        .{ .move_cursor = .{ .x = 1, .y = 1 } },
+        .{ .draw_text = .{ .text = "A" } },
+        .reset_attributes,
+        .{ .draw_text = .{ .text = "B" } },
+        .{ .show_cursor = .{ .visible = true } },
+    });
+
+    const a = mem.getCell(1, 1);
+    try std.testing.expectEqual(@as(u21, 'A'), a.char);
+    try std.testing.expectEqual(@as(u32, 0x55FF55), a.fg);
+    try std.testing.expectEqual(@as(u32, 0x0000AA), a.bg);
+
+    const b = mem.getCell(2, 1);
+    try std.testing.expectEqual(@as(u21, 'B'), b.char);
+    try std.testing.expectEqual(DEFAULT_COLOR, b.fg);
+    try std.testing.expectEqual(DEFAULT_COLOR, b.bg);
+
+    try std.testing.expect(mem.cursor_visible);
+    try std.testing.expectEqual(@as(u16, 3), mem.cursor_x);
+    try std.testing.expectEqual(@as(u16, 1), mem.cursor_y);
+
+    mem.execute(&.{.{ .show_cursor = .{ .visible = false } }});
+    try std.testing.expect(!mem.cursor_visible);
+}
+
+test "MemoryBackend draw_box, draw_line, screenText, containsText, and resize" {
+    var mem = try MemoryBackend.init(std.testing.allocator, 10, 4);
+    defer mem.deinit();
+
+    mem.execute(&.{
+        .{ .draw_box = .{ .x = 0, .y = 0, .width = 5, .height = 3, .style = .rounded } },
+        .{ .draw_line = .{ .x = 0, .y = 3, .length = 5, .direction = .horizontal, .style = .double } },
+    });
+
+    const snap = try mem.screenText(std.testing.allocator);
+    defer std.testing.allocator.free(snap);
+
+    try std.testing.expectEqualStrings(
+        "╭───╮\n" ++
+            "│   │\n" ++
+            "╰───╯\n" ++
+            "═════",
+        snap,
+    );
+    try std.testing.expect(mem.containsText("╭───╮"));
+    try std.testing.expect(mem.containsText("╭───╮\n│   │"));
+    try std.testing.expect(!mem.containsText("not present"));
+
+    try mem.resize(6, 2);
+    try std.testing.expectEqual(@as(u16, 6), mem.width);
+    try std.testing.expectEqual(@as(u16, 2), mem.height);
+    try std.testing.expect(!mem.containsText("╭"));
 }
