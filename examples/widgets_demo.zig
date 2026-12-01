@@ -57,8 +57,8 @@ const themes = [_]Theme{
         .secondary = 0x88E8B0,
         .text = 0xD8F8E6,
         .muted = 0x568068,
-        .surface_hover = 0x10241A,
-        .surface_active = 0x163826,
+        .surface_hover = 0x1A1A1A,
+        .surface_active = 0x242424,
         .bar_filled = 0x33FF88,
         .bar_empty = 0x1A3324,
         .hex_primary = "#33FF88",
@@ -74,8 +74,8 @@ const themes = [_]Theme{
         .secondary = 0xF0CE78,
         .text = 0xF8EBD0,
         .muted = 0x8F6D42,
-        .surface_hover = 0x241A0E,
-        .surface_active = 0x382610,
+        .surface_hover = 0x1A1A1A,
+        .surface_active = 0x242424,
         .bar_filled = 0xFFAA22,
         .bar_empty = 0x382610,
         .hex_primary = "#FFBB33",
@@ -492,11 +492,10 @@ const ThemePreview = struct {
             row += 2;
         }
 
-        // Clean Table (subtle tinted header, no inverse video)
+        // Clean Table (transparent terminal background — no cheesy bg blocks)
         if (row < size.h) {
             try drawStyledLine(&cmds, allocator, row, size.w, .{
                 .fg = .{ .rgb = th.accent },
-                .bg = .{ .rgb = th.surface_active },
                 .bold = true,
             }, " Token        │ Hex     │ Role");
             row += 1;
@@ -521,36 +520,43 @@ const ThemePreview = struct {
             row += 2;
         }
 
-        // Sample Input pill
+        // Sample Input with 1 blank line above and below so it breathes
+        const input_w: u16 = @min(size.w, 38);
+        const input_bg: Style = .{ .fg = .{ .rgb = th.text }, .bg = .{ .rgb = th.surface_hover } };
+        if (row < size.h) {
+            try drawStyledLine(&cmds, allocator, row, input_w, input_bg, "");
+            row += 1;
+        }
         if (row < size.h) {
             const sample = if (self.sample_text.len > 0) self.sample_text else "hello phosphor";
             const input_line = try std.fmt.allocPrint(allocator, "  {s}▏", .{sample});
-            try drawStyledLine(&cmds, allocator, row, @min(size.w, 38), .{
-                .fg = .{ .rgb = th.text },
-                .bg = .{ .rgb = th.surface_hover },
-            }, input_line);
+            try drawStyledLine(&cmds, allocator, row, input_w, input_bg, input_line);
+            row += 1;
+        }
+        if (row < size.h) {
+            try drawStyledLine(&cmds, allocator, row, input_w, input_bg, "");
             row += 2;
         }
 
-        // Sample Buttons (subtle surface pills, hover-aware, no inverse!)
+        // Sample Buttons (clean transparent background — typography + color only)
         if (row < size.h) {
             try cmds.append(allocator, .{ .move_cursor = .{ .x = 0, .y = row } });
             const p_style: Style = if (self.hover_primary_btn)
-                .{ .fg = .{ .rgb = th.accent }, .bg = .{ .rgb = th.surface_active }, .bold = true }
+                .{ .fg = .{ .rgb = th.accent }, .bold = true }
             else
-                .{ .fg = .{ .rgb = th.text }, .bg = .{ .rgb = th.surface_hover }, .bold = true };
+                .{ .fg = .{ .rgb = th.text }, .bold = true };
             try cmds.append(allocator, .{ .set_style = p_style });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = sliceToCols("  Apply Theme  ", size.w).slice } });
+            try cmds.append(allocator, .{ .draw_text = .{ .text = sliceToCols("[ Apply Theme ]", size.w).slice } });
             try cmds.append(allocator, .reset_attributes);
 
             if (size.w > 22) {
-                try cmds.append(allocator, .{ .draw_text = .{ .text = "  " } });
+                try cmds.append(allocator, .{ .draw_text = .{ .text = "   " } });
                 const s_style: Style = if (self.hover_secondary_btn)
-                    .{ .fg = .{ .rgb = th.secondary }, .bg = .{ .rgb = th.surface_hover } }
+                    .{ .fg = .{ .rgb = th.secondary } }
                 else
                     .{ .fg = .{ .rgb = th.muted } };
                 try cmds.append(allocator, .{ .set_style = s_style });
-                try cmds.append(allocator, .{ .draw_text = .{ .text = sliceToCols("  Secondary  ", size.w - 17).slice } });
+                try cmds.append(allocator, .{ .draw_text = .{ .text = sliceToCols("[ Secondary ]", size.w - 18).slice } });
                 try cmds.append(allocator, .reset_attributes);
             }
             row += 2;
@@ -652,10 +658,9 @@ pub const Model = struct {
 
     fn applyTheme(self: *Model) void {
         const th = self.currentTheme();
-        // Minimalist, whisper-subtle styling: NO underline, NO inverse video, soft hover lift
+        // Minimalist, transparent-background styling everywhere (only inputs get a subtle bg)
         self.tabs.active_style = .{
             .fg = .{ .rgb = th.accent },
-            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.tabs.hover_style = .{
@@ -667,11 +672,17 @@ pub const Model = struct {
         self.tabs.separator_style = .{
             .fg = .{ .rgb = th.border },
         };
+        self.input.style = .{
+            .fg = .{ .rgb = th.muted },
+            .bg = .{ .rgb = th.surface_hover },
+        };
         self.input.focused_style = .{
             .fg = .{ .rgb = th.text },
+            .bg = .{ .rgb = th.surface_hover },
         };
         self.input.placeholder_style = .{
             .fg = .{ .rgb = th.muted },
+            .bg = .{ .rgb = th.surface_hover },
             .italic = true,
         };
         self.boost_btn.style = .{
@@ -679,11 +690,9 @@ pub const Model = struct {
         };
         self.boost_btn.hover_style = .{
             .fg = .{ .rgb = th.text },
-            .bg = .{ .rgb = th.surface_hover },
         };
         self.boost_btn.focused_style = .{
             .fg = .{ .rgb = th.accent },
-            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.reset_btn.style = .{
@@ -691,24 +700,21 @@ pub const Model = struct {
         };
         self.reset_btn.hover_style = .{
             .fg = .{ .rgb = th.text },
-            .bg = .{ .rgb = th.surface_hover },
         };
         self.reset_btn.focused_style = .{
             .fg = .{ .rgb = th.secondary },
-            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.list.style = .{
             .fg = .{ .rgb = th.muted },
         };
-        // Hover is a gentle foreground lift only (no loud background block)
+        // Hover is a gentle foreground lift only (transparent terminal background)
         self.list.hover_style = .{
             .fg = .{ .rgb = th.text },
         };
-        // Selected row uses clean accent foreground + whisper-subtle tint (no inverse!)
+        // Selected row uses clean bold accent + ▸ prefix (transparent terminal background)
         self.list.highlight_style = .{
             .fg = .{ .rgb = th.accent },
-            .bg = .{ .rgb = th.surface_hover },
             .bold = true,
         };
         self.progress.filled_style = .{ .fg = .{ .rgb = th.bar_filled } };
@@ -742,8 +748,8 @@ pub const Model = struct {
         // Tab bar hover (row 2)
         self.tabs.hovered = if (y == 2) self.tabs.tabAtX(x) else null;
 
-        // Controls tab button hover (row 9)
-        if (self.tabs.active == 0 and y >= 8 and y <= 10) {
+        // Controls tab button hover (row 11)
+        if (self.tabs.active == 0 and y >= 10 and y <= 12) {
             self.boost_btn.hovered = (x < 20);
             self.reset_btn.hovered = (x >= 20 and x < 64);
         } else {
@@ -765,11 +771,11 @@ pub const Model = struct {
                 self.list.hovered = null;
             }
 
-            // Preview buttons live at row 19 (5 + 14) inside right pane
-            if (in_split_y and x > split + 1 and y == 19) {
+            // Preview buttons live at row 21 (5 + 16) inside right pane
+            if (in_split_y and x > split + 1 and y == 21) {
                 const rx = x - (split + 2);
                 self.hover_preview_primary = (rx < 15);
-                self.hover_preview_secondary = (rx >= 17 and rx < 30);
+                self.hover_preview_secondary = (rx >= 18 and rx < 31);
             } else {
                 self.hover_preview_primary = false;
                 self.hover_preview_secondary = false;
@@ -890,7 +896,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         model.updateHover(ev.x, ev.y);
                     }
                 } else if (model.tabs.active == 0) {
-                    if (ev.y >= 8 and ev.y <= 10) {
+                    if (ev.y >= 10 and ev.y <= 12) {
                         if (ev.x < 20) {
                             model.focus = .boost_btn;
                             model.syncFocus();
@@ -900,7 +906,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.syncFocus();
                             return .{ .dispatch = .reset_progress };
                         }
-                    } else if (ev.y >= 4 and ev.y <= 7) {
+                    } else if (ev.y >= 4 and ev.y <= 9) {
                         model.focus = .input;
                         model.syncFocus();
                     }
@@ -1073,7 +1079,7 @@ fn buildControlsTab(model: *Model, ui: *Ui) LayoutNode {
     input_box.* = Box.init(input_inner, .{
         .border = .rounded,
         .title = "TextInput",
-        .padding = Padding.xy(0, 1),
+        .padding = Padding.xy(1, 1),
         .style = .{ .fg = .{ .rgb = th.border } },
         .title_style = .{ .fg = .{ .rgb = th.accent } },
     });
@@ -1091,7 +1097,7 @@ fn buildControlsTab(model: *Model, ui: *Ui) LayoutNode {
     btn_row.sizing.h = .{ .fixed = 1 };
 
     return ui.vbox(.{
-        input_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 3 } }),
+        input_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 5 } }),
         ui.text(submitted_line),
         ui.text(""),
         btn_row,
