@@ -82,8 +82,9 @@ pub const Plane = struct {
 
     /// Copy the contents of another plane into this one
     pub fn copyFrom(self: *Plane, other: *const Plane) void {
+        if (self == other) return;
         if (self.width != other.width or self.height != other.height) return;
-        std.mem.copyForwards(Cell, self.cells, other.cells);
+        @memcpy(self.cells, other.cells);
     }
 };
 

@@ -427,7 +427,9 @@ pub fn rgbToBasic(r: u8, g: u8, b: u8) u8 {
 // Tests
 test "detectFromEnv returns default for unknown terminal" {
     // This test runs in an environment where TERM_PROGRAM etc may not be set
-    const caps = detectFromEnv();
+    var empty_env = Environ.Map.init(std.testing.allocator);
+    defer empty_env.deinit();
+    const caps = detectFromEnv(std.testing.io, &empty_env);
     _ = caps; // Just verify it doesn't crash
 }
 

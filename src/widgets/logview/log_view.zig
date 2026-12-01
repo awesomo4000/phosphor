@@ -10,7 +10,7 @@ const DrawCommand = phosphor.DrawCommand;
 /// Like a chat client or terminal output.
 pub const LogView = struct {
     allocator: Allocator,
-    lines: std.ArrayListUnmanaged(Line),
+    lines: std.ArrayList(Line),
     capacity: usize,
 
     pub const Line = struct {

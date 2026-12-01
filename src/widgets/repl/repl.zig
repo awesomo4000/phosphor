@@ -33,11 +33,11 @@ pub const Repl = struct {
     // Core state
     buffer: LineBuffer,
     history: History,
-    segments: std.ArrayListUnmanaged(Segment),
+    segments: std.ArrayList(Segment),
     in_paste: bool,
     // Last submitted text, kept alive until the next submit so dispatched
     // messages can reference it after the buffer is cleared
-    submitted: std.ArrayListUnmanaged(u8) = .empty,
+    submitted: std.ArrayList(u8) = .empty,
 
     // Configuration
     config: Config,
@@ -291,10 +291,10 @@ pub const Repl = struct {
         width: u16,
         allocator: Allocator,
     ) !ViewResult {
-        var commands: std.ArrayListUnmanaged(DrawCommand) = .empty;
+        var commands: std.ArrayList(DrawCommand) = .empty;
         errdefer commands.deinit(allocator);
 
-        var text_allocs: std.ArrayListUnmanaged([]const u8) = .empty;
+        var text_allocs: std.ArrayList([]const u8) = .empty;
         errdefer {
             for (text_allocs.items) |t| allocator.free(t);
             text_allocs.deinit(allocator);
@@ -573,7 +573,7 @@ pub const Repl = struct {
     fn localWidgetView(ptr: *anyopaque, size: LayoutSize, allocator: Allocator) anyerror![]DrawCommand {
         const self: *Repl = @ptrCast(@alignCast(ptr));
 
-        var commands: std.ArrayListUnmanaged(DrawCommand) = .empty;
+        var commands: std.ArrayList(DrawCommand) = .empty;
         errdefer commands.deinit(allocator);
 
         const prompt = self.config.prompt;
@@ -856,7 +856,7 @@ pub const Repl = struct {
 /// Simple history with navigation
 pub const History = struct {
     allocator: Allocator,
-    entries: std.ArrayListUnmanaged([]const u8),
+    entries: std.ArrayList([]const u8),
     limit: usize,
     nav_index: ?usize = null, // null = not navigating
     temp_buffer: ?[]const u8 = null, // store current input when navigating

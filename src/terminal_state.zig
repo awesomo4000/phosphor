@@ -1,5 +1,4 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const posix = std.posix;
 
 /// Terminal state management - saves and restores terminal configuration.
@@ -210,7 +209,7 @@ pub const TerminalState = struct {
     pub fn installSignalHandlers(self: *TerminalState) void {
         _ = self;
         const Handler = struct {
-            fn handle(sig: c_int) callconv(.c) void {
+            fn handle(sig: posix.SIG) callconv(.c) void {
                 // Restore terminal state
                 if (global) |state| {
                     state.restoreAllModes();
@@ -218,27 +217,20 @@ pub const TerminalState = struct {
                 }
 
                 // Re-raise the signal with default handler
-                const sig_num: u8 = @intCast(sig);
                 var act = posix.Sigaction{
                     .handler = .{ .handler = posix.SIG.DFL },
-                    .mask = switch (builtin.os.tag) {
-                        .macos => 0,
-                        else => posix.sigemptyset(),
-                    },
+                    .mask = posix.sigemptyset(),
                     .flags = 0,
                 };
-                posix.sigaction(sig_num, &act, null);
-                _ = posix.raise(sig_num) catch {};
+                posix.sigaction(sig, &act, null);
+                _ = posix.raise(sig) catch {};
             }
         };
 
         // Install for SIGINT (Ctrl+C), SIGTERM, SIGHUP
         var act = posix.Sigaction{
             .handler = .{ .handler = Handler.handle },
-            .mask = switch (builtin.os.tag) {
-                .macos => 0,
-                else => posix.sigemptyset(),
-            },
+            .mask = posix.sigemptyset(),
             .flags = 0,
         };
 
@@ -247,8 +239,9 @@ pub const TerminalState = struct {
         _ = posix.sigaction(posix.SIG.HUP, &act, null);
     }
 
-    /// Panic handler - restore terminal before printing panic message
-    pub fn panicHandler(msg: []const u8, trace: ?*std.builtin.StackTrace, ret_addr: ?usize) noreturn {
+    /// Panic handler - restore terminal before printing panic message.
+    /// Compatible with `pub const panic = std.debug.FullPanic(TerminalState.panicHandler);`.
+    pub fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
         // Restore terminal first
         if (global) |state| {
             state.restoreAllModes();
@@ -256,7 +249,7 @@ pub const TerminalState = struct {
         }
 
         // Then call default panic handler
-        std.builtin.default_panic(msg, trace, ret_addr);
+        std.debug.defaultPanic(msg, ret_addr);
     }
 };
 

@@ -174,7 +174,7 @@ pub const Unicode = struct {
     /// Collect all graphemes into an array.
     /// Caller owns the returned slice and must free it.
     pub fn collect(self: Unicode, allocator: Allocator) ![]Grapheme {
-        var list: std.ArrayListUnmanaged(Grapheme) = .empty;
+        var list: std.ArrayList(Grapheme) = .empty;
         errdefer list.deinit(allocator);
 
         var iter = self.iterator();
