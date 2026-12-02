@@ -272,6 +272,7 @@ pub fn main(init: std.process.Init) !void {
     var dylib_path: ?[]const u8 = null;
     var build_step: []const u8 = "widgets-hot";
     var optimize_flag: ?[]const u8 = null;
+    var target_fps: u32 = 0; // 0 = uncapped (no artificial sleep)
     var watch_dirs: std.ArrayList([]const u8) = .empty;
     defer watch_dirs.deinit(gpa);
 
@@ -284,6 +285,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--watch") and i + 1 < args.len) {
             i += 1;
             try watch_dirs.append(gpa, args[i]);
+        } else if (std.mem.eql(u8, arg, "--fps") and i + 1 < args.len) {
+            i += 1;
+            target_fps = std.fmt.parseInt(u32, args[i], 10) catch 0;
         } else if (std.mem.eql(u8, arg, "--release")) {
             optimize_flag = "-Doptimize=ReleaseFast";
         } else if (std.mem.eql(u8, arg, "--optimize") and i + 1 < args.len) {
@@ -295,7 +299,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const lib_path = dylib_path orelse {
-        const msg = "Usage: phosphor-hot <dylib-path> [--step <build-step>] [--release | --optimize <mode>] [--watch <dir>]...\n";
+        const msg = "Usage: phosphor-hot <dylib-path> [--step <build-step>] [--release | --optimize <mode>] [--fps <N>] [--watch <dir>]...\n";
         Io.File.stderr().writeStreamingAll(io, msg) catch {};
         return;
     };
@@ -371,7 +375,7 @@ pub fn main(init: std.process.Init) !void {
 
     var zon_buf: [65536]u8 = undefined;
     var input_buf: [64]thermite.InputEvent = undefined;
-    var last_frame_ms = Io.Timestamp.now(io, .awake).toMilliseconds();
+    var last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     var reload_flash_frames: u16 = 0;
 
     while (running.load(.acquire)) {
@@ -506,9 +510,9 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // 6. Animation tick (paused while scrubbing in time-travel mode)
-        const now_ms = Io.Timestamp.now(io, .awake).toMilliseconds();
-        const dt: f32 = @as(f32, @floatFromInt(now_ms - last_frame_ms)) / 1000.0;
-        last_frame_ms = now_ms;
+        const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+        const dt: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - last_frame_ns)) / 1_000_000_000.0);
+        last_frame_ns = now_ns;
 
         if (time_travel_cursor == null and (flags & hot.SUB_ANIMATION) != 0) {
             const tev = HostEvent.fromTick(dt);
@@ -566,10 +570,13 @@ pub fn main(init: std.process.Init) !void {
             null;
         try renderer.renderDifferentialWithCursor(cursor_target);
 
-        // Frame pacing (~30fps)
-        const elapsed = Io.Timestamp.now(io, .awake).toMilliseconds() - now_ms;
-        if (elapsed < 33) {
-            io.sleep(.fromMilliseconds(33 - elapsed), .awake) catch {};
+        // Frame pacing (default target_fps == 0 runs uncapped; optional --fps N caps cleanly)
+        if (target_fps > 0) {
+            const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
+            const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, target_fps));
+            if (elapsed_ns < target_ns) {
+                io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
+            }
         }
     }
 }

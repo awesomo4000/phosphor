@@ -50,7 +50,7 @@ pub const Backend = enum {
 /// Options for App.run()
 pub const RunOptions = struct {
     backend: Backend = .simple,
-    /// Target frames per second. 0 = unlimited (just yields between frames)
+    /// Target frames per second. 0 = uncapped (no artificial sleep; terminal backpressure paces naturally)
     target_fps: u32 = 120,
 };
 
@@ -503,8 +503,8 @@ pub fn App(comptime Module: type) type {
             // UI builder using frame arena
             var ui = Ui{ .ally = frame_arena.allocator() };
 
-            // Timing
-            var last_frame = milliTimestamp(io);
+            // Timing (nanosecond precision for smooth >100 FPS dt)
+            var last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
 
             // Send initial resize if subscribed
             const initial_subs: Subs(Msg) = Module.subs(model);
@@ -552,9 +552,9 @@ pub fn App(comptime Module: type) type {
                 }
 
                 // Update timing (always, to avoid jumps after pause)
-                const now = milliTimestamp(io);
-                const dt = @as(f32, @floatFromInt(now - last_frame)) / 1000.0;
-                last_frame = now;
+                const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+                const dt: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - last_frame_ns)) / 1_000_000_000.0);
+                last_frame_ns = now_ns;
 
                 // Send tick if animating
                 if (subs.animation_frame) |wrap_tick| {
@@ -574,12 +574,12 @@ pub fn App(comptime Module: type) type {
                 // Present
                 try term.present(&screen);
 
-                // Frame pacing
-                if (is_animating) {
-                    const frame_time = milliTimestamp(io) - last_frame;
-                    const target: i64 = if (options.target_fps == 0) 1 else @divFloor(1000, options.target_fps);
-                    if (frame_time < target) {
-                        io.sleep(.fromMilliseconds(target - frame_time), .awake) catch {};
+                // Frame pacing (target_fps == 0 runs uncapped with zero artificial sleep)
+                if (is_animating and options.target_fps > 0) {
+                    const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
+                    const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, options.target_fps));
+                    if (elapsed_ns < target_ns) {
+                        io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
                     }
                 }
             }
@@ -601,8 +601,8 @@ pub fn App(comptime Module: type) type {
             // UI builder using frame arena
             var ui = Ui{ .ally = frame_arena.allocator() };
 
-            // Timing
-            var last_frame = milliTimestamp(io);
+            // Timing (nanosecond precision for smooth >100 FPS dt)
+            var last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
 
             // Build initial view to detect type (layout vs canvas)
             var root: LayoutNode = Module.view(model, &ui);
@@ -696,9 +696,9 @@ pub fn App(comptime Module: type) type {
                 }
 
                 // Update timing
-                const now = milliTimestamp(io);
-                const dt = @as(f32, @floatFromInt(now - last_frame)) / 1000.0;
-                last_frame = now;
+                const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+                const dt: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - last_frame_ns)) / 1_000_000_000.0);
+                last_frame_ns = now_ns;
 
                 // Send tick if animating
                 if (subs.animation_frame) |wrap_tick| {
@@ -761,12 +761,12 @@ pub fn App(comptime Module: type) type {
                     try renderer.renderDifferentialWithCursor(desired_cursor);
                 }
 
-                // Frame pacing
-                if (is_animating) {
-                    const frame_time = milliTimestamp(io) - now;
-                    const target: i64 = if (options.target_fps == 0) 1 else @divFloor(1000, options.target_fps);
-                    if (frame_time < target) {
-                        io.sleep(.fromMilliseconds(target - frame_time), .awake) catch {};
+                // Frame pacing (target_fps == 0 runs uncapped with zero artificial sleep)
+                if (is_animating and options.target_fps > 0) {
+                    const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
+                    const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, options.target_fps));
+                    if (elapsed_ns < target_ns) {
+                        io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
                     }
                 }
             }
@@ -815,8 +815,8 @@ pub fn App(comptime Module: type) type {
             // UI builder using frame arena
             var ui = Ui{ .ally = frame_arena.allocator() };
 
-            // Timing
-            var last_frame = milliTimestamp(io);
+            // Timing (nanosecond precision for smooth >100 FPS dt)
+            var last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
 
             // Build initial view to detect type (layout vs canvas)
             var root: LayoutNode = Module.view(model, &ui);
@@ -965,9 +965,9 @@ pub fn App(comptime Module: type) type {
                 }
 
                 // Update timing
-                const now = milliTimestamp(io);
-                const dt = @as(f32, @floatFromInt(now - last_frame)) / 1000.0;
-                last_frame = now;
+                const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+                const dt: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - last_frame_ns)) / 1_000_000_000.0);
+                last_frame_ns = now_ns;
 
                 // 3. Collect effect from tick if animating
                 if (subs.animation_frame) |wrap_tick| {
@@ -1023,13 +1023,15 @@ pub fn App(comptime Module: type) type {
                     try renderer.renderDifferentialWithCursor(desired_cursor);
                 }
 
-                // Frame pacing
+                // Frame pacing (target_fps == 0 runs uncapped with zero artificial sleep)
                 const is_animating = Module.subs(model).animation_frame != null;
                 if (is_animating) {
-                    const frame_time = milliTimestamp(io) - now;
-                    const target: i64 = if (options.target_fps == 0) 1 else @divFloor(1000, options.target_fps);
-                    if (frame_time < target) {
-                        io.sleep(.fromMilliseconds(target - frame_time), .awake) catch {};
+                    if (options.target_fps > 0) {
+                        const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
+                        const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, options.target_fps));
+                        if (elapsed_ns < target_ns) {
+                            io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
+                        }
                     }
                 } else {
                     // When not animating, sleep a bit to avoid busy-waiting

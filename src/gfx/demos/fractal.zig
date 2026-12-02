@@ -80,11 +80,31 @@ pub const Landmark = enum {
 
     pub fn defaultZoom(self: Landmark) f64 {
         return switch (self) {
-            .seahorse_valley => 1.0,
-            .elephant_valley => 1.0,
-            .mini_mandelbrot => 1.0,
-            .double_spiral => 1.0,
-            .julia_dragon => 1.0,
+            .seahorse_valley => 120.0,
+            .elephant_valley => 45.0,
+            .mini_mandelbrot => 350.0,
+            .double_spiral => 180.0,
+            .julia_dragon => 1.1,
+        };
+    }
+};
+
+/// Fractal formula selection (switchable independently of landmarks!).
+pub const FractalKind = enum {
+    mandelbrot,
+    julia,
+
+    pub fn name(self: FractalKind) []const u8 {
+        return switch (self) {
+            .mandelbrot => "Mandelbrot",
+            .julia => "Julia",
+        };
+    }
+
+    pub fn toggle(self: FractalKind) FractalKind {
+        return switch (self) {
+            .mandelbrot => .julia,
+            .julia => .mandelbrot,
         };
     }
 };
@@ -92,10 +112,12 @@ pub const Landmark = enum {
 /// Interactive fractal renderer and `LocalWidgetVTable` widget.
 pub const FractalZoomer = struct {
     pub const MIN_ZOOM: f64 = 0.5;
-    pub const MAX_ZOOM: f64 = 1.0e9;
+    pub const MAX_ZOOM: f64 = 1.0e14;
+    pub const MIN_ITER: u32 = 4;
+    pub const MAX_ITER: u32 = 4096;
     pub const AUTO_ZOOM_MIN: f64 = 1.0;
-    pub const AUTO_ZOOM_MAX_MANDELBROT: f64 = 1.0e6;
-    pub const AUTO_ZOOM_MAX_JULIA: f64 = 24.0;
+    pub const AUTO_ZOOM_MAX_MANDELBROT: f64 = 1.0e13;
+    pub const AUTO_ZOOM_MAX_JULIA: f64 = 1.0e6;
     pub const BASE_SPAN_Y: f64 = 2.6;
     pub const INTERIOR_COLOR: Rgba = Rgba.fromHex(0x05080A);
     pub const DEFAULT_JULIA_RE: f64 = -0.8;
@@ -103,12 +125,13 @@ pub const FractalZoomer = struct {
 
     surface: Surface,
     encoder: Encoder = .half_block,
-    palette: Palette = .phosphor,
+    palette: Palette = .inferno,
+    kind: FractalKind = .mandelbrot,
     landmark: Landmark = .seahorse_valley,
     center_x: f64,
     center_y: f64,
-    zoom: f64 = 1.0,
-    auto_zoom: bool = true,
+    zoom: f64 = 120.0,
+    auto_zoom: bool = false,
     color_cycle: bool = false,
     color_phase: f32 = 0.0,
     max_iter: u32 = 96,
@@ -123,12 +146,17 @@ pub const FractalZoomer = struct {
     julia_c_im: f64 = DEFAULT_JULIA_IM,
     julia_phase: f64 = 0.0,
     last_aspect: f64 = 1.6,
+    // Render cache dirty tracking (0ms when paused & unchanged!)
+    dirty: bool = true,
+    last_cell_w: u16 = 0,
+    last_cell_h: u16 = 0,
 
     pub fn init(allocator: Allocator) FractalZoomer {
         const start_landmark: Landmark = .seahorse_valley;
         const center = start_landmark.defaultCenter();
         return .{
             .surface = Surface.init(allocator),
+            .kind = if (start_landmark.isJulia()) .julia else .mandelbrot,
             .landmark = start_landmark,
             .center_x = center.x,
             .center_y = center.y,
@@ -141,39 +169,47 @@ pub const FractalZoomer = struct {
     }
 
     /// Smoothly advance auto-zoom, optional color cycling, and Julia `c` drift.
+    /// When `auto_zoom` is false (paused via Space), BOTH zoom AND Julia drift freeze completely.
     pub fn tick(self: *FractalZoomer, dt: f32) void {
         if (!std.math.isFinite(dt) or dt <= 0.0) return;
 
         // Optional gentle color phase shift in [0, 2) (off by default for calm visuals)
         if (self.color_cycle) {
             self.color_phase = @mod(self.color_phase + dt * 0.12, 2.0);
-        }
-
-        if (self.landmark.isJulia()) {
-            self.julia_phase += @as(f64, dt) * 0.45;
-            self.julia_c_re = DEFAULT_JULIA_RE + 0.065 * @cos(self.julia_phase);
-            self.julia_c_im = DEFAULT_JULIA_IM + 0.045 * @sin(self.julia_phase * 1.3);
+            self.dirty = true;
         }
 
         if (self.auto_zoom) {
-            const speed: f64 = if (self.landmark.isJulia()) 0.35 else 0.55;
-            const auto_max: f64 = if (self.landmark.isJulia()) AUTO_ZOOM_MAX_JULIA else AUTO_ZOOM_MAX_MANDELBROT;
+            if (self.kind == .julia) {
+                self.julia_phase += @as(f64, dt) * 0.35;
+                self.julia_c_re = DEFAULT_JULIA_RE + 0.065 * @cos(self.julia_phase);
+                self.julia_c_im = DEFAULT_JULIA_IM + 0.045 * @sin(self.julia_phase * 1.3);
+            }
+
+            const speed: f64 = if (self.kind == .julia) 0.30 else 0.50;
+            const auto_max: f64 = if (self.kind == .julia) AUTO_ZOOM_MAX_JULIA else AUTO_ZOOM_MAX_MANDELBROT;
+            const auto_min: f64 = if (self.kind == .julia) AUTO_ZOOM_MIN else @min(self.landmark.defaultZoom(), 4.0);
 
             self.zoom *= @exp(self.auto_zoom_dir * speed * @as(f64, dt));
             if (self.zoom >= auto_max) {
                 self.zoom = auto_max;
                 self.auto_zoom_dir = -1.0;
-            } else if (self.zoom <= AUTO_ZOOM_MIN) {
-                self.zoom = AUTO_ZOOM_MIN;
+            } else if (self.zoom <= auto_min) {
+                self.zoom = auto_min;
                 self.auto_zoom_dir = 1.0;
             }
+            self.dirty = true;
         }
     }
 
     /// Zoom in (`factor > 1`) or out (`0 < factor < 1`), clamped to `[MIN_ZOOM, MAX_ZOOM]`.
     pub fn zoomBy(self: *FractalZoomer, factor: f64) void {
         if (!std.math.isFinite(factor) or factor <= 0.0) return;
-        self.zoom = std.math.clamp(self.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+        const next = std.math.clamp(self.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+        if (next != self.zoom) {
+            self.zoom = next;
+            self.dirty = true;
+        }
     }
 
     /// Zoom centered on a specific terminal cell `(local_x, local_y)` within a
@@ -204,6 +240,7 @@ pub const FractalZoomer = struct {
         const new_span = viewSpan(cell_w, cell_h, self.zoom);
         self.center_x = world_x - nx * new_span.x;
         self.center_y = world_y - ny * new_span.y;
+        self.dirty = true;
     }
 
     /// Pan the viewport by a fraction of the current view width and height.
@@ -213,11 +250,43 @@ pub const FractalZoomer = struct {
         const span_x = span_y * self.last_aspect;
         self.center_x += dx_frac * span_x;
         self.center_y += dy_frac * span_y;
+        self.dirty = true;
+    }
+
+    /// Toggle between Mandelbrot and Julia sets.
+    /// Switching Mandelbrot -> Julia uses the current center as the Julia `c` constant!
+    pub fn toggleKind(self: *FractalZoomer) void {
+        self.kind = self.kind.toggle();
+        if (self.kind == .julia) {
+            self.julia_c_re = if (self.center_x != 0.0 or self.center_y != 0.0) self.center_x else DEFAULT_JULIA_RE;
+            self.julia_c_im = if (self.center_x != 0.0 or self.center_y != 0.0) self.center_y else DEFAULT_JULIA_IM;
+            self.center_x = 0.0;
+            self.center_y = 0.0;
+            self.zoom = 1.1;
+        } else {
+            const center = self.landmark.defaultCenter();
+            self.center_x = center.x;
+            self.center_y = center.y;
+            self.zoom = self.landmark.defaultZoom();
+        }
+        self.auto_zoom_dir = 1.0;
+        self.dirty = true;
+    }
+
+    /// Adjust maximum iteration ceiling (clamped to `[MIN_ITER, MAX_ITER]`).
+    pub fn adjustIterations(self: *FractalZoomer, delta: i32) void {
+        const cur: i32 = @intCast(self.max_iter);
+        const next: u32 = @intCast(std.math.clamp(cur + delta, @as(i32, MIN_ITER), @as(i32, MAX_ITER)));
+        if (next != self.max_iter) {
+            self.max_iter = next;
+            self.dirty = true;
+        }
     }
 
     /// Jump to a preset landmark and reset camera & animation state for it.
     pub fn selectLandmark(self: *FractalZoomer, l: Landmark) void {
         self.landmark = l;
+        self.kind = if (l.isJulia()) .julia else .mandelbrot;
         const center = l.defaultCenter();
         self.center_x = center.x;
         self.center_y = center.y;
@@ -226,6 +295,7 @@ pub const FractalZoomer = struct {
         self.julia_phase = 0.0;
         self.julia_c_re = DEFAULT_JULIA_RE;
         self.julia_c_im = DEFAULT_JULIA_IM;
+        self.dirty = true;
     }
 
     pub fn nextLandmark(self: *FractalZoomer) void {
@@ -239,22 +309,27 @@ pub const FractalZoomer = struct {
     pub fn reset(self: *FractalZoomer) void {
         self.selectLandmark(self.landmark);
         self.color_phase = 0.0;
+        self.dirty = true;
     }
 
     pub fn nextEncoder(self: *FractalZoomer) void {
         self.encoder = self.encoder.next();
+        self.dirty = true;
     }
 
     pub fn prevEncoder(self: *FractalZoomer) void {
         self.encoder = self.encoder.prev();
+        self.dirty = true;
     }
 
     pub fn nextPalette(self: *FractalZoomer) void {
         self.palette = self.palette.next();
+        self.dirty = true;
     }
 
     pub fn prevPalette(self: *FractalZoomer) void {
         self.palette = self.palette.prev();
+        self.dirty = true;
     }
 
     pub fn toggleAutoZoom(self: *FractalZoomer) void {
@@ -263,13 +338,18 @@ pub const FractalZoomer = struct {
 
     pub fn toggleColorCycle(self: *FractalZoomer) void {
         self.color_cycle = !self.color_cycle;
+        self.dirty = true;
     }
 
     /// Render the current fractal view into `self.surface` sized for `cell_w x cell_h`
-    /// cells under `self.encoder`. Performs zero reallocation when dimensions are unchanged.
+    /// cells under `self.encoder`. Performs zero reallocation when dimensions are unchanged,
+    /// and skips recomputation entirely when state & size are unchanged (`!self.dirty`).
     pub fn renderToSurface(self: *FractalZoomer, cell_w: u16, cell_h: u16) !void {
         if (cell_w == 0 or cell_h == 0) {
             try self.surface.resize(0, 0);
+            self.last_cell_w = 0;
+            self.last_cell_h = 0;
+            self.dirty = false;
             return;
         }
 
@@ -277,23 +357,31 @@ pub const FractalZoomer = struct {
         const surf_w: u16 = @intCast(@min(@as(u32, cell_w) * @as(u32, ppc.x), 65535));
         const surf_h: u16 = @intCast(@min(@as(u32, cell_h) * @as(u32, ppc.y), 65535));
 
+        if (!self.dirty and
+            cell_w == self.last_cell_w and
+            cell_h == self.last_cell_h and
+            self.surface.width == surf_w and
+            self.surface.height == surf_h)
+        {
+            return;
+        }
+
         try self.surface.resize(surf_w, surf_h);
+        self.last_cell_w = cell_w;
+        self.last_cell_h = cell_h;
+        self.dirty = false;
         if (surf_w == 0 or surf_h == 0) return;
 
         const span = viewSpan(cell_w, cell_h, self.zoom);
         self.last_aspect = span.x / span.y;
 
         const grad = self.palette.gradient();
-        const is_julia = self.landmark.isJulia();
+        const is_julia = self.kind == .julia;
         const julia_re = self.julia_c_re;
         const julia_im = self.julia_c_im;
 
-        // Scale iteration ceiling smoothly with log2(zoom) so deep zooms remain crisp.
-        const zoom_bonus: u32 = if (self.zoom > 1.0)
-            @intFromFloat(@min(@floor(@log2(self.zoom) * 8.0), 160.0))
-        else
-            0;
-        const max_iter: u32 = @max(self.max_iter, 1) + zoom_bonus;
+        // Use exact user-controlled max_iter so dialing iterations gives razor-sharp control over black outlines.
+        const max_iter: u32 = std.math.clamp(self.max_iter, MIN_ITER, MAX_ITER);
 
         const inv_w = 1.0 / @as(f64, @floatFromInt(surf_w));
         const inv_h = 1.0 / @as(f64, @floatFromInt(surf_h));
@@ -315,97 +403,79 @@ pub const FractalZoomer = struct {
             lut[i] = Rgba.rgb(rgb.r, rgb.g, rgb.b);
         }
 
-        const Vec4 = @Vector(4, f64);
-        const Vec4u = @Vector(4, u32);
-        const Vec4b = @Vector(4, bool);
-        const v_zero: Vec4 = @splat(0.0);
-        const v_half: Vec4 = @splat(0.5);
-        const v_quarter: Vec4 = @splat(0.25);
-        const v_one: Vec4 = @splat(1.0);
-        const v_two: Vec4 = @splat(2.0);
-        const v_bulb: Vec4 = @splat(0.0625);
-        const v_bail: Vec4 = @splat(bailout_sq);
-        const v_dx: Vec4 = @splat(dx);
-        const v_xmin: Vec4 = @splat(x_min);
-        const v_jre: Vec4 = @splat(julia_re);
-        const v_jim: Vec4 = @splat(julia_im);
-        const v_max_iter: Vec4u = @splat(max_iter);
-        const v_u0: Vec4u = @splat(0);
-        const v_true: Vec4b = @splat(true);
-        const v_false: Vec4b = @splat(false);
+        // 8-lane SIMD (fills 4 independent NEON f64x2 pipes on Apple Silicon, zero @select in hot loop)
+        const LANES = 8;
+        const Vec = @Vector(LANES, f64);
+        const Mask = @Vector(LANES, bool);
+        const v_zero: Vec = @splat(0.0);
+        const v_two: Vec = @splat(2.0);
+        const v_bail: Vec = @splat(bailout_sq);
+        const v_jre: Vec = @splat(julia_re);
+        const v_jim: Vec = @splat(julia_im);
+        const v_true: Mask = @splat(true);
+        const v_false: Mask = @splat(false);
 
         for (0..surf_h) |py| {
             const y0 = y_min + (@as(f64, @floatFromInt(py)) + 0.5) * dy;
+            const y0_sq = y0 * y0;
             const row_start = py * @as(usize, surf_w);
-            const y_vec: Vec4 = @splat(y0);
-            const y0_sq_vec = y_vec * y_vec;
+            const y_vec: Vec = @splat(y0);
 
             var px: usize = 0;
 
-            // 4-wide SIMD scanline loop (NEON / AVX2)
-            while (px + 4 <= surf_w) : (px += 4) {
-                const lane_idx = Vec4{
-                    @floatFromInt(px),
-                    @floatFromInt(px + 1),
-                    @floatFromInt(px + 2),
-                    @floatFromInt(px + 3),
-                };
-                const x_vec = v_xmin + (lane_idx + v_half) * v_dx;
+            while (px + LANES <= surf_w) : (px += LANES) {
+                var x_vec: Vec = undefined;
+                var active: Mask = v_true;
+                var esc_iter: [LANES]u32 = @splat(max_iter);
+                var esc_mag2: [LANES]f64 = @splat(0.0);
 
-                var in_interior: Vec4b = v_false;
-                if (!is_julia) {
-                    const xm = x_vec - v_quarter;
-                    const q = xm * xm + y0_sq_vec;
-                    const in_cardioid: Vec4b = (q * (q + xm)) <= (v_quarter * y0_sq_vec);
-                    const xp = x_vec + v_one;
-                    const in_p2: Vec4b = (xp * xp + y0_sq_vec) <= v_bulb;
-                    in_interior = @select(bool, in_cardioid, v_true, in_p2);
-                    if (@reduce(.And, in_interior)) {
-                        self.surface.pixels[row_start + px] = INTERIOR_COLOR;
-                        self.surface.pixels[row_start + px + 1] = INTERIOR_COLOR;
-                        self.surface.pixels[row_start + px + 2] = INTERIOR_COLOR;
-                        self.surface.pixels[row_start + px + 3] = INTERIOR_COLOR;
-                        continue;
+                inline for (0..LANES) |k| {
+                    const x0 = x_min + (@as(f64, @floatFromInt(px + k)) + 0.5) * dx;
+                    x_vec[k] = x0;
+                    if (!is_julia) {
+                        const xm = x0 - 0.25;
+                        const q = xm * xm + y0_sq;
+                        const xp = x0 + 1.0;
+                        if (q * (q + xm) <= 0.25 * y0_sq or xp * xp + y0_sq <= 0.0625) {
+                            active[k] = false;
+                        }
                     }
                 }
 
-                var zx: Vec4 = if (is_julia) x_vec else v_zero;
-                var zy: Vec4 = if (is_julia) y_vec else v_zero;
-                const cx: Vec4 = if (is_julia) v_jre else x_vec;
-                const cy: Vec4 = if (is_julia) v_jim else y_vec;
+                if (@reduce(.Or, active)) {
+                    var zx: Vec = if (is_julia) x_vec else v_zero;
+                    var zy: Vec = if (is_julia) y_vec else v_zero;
+                    const cx: Vec = if (is_julia) v_jre else x_vec;
+                    const cy: Vec = if (is_julia) v_jim else y_vec;
 
-                var zx2 = zx * zx;
-                var zy2 = zy * zy;
-                var active: Vec4b = @select(bool, in_interior, v_false, v_true);
-                var esc_iter: Vec4u = v_max_iter;
-                var esc_mag2: Vec4 = v_zero;
-
-                var iter: u32 = 0;
-                while (iter < max_iter) : (iter += 1) {
-                    const mag2 = zx2 + zy2;
-                    const escaped: Vec4b = @select(bool, active, mag2 > v_bail, v_false);
-                    if (@reduce(.Or, escaped)) {
-                        esc_mag2 = @select(f64, escaped, mag2, esc_mag2);
-                        esc_iter = @select(u32, escaped, @as(Vec4u, @splat(iter)), esc_iter);
-                        active = @select(bool, escaped, v_false, active);
-                        if (!@reduce(.Or, active)) break;
+                    var iter: u32 = 0;
+                    while (@reduce(.Or, active)) : (iter += 1) {
+                        const zx2 = zx * zx;
+                        const zy2 = zy * zy;
+                        const mag2 = zx2 + zy2;
+                        const escaped: Mask = @select(bool, active, mag2 > v_bail, v_false);
+                        if (@reduce(.Or, escaped)) {
+                            inline for (0..LANES) |k| {
+                                if (escaped[k]) {
+                                    esc_iter[k] = iter;
+                                    esc_mag2[k] = mag2[k];
+                                }
+                            }
+                            active = @select(bool, escaped, v_false, active);
+                        }
+                        if (iter >= max_iter) break;
+                        zy = v_two * zx * zy + cy;
+                        zx = zx2 - zy2 + cx;
                     }
-                    const next_zy = v_two * zx * zy + cy;
-                    const next_zx = zx2 - zy2 + cx;
-                    zx = @select(f64, active, next_zx, zx);
-                    zy = @select(f64, active, next_zy, zy);
-                    zx2 = zx * zx;
-                    zy2 = zy * zy;
                 }
 
-                _ = v_u0;
-                inline for (0..4) |lane| {
-                    const idx = row_start + px + lane;
-                    const it = esc_iter[lane];
+                inline for (0..LANES) |k| {
+                    const idx = row_start + px + k;
+                    const it = esc_iter[k];
                     if (it >= max_iter) {
                         self.surface.pixels[idx] = INTERIOR_COLOR;
                     } else {
-                        const log_zn = 0.5 * @log2(esc_mag2[lane]);
+                        const log_zn = 0.5 * @log2(esc_mag2[k]);
                         const nu = if (log_zn > 1.0) @log2(log_zn) else 0.0;
                         const smooth = @max(@as(f64, @floatFromInt(it)) + 1.0 - nu, 0.0);
                         const lut_pos: u32 = @intFromFloat(@mod(smooth * 5.76, 256.0));
@@ -414,13 +484,12 @@ pub const FractalZoomer = struct {
                 }
             }
 
-            // Scalar tail for remaining 0..3 pixels
+            // Scalar tail for remaining 0..7 pixels
             while (px < surf_w) : (px += 1) {
                 const x0 = x_min + (@as(f64, @floatFromInt(px)) + 0.5) * dx;
                 const idx = row_start + px;
 
                 if (!is_julia) {
-                    const y0_sq = y0 * y0;
                     const xm = x0 - 0.25;
                     const q = xm * xm + y0_sq;
                     if (q * (q + xm) <= 0.25 * y0_sq) {
@@ -597,13 +666,19 @@ test "FractalZoomer state transitions: tick, zoomBy, zoomAtCell, panBy, reset, c
 
     try std.testing.expectEqual(Landmark.seahorse_valley, fz.landmark);
     try std.testing.expectEqual(Encoder.half_block, fz.encoder);
-    try std.testing.expectEqual(Palette.phosphor, fz.palette);
-    try std.testing.expect(fz.auto_zoom);
-
-    // tick advances zoom; color_cycle is off by default so color_phase stays stable
+    try std.testing.expectEqual(Palette.inferno, fz.palette);
+    try std.testing.expect(!fz.auto_zoom);
     try std.testing.expect(!fz.color_cycle);
+
+    // Off by default: tick does not move zoom or color_phase until enabled
     const initial_zoom = fz.zoom;
     const initial_phase = fz.color_phase;
+    fz.tick(0.5);
+    try std.testing.expectEqual(initial_zoom, fz.zoom);
+    try std.testing.expectEqual(initial_phase, fz.color_phase);
+
+    // Enabling auto_zoom advances zoom; color_cycle stays off
+    fz.toggleAutoZoom();
     fz.tick(0.5);
     try std.testing.expect(fz.zoom > initial_zoom);
     try std.testing.expectEqual(initial_phase, fz.color_phase);
@@ -658,8 +733,9 @@ test "FractalZoomer state transitions: tick, zoomBy, zoomAtCell, panBy, reset, c
     const world_x_before = fz.center_x + nx * old_span.x;
     const world_y_before = fz.center_y + ny * old_span.y;
 
+    const zoom_before_click = fz.zoom;
     fz.zoomAtCell(click_x, click_y, cell_w, cell_h, 2.0);
-    try std.testing.expectApproxEqAbs(@as(f64, 2.0), fz.zoom, 1e-12);
+    try std.testing.expectApproxEqAbs(zoom_before_click * 2.0, fz.zoom, 1e-9);
 
     const new_span = FractalZoomer.viewSpan(cell_w, cell_h, fz.zoom);
     const world_x_after = fz.center_x + nx * new_span.x;
@@ -687,10 +763,14 @@ test "FractalZoomer state transitions: tick, zoomBy, zoomAtCell, panBy, reset, c
     try std.testing.expectEqual(fz.landmark.defaultZoom(), fz.zoom);
     try std.testing.expectEqual(@as(f32, 0.0), fz.color_phase);
 
-    // Julia dragon drifts c during tick
+    // Julia dragon freezes when paused (auto_zoom=false) and drifts c when running (auto_zoom=true)
     fz.selectLandmark(.julia_dragon);
     const c_re0 = fz.julia_c_re;
     const c_im0 = fz.julia_c_im;
+    fz.tick(0.5);
+    try std.testing.expectEqual(c_re0, fz.julia_c_re);
+    try std.testing.expectEqual(c_im0, fz.julia_c_im);
+    fz.auto_zoom = true;
     fz.tick(0.5);
     try std.testing.expect(fz.julia_c_re != c_re0 or fz.julia_c_im != c_im0);
 
@@ -701,9 +781,9 @@ test "FractalZoomer state transitions: tick, zoomBy, zoomAtCell, panBy, reset, c
     try std.testing.expectEqual(Encoder.half_block, fz.encoder);
 
     fz.nextPalette();
-    try std.testing.expectEqual(Palette.inferno, fz.palette);
+    try std.testing.expectEqual(Palette.plasma, fz.palette);
     fz.prevPalette();
-    try std.testing.expectEqual(Palette.phosphor, fz.palette);
+    try std.testing.expectEqual(Palette.inferno, fz.palette);
 
     fz.nextLandmark();
     try std.testing.expectEqual(Landmark.seahorse_valley, fz.landmark);

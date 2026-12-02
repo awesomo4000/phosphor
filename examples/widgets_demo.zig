@@ -1327,8 +1327,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     },
                     6 => {
                         if (model.gfx_list.selected == 0) {
-                            // Scroll down = zoom in, scroll up = zoom out, locked toward cursor
-                            const factor: f64 = if (is_up) 0.80 else 1.25;
+                            // Natural scroll: flick down (wheel_up) brings toward you (zoom in), flick up (wheel_down) zooms out
+                            const factor: f64 = if (is_up) 1.25 else 0.80;
                             if (hits.boundsOf(&model.fractal)) |fb| {
                                 if (hits.localPos(&model.fractal, ev.x, ev.y)) |pos| {
                                     model.fractal.zoomAtCell(pos.x, pos.y, fb.w, fb.h, factor);
@@ -1339,7 +1339,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 model.fractal.zoomBy(factor);
                             }
                         } else {
-                            model.three_d.orbitBy(if (is_up) -0.18 else 0.18, 0.0);
+                            // Natural scroll: flick down (wheel_up) zooms in, flick up (wheel_down) zooms out
+                            model.three_d.zoomBy(if (is_up) 1.12 else 0.89);
                         }
                     },
                     else => {
@@ -1700,6 +1701,13 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'C' => model.fractal.prevPalette(),
                                 'l' => model.fractal.nextLandmark(),
                                 'L' => model.fractal.prevLandmark(),
+                                'f' => model.fractal.toggleKind(),
+                                'u' => model.fractal.adjustIterations(1),
+                                'U' => model.fractal.adjustIterations(-1),
+                                'i' => model.fractal.adjustIterations(4),
+                                'I' => model.fractal.adjustIterations(-4),
+                                'o' => model.fractal.adjustIterations(32),
+                                'O' => model.fractal.adjustIterations(-32),
                                 'p' => model.fractal.toggleColorCycle(),
                                 'r' => model.fractal.reset(),
                                 'w' => model.fractal.panBy(0.0, -0.12),
@@ -1717,6 +1725,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 's' => model.three_d.nextMesh(),
                                 'S' => model.three_d.prevMesh(),
                                 'd' => model.three_d.nextShading(),
+                                'b' => model.three_d.adjustBrightness(0.08),
+                                'B' => model.three_d.adjustBrightness(-0.08),
+                                'v' => model.three_d.adjustContrast(0.15),
+                                'V' => model.three_d.adjustContrast(-0.15),
                                 'r' => model.three_d.reset(),
                                 else => {},
                             }
@@ -2158,7 +2170,8 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
 
     const is_fractal = model.gfx_list.selected == 0;
     const right_title = if (is_fractal)
-        std.fmt.allocPrint(ui.ally, "Fractal · {s} ({s})", .{
+        std.fmt.allocPrint(ui.ally, "{s} · {s} ({s})", .{
+            model.fractal.kind.name(),
             model.fractal.landmark.name(),
             model.fractal.encoder.name(),
         }) catch "Fractal Zoomer"
@@ -2168,27 +2181,36 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
             model.three_d.encoder.name(),
         }) catch "3D Multi-Renderer";
 
+    const zoom_str = if (model.fractal.zoom >= 1.0e5)
+        std.fmt.allocPrint(ui.ally, "{e:.1}x", .{model.fractal.zoom}) catch "deep"
+    else
+        std.fmt.allocPrint(ui.ally, "{d: >7.1}x", .{model.fractal.zoom}) catch "1.0x";
+
     const hud_line = if (is_fractal)
         std.fmt.allocPrint(
             ui.ally,
-            "[e] {s: <10} · [c] {s: <10} · [l] spot · Zoom: {d: >7.1}x · [Space] {s: <6} · Drag pan · Wheel zoom · [r] reset",
+            "[f] {s: <10} · [e] {s: <10} · [c] {s: <12} · [l] spot · [u/i/o] iter:{d: >4} · Zoom:{s} · [Space] {s: <6}",
             .{
+                model.fractal.kind.name(),
                 model.fractal.encoder.name(),
                 model.fractal.palette.name(),
-                model.fractal.zoom,
+                model.fractal.max_iter,
+                zoom_str,
                 if (model.fractal.auto_zoom) "auto" else "paused",
             },
         ) catch ""
     else
         std.fmt.allocPrint(
             ui.ally,
-            "[e] {s: <10} · [s] {s: <10} · [d] {s: <13} · [c] {s: <10} · [Space] {s: <6} · Drag to orbit",
+            "[e] {s: <10} · [s] {s: <10} · [d] {s: <11} · [c] {s: <10} · [b/B] br:{d: >5.2} · [v/V] ct:{d:.2} · Zoom:{d:.2}x",
             .{
                 model.three_d.encoder.name(),
                 model.three_d.mesh.name(),
                 model.three_d.shading.name(),
                 model.three_d.palette.name(),
-                if (model.three_d.auto_rotate) "spin" else "paused",
+                model.three_d.brightness,
+                model.three_d.contrast,
+                model.three_d.zoom,
             },
         ) catch "";
 
@@ -2235,7 +2257,7 @@ pub fn subs(_: *Model) Subs(Msg) {
 pub fn main(proc: std.process.Init) !void {
     try App(@This()).run(proc, .{
         .backend = .thermite_threaded,
-        .target_fps = 60,
+        .target_fps = 0,
     });
 }
 
@@ -2530,17 +2552,48 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try std.testing.expect(t.containsText("3D Multi-Renderer"));
     try std.testing.expect(t.containsText("Half-Block"));
 
-    // Tick Fractal auto-zoom, cycle encoder, palette, and landmark
+    // Animation & color cycling are off by default; Space toggles auto-zoom on
+    try std.testing.expect(!t.model.fractal.auto_zoom);
+    try std.testing.expect(!t.model.fractal.color_cycle);
     const zoom_before = t.model.fractal.zoom;
+    try t.tick(0.25);
+    try std.testing.expectEqual(zoom_before, t.model.fractal.zoom);
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(t.model.fractal.auto_zoom);
     try t.tick(0.25);
     try std.testing.expect(t.model.fractal.zoom > zoom_before);
 
     try t.sendKey(.{ .char = 'e' });
     try std.testing.expectEqual(phosphor.Encoder.quadrant, t.model.fractal.encoder);
     try t.sendKey(.{ .char = 'c' });
-    try std.testing.expectEqual(phosphor.Palette.inferno, t.model.fractal.palette);
+    try std.testing.expectEqual(phosphor.Palette.plasma, t.model.fractal.palette);
     try t.sendKey(.{ .char = 'l' });
     try std.testing.expectEqual(phosphor.FractalLandmark.elephant_valley, t.model.fractal.landmark);
+    try std.testing.expect(t.model.fractal.zoom > 10.0);
+
+    // 'u'/'U' (±1), 'i'/'I' (±4), 'o'/'O' (±32) adjust max_iter; 'f' switches Mandelbrot <-> Julia; Space freezes Julia completely
+    const iter_before = t.model.fractal.max_iter;
+    try t.sendKey(.{ .char = 'u' });
+    try std.testing.expectEqual(iter_before + 1, t.model.fractal.max_iter);
+    try t.sendKey(.{ .char = 'U' });
+    try std.testing.expectEqual(iter_before, t.model.fractal.max_iter);
+    try t.sendKey(.{ .char = 'i' });
+    try std.testing.expectEqual(iter_before + 4, t.model.fractal.max_iter);
+    try t.sendKey(.{ .char = 'I' });
+    try std.testing.expectEqual(iter_before, t.model.fractal.max_iter);
+    try t.sendKey(.{ .char = 'o' });
+    try std.testing.expectEqual(iter_before + 32, t.model.fractal.max_iter);
+    try t.sendKey(.{ .char = 'O' });
+    try std.testing.expectEqual(iter_before, t.model.fractal.max_iter);
+    try t.sendKey(.{ .char = 'f' });
+    try std.testing.expectEqual(phosphor.FractalKind.julia, t.model.fractal.kind);
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(!t.model.fractal.auto_zoom);
+    const j_re_frozen = t.model.fractal.julia_c_re;
+    try t.tick(0.5);
+    try std.testing.expectEqual(j_re_frozen, t.model.fractal.julia_c_re);
+    try t.sendKey(.{ .char = 'f' });
+    try std.testing.expectEqual(phosphor.FractalKind.mandelbrot, t.model.fractal.kind);
 
     // Clean click inside Fractal viewport via HitMap -> zooms in; drag -> pans!
     const fb = t.widgetBounds(&t.model.fractal).?;
@@ -2549,14 +2602,14 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try t.sendMouse(.{ .x = fb.x + fb.w / 2, .y = fb.y + fb.h / 2, .button = .left, .kind = .release });
     try std.testing.expect(t.model.fractal.zoom > z_click_before);
 
-    // Wheel down = zoom in toward cursor; wheel up = zoom out
+    // Natural scroll: flick down (wheel_up) = zoom in toward cursor; flick up (wheel_down) = zoom out
     const z_wheel_before = t.model.fractal.zoom;
     const cx_before = t.model.fractal.center_x;
-    try t.sendMouse(.{ .x = fb.x + 2, .y = fb.y + 2, .button = .wheel_down, .kind = .scroll });
+    try t.sendMouse(.{ .x = fb.x + 2, .y = fb.y + 2, .button = .wheel_up, .kind = .scroll });
     try std.testing.expect(t.model.fractal.zoom > z_wheel_before);
     try std.testing.expect(t.model.fractal.center_x != cx_before);
     const z_after_in = t.model.fractal.zoom;
-    try t.sendMouse(.{ .x = fb.x + 2, .y = fb.y + 2, .button = .wheel_up, .kind = .scroll });
+    try t.sendMouse(.{ .x = fb.x + 2, .y = fb.y + 2, .button = .wheel_down, .kind = .scroll });
     try std.testing.expect(t.model.fractal.zoom < z_after_in);
 
     // Drag inside Fractal viewport -> pans center and pauses auto_zoom
@@ -2574,22 +2627,39 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try std.testing.expectEqual(@as(usize, 1), t.model.gfx_list.selected);
     try std.testing.expect(t.containsText("Torus"));
 
-    // Tick 3D rotation, cycle mesh, shading, and all encoders
+    // Auto-rotate is off by default; Space toggles it on, then tick rotates
+    try std.testing.expect(!t.model.three_d.auto_rotate);
     const rot_before = t.model.three_d.rot_y;
     try t.tick(0.20);
+    try std.testing.expectEqual(rot_before, t.model.three_d.rot_y);
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(t.model.three_d.auto_rotate);
+    try t.tick(0.20);
     try std.testing.expect(t.model.three_d.rot_y != rot_before);
+
+    // Defaults: Quadrant / Torus / Solid / Plasma
+    try std.testing.expectEqual(phosphor.Encoder.quadrant, t.model.three_d.encoder);
+    try std.testing.expectEqual(phosphor.ShadingMode.solid, t.model.three_d.shading);
+    try std.testing.expectEqual(phosphor.Palette.plasma, t.model.three_d.palette);
 
     try t.sendKey(.{ .char = 's' });
     try std.testing.expectEqual(phosphor.MeshKind.cube, t.model.three_d.mesh);
     try t.sendKey(.{ .char = 'd' });
-    try std.testing.expectEqual(phosphor.ShadingMode.solid, t.model.three_d.shading);
-    try t.sendKey(.{ .char = 'e' });
-    try std.testing.expectEqual(phosphor.Encoder.quadrant, t.model.three_d.encoder);
+    try std.testing.expectEqual(phosphor.ShadingMode.wireframe, t.model.three_d.shading);
     try t.sendKey(.{ .char = 'e' });
     try std.testing.expectEqual(phosphor.Encoder.braille, t.model.three_d.encoder);
+    try t.sendKey(.{ .char = 'b' });
+    try std.testing.expect(t.model.three_d.brightness > 0.0);
+    try t.sendKey(.{ .char = 'v' });
+    try std.testing.expect(t.model.three_d.contrast > 1.0);
+
+    // Natural scroll: flick down (wheel_up) zooms 3D in; flick up (wheel_down) zooms 3D out
+    const tb3 = t.widgetBounds(&t.model.three_d).?;
+    const z3_before = t.model.three_d.zoom;
+    try t.sendMouse(.{ .x = tb3.x + 5, .y = tb3.y + 5, .button = .wheel_up, .kind = .scroll });
+    try std.testing.expect(t.model.three_d.zoom > z3_before);
 
     // Drag inside 3D viewport via HitMap -> orbits cleanly
-    const tb3 = t.widgetBounds(&t.model.three_d).?;
     const orbit_before = t.model.three_d.rot_y;
     try t.sendMouse(.{ .x = tb3.x + 5, .y = tb3.y + 5, .button = .left, .kind = .press });
     try t.sendMouse(.{ .x = tb3.x + 12, .y = tb3.y + 7, .button = .left, .kind = .drag });

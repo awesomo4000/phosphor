@@ -93,6 +93,12 @@ pub const Palette = enum {
     cyberpunk,
     ocean,
     monochrome,
+    zebra_bands,
+    neon_bands,
+    fire_bands,
+    emerald_bands,
+    gold_bands,
+    synth_bands,
 
     const phosphor_stops = [_]Rgb{
         Rgb.fromHex(0x04140A),
@@ -144,6 +150,72 @@ pub const Palette = enum {
         Rgb.fromHex(0xFFFFFF),
     };
 
+    const zebra_bands_stops = [_]Rgb{
+        Rgb.fromHex(0x05080D),
+        Rgb.fromHex(0xF2FAFF),
+        Rgb.fromHex(0x081018),
+        Rgb.fromHex(0x66F0FF),
+        Rgb.fromHex(0x05080D),
+        Rgb.fromHex(0xFFFFFF),
+        Rgb.fromHex(0x0A1420),
+        Rgb.fromHex(0x88FFE0),
+    };
+
+    const neon_bands_stops = [_]Rgb{
+        Rgb.fromHex(0x070412),
+        Rgb.fromHex(0xFF2E93),
+        Rgb.fromHex(0x0A0618),
+        Rgb.fromHex(0x00F5D4),
+        Rgb.fromHex(0x0E0820),
+        Rgb.fromHex(0xFFD166),
+        Rgb.fromHex(0x070412),
+        Rgb.fromHex(0xA855F7),
+    };
+
+    const fire_bands_stops = [_]Rgb{
+        Rgb.fromHex(0x080304),
+        Rgb.fromHex(0xC81D25),
+        Rgb.fromHex(0x0A0404),
+        Rgb.fromHex(0xFF6B1A),
+        Rgb.fromHex(0x0C0504),
+        Rgb.fromHex(0xFFD93D),
+        Rgb.fromHex(0x080304),
+        Rgb.fromHex(0xFFF6CC),
+    };
+
+    const emerald_bands_stops = [_]Rgb{
+        Rgb.fromHex(0x020A05),
+        Rgb.fromHex(0x10B981),
+        Rgb.fromHex(0x030E07),
+        Rgb.fromHex(0x33FF88),
+        Rgb.fromHex(0x020A05),
+        Rgb.fromHex(0xA7F3D0),
+        Rgb.fromHex(0x030E07),
+        Rgb.fromHex(0xF0FFF4),
+    };
+
+    const gold_bands_stops = [_]Rgb{
+        Rgb.fromHex(0x090704),
+        Rgb.fromHex(0x9A6B2F),
+        Rgb.fromHex(0x0B0804),
+        Rgb.fromHex(0xF5B942),
+        Rgb.fromHex(0x090704),
+        Rgb.fromHex(0xFFE8A3),
+        Rgb.fromHex(0x0B0804),
+        Rgb.fromHex(0xFFFDF2),
+    };
+
+    const synth_bands_stops = [_]Rgb{
+        Rgb.fromHex(0x070314),
+        Rgb.fromHex(0x7B2CBF),
+        Rgb.fromHex(0x070314),
+        Rgb.fromHex(0xFF007F),
+        Rgb.fromHex(0x060A18),
+        Rgb.fromHex(0x00E5FF),
+        Rgb.fromHex(0x070314),
+        Rgb.fromHex(0xF8F9FA),
+    };
+
     /// Return the multi-stop `Gradient` for this palette.
     pub fn gradient(self: Palette) Gradient {
         return switch (self) {
@@ -153,6 +225,12 @@ pub const Palette = enum {
             .cyberpunk => .{ .stops = &cyberpunk_stops },
             .ocean => .{ .stops = &ocean_stops },
             .monochrome => .{ .stops = &monochrome_stops },
+            .zebra_bands => .{ .stops = &zebra_bands_stops },
+            .neon_bands => .{ .stops = &neon_bands_stops },
+            .fire_bands => .{ .stops = &fire_bands_stops },
+            .emerald_bands => .{ .stops = &emerald_bands_stops },
+            .gold_bands => .{ .stops = &gold_bands_stops },
+            .synth_bands => .{ .stops = &synth_bands_stops },
         };
     }
 
@@ -165,6 +243,12 @@ pub const Palette = enum {
             .cyberpunk => "Cyberpunk",
             .ocean => "Ocean",
             .monochrome => "Monochrome",
+            .zebra_bands => "ZebraBands",
+            .neon_bands => "NeonBands",
+            .fire_bands => "FireBands",
+            .emerald_bands => "EmeraldBnd",
+            .gold_bands => "GoldBands",
+            .synth_bands => "SynthBands",
         };
     }
 
@@ -176,19 +260,31 @@ pub const Palette = enum {
             .plasma => .cyberpunk,
             .cyberpunk => .ocean,
             .ocean => .monochrome,
-            .monochrome => .phosphor,
+            .monochrome => .zebra_bands,
+            .zebra_bands => .neon_bands,
+            .neon_bands => .fire_bands,
+            .fire_bands => .emerald_bands,
+            .emerald_bands => .gold_bands,
+            .gold_bands => .synth_bands,
+            .synth_bands => .phosphor,
         };
     }
 
     /// Cycle to the previous palette (wraps around).
     pub fn prev(self: Palette) Palette {
         return switch (self) {
-            .phosphor => .monochrome,
+            .phosphor => .synth_bands,
             .inferno => .phosphor,
             .plasma => .inferno,
             .cyberpunk => .plasma,
             .ocean => .cyberpunk,
             .monochrome => .ocean,
+            .zebra_bands => .monochrome,
+            .neon_bands => .zebra_bands,
+            .fire_bands => .neon_bands,
+            .emerald_bands => .fire_bands,
+            .gold_bands => .emerald_bands,
+            .synth_bands => .gold_bands,
         };
     }
 };
@@ -266,6 +362,12 @@ test "Palette gradients, names, and cycling" {
         .cyberpunk,
         .ocean,
         .monochrome,
+        .zebra_bands,
+        .neon_bands,
+        .fire_bands,
+        .emerald_bands,
+        .gold_bands,
+        .synth_bands,
     };
 
     for (all) |p| {

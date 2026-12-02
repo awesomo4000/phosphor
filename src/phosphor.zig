@@ -148,6 +148,7 @@ pub const DepthBuffer = gfx.DepthBuffer;
 pub const Encoder = gfx.Encoder;
 pub const PixelView = gfx.PixelView;
 pub const FractalZoomer = gfx.FractalZoomer;
+pub const FractalKind = gfx.FractalKind;
 pub const FractalLandmark = gfx.FractalLandmark;
 pub const ThreeDRenderer = gfx.ThreeDRenderer;
 pub const MeshKind = gfx.MeshKind;

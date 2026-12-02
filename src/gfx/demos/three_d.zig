@@ -367,14 +367,17 @@ pub const ThreeDRenderer = struct {
 
     surface: Surface,
     depth: DepthBuffer,
-    encoder: Encoder = .half_block,
+    encoder: Encoder = .quadrant,
     mesh: MeshKind = .torus,
-    shading: ShadingMode = .shaded_wire,
-    palette: Palette = .phosphor,
+    shading: ShadingMode = .solid,
+    palette: Palette = .plasma,
     rot_x: f32 = DEFAULT_ROT_X,
     rot_y: f32 = DEFAULT_ROT_Y,
     rot_z: f32 = DEFAULT_ROT_Z,
-    auto_rotate: bool = true,
+    zoom: f32 = 1.0,
+    brightness: f32 = 0.0,
+    contrast: f32 = 1.0,
+    auto_rotate: bool = false,
     dragging: bool = false,
     last_drag_x: u16 = 0,
     last_drag_y: u16 = 0,
@@ -449,12 +452,30 @@ pub const ThreeDRenderer = struct {
         self.auto_rotate = !self.auto_rotate;
     }
 
-    /// Reset orientation and interaction flags back to defaults.
+    pub fn zoomBy(self: *ThreeDRenderer, factor: f32) void {
+        if (!std.math.isFinite(factor) or factor <= 0.0) return;
+        self.zoom = std.math.clamp(self.zoom * factor, 0.25, 6.0);
+    }
+
+    pub fn adjustBrightness(self: *ThreeDRenderer, delta: f32) void {
+        if (!std.math.isFinite(delta)) return;
+        self.brightness = std.math.clamp(self.brightness + delta, -0.5, 0.5);
+    }
+
+    pub fn adjustContrast(self: *ThreeDRenderer, delta: f32) void {
+        if (!std.math.isFinite(delta)) return;
+        self.contrast = std.math.clamp(self.contrast + delta, 0.4, 2.5);
+    }
+
+    /// Reset orientation, zoom, brightness/contrast, and interaction flags back to defaults.
     pub fn reset(self: *ThreeDRenderer) void {
         self.rot_x = DEFAULT_ROT_X;
         self.rot_y = DEFAULT_ROT_Y;
         self.rot_z = DEFAULT_ROT_Z;
-        self.auto_rotate = true;
+        self.zoom = 1.0;
+        self.brightness = 0.0;
+        self.contrast = 1.0;
+        self.auto_rotate = false;
         self.dragging = false;
         self.last_drag_x = 0;
         self.last_drag_y = 0;
@@ -487,7 +508,7 @@ pub const ThreeDRenderer = struct {
         const half_w = @as(f32, @floatFromInt(px_w)) * 0.5;
         const half_h = @as(f32, @floatFromInt(px_h)) * 0.5;
 
-        const base_scale = min_phys * 0.44;
+        const base_scale = min_phys * 0.44 * self.zoom;
         const scale_x = base_scale * @as(f32, @floatFromInt(ppc.x));
         const scale_y = base_scale * (@as(f32, @floatFromInt(ppc.y)) / CELL_ASPECT);
 
@@ -533,10 +554,11 @@ pub const ThreeDRenderer = struct {
                 const spec = spec_sq * spec_sq * spec_sq * spec_sq;
 
                 // Slightly reserve top highlight headroom in `shaded_wire` so wireframe edges pop.
-                const intensity = if (self.shading == .shaded_wire)
+                const raw_intensity = if (self.shading == .shaded_wire)
                     std.math.clamp(0.14 + 0.66 * diffuse + 0.10 * spec, 0.0, 0.90)
                 else
                     std.math.clamp(0.18 + 0.72 * diffuse + 0.10 * spec, 0.0, 1.0);
+                const intensity = std.math.clamp((raw_intensity - 0.5) * self.contrast + 0.5 + self.brightness, 0.0, 1.0);
 
                 const fill_color = rgbToRgba(grad.sample(intensity));
                 self.surface.fillTriangleZ(
@@ -747,14 +769,14 @@ test "ThreeDRenderer defaults, cycling helpers, tick, orbitBy, and reset" {
     defer r.deinit();
 
     // Defaults
-    try std.testing.expectEqual(Encoder.half_block, r.encoder);
+    try std.testing.expectEqual(Encoder.quadrant, r.encoder);
     try std.testing.expectEqual(MeshKind.torus, r.mesh);
-    try std.testing.expectEqual(ShadingMode.shaded_wire, r.shading);
-    try std.testing.expectEqual(Palette.phosphor, r.palette);
+    try std.testing.expectEqual(ShadingMode.solid, r.shading);
+    try std.testing.expectEqual(Palette.plasma, r.palette);
     try std.testing.expectApproxEqAbs(ThreeDRenderer.DEFAULT_ROT_X, r.rot_x, 1e-6);
     try std.testing.expectApproxEqAbs(ThreeDRenderer.DEFAULT_ROT_Y, r.rot_y, 1e-6);
     try std.testing.expectApproxEqAbs(ThreeDRenderer.DEFAULT_ROT_Z, r.rot_z, 1e-6);
-    try std.testing.expect(r.auto_rotate);
+    try std.testing.expect(!r.auto_rotate);
     try std.testing.expect(!r.dragging);
 
     // Mesh cycling
@@ -769,28 +791,36 @@ test "ThreeDRenderer defaults, cycling helpers, tick, orbitBy, and reset" {
 
     // Encoder cycling
     r.nextEncoder();
-    try std.testing.expectEqual(Encoder.quadrant, r.encoder);
+    try std.testing.expectEqual(Encoder.braille, r.encoder);
     r.prevEncoder();
-    try std.testing.expectEqual(Encoder.half_block, r.encoder);
+    try std.testing.expectEqual(Encoder.quadrant, r.encoder);
 
     // Shading cycling
-    r.nextShading();
-    try std.testing.expectEqual(ShadingMode.solid, r.shading);
     r.nextShading();
     try std.testing.expectEqual(ShadingMode.wireframe, r.shading);
     r.nextShading();
     try std.testing.expectEqual(ShadingMode.shaded_wire, r.shading);
+    r.nextShading();
+    try std.testing.expectEqual(ShadingMode.solid, r.shading);
 
     // Palette cycling
     r.nextPalette();
-    try std.testing.expectEqual(Palette.inferno, r.palette);
+    try std.testing.expectEqual(Palette.cyberpunk, r.palette);
     r.prevPalette();
-    try std.testing.expectEqual(Palette.phosphor, r.palette);
+    try std.testing.expectEqual(Palette.plasma, r.palette);
 
-    // tick advances rotation when auto_rotate and !dragging
+    // tick does not advance rotation when auto_rotate is false (default)
     const rx0 = r.rot_x;
     const ry0 = r.rot_y;
     const rz0 = r.rot_z;
+    r.tick(0.1);
+    try std.testing.expectEqual(rx0, r.rot_x);
+    try std.testing.expectEqual(ry0, r.rot_y);
+    try std.testing.expectEqual(rz0, r.rot_z);
+
+    // toggleAutoRotate enables auto_rotate; tick advances rotation when auto_rotate and !dragging
+    r.toggleAutoRotate();
+    try std.testing.expect(r.auto_rotate);
     r.tick(0.1);
     try std.testing.expect(r.rot_x != rx0);
     try std.testing.expect(r.rot_y != ry0);
@@ -830,7 +860,7 @@ test "ThreeDRenderer defaults, cycling helpers, tick, orbitBy, and reset" {
     try std.testing.expectApproxEqAbs(ThreeDRenderer.DEFAULT_ROT_X, r.rot_x, 1e-6);
     try std.testing.expectApproxEqAbs(ThreeDRenderer.DEFAULT_ROT_Y, r.rot_y, 1e-6);
     try std.testing.expectApproxEqAbs(ThreeDRenderer.DEFAULT_ROT_Z, r.rot_z, 1e-6);
-    try std.testing.expect(r.auto_rotate);
+    try std.testing.expect(!r.auto_rotate);
     try std.testing.expect(!r.dragging);
     try std.testing.expectEqual(@as(u16, 0), r.last_drag_x);
     try std.testing.expectEqual(@as(u16, 0), r.last_drag_y);
