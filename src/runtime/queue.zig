@@ -17,6 +17,7 @@ pub fn Queue(comptime T: type) type {
         allocator: Allocator,
         io: std.Io,
         mutex: std.Io.Mutex = .init,
+        cond: std.Io.Condition = .init,
 
         pub fn init(allocator: Allocator, io: std.Io) Self {
             return .{
@@ -29,18 +30,35 @@ pub fn Queue(comptime T: type) type {
             self.items.deinit(self.allocator);
         }
 
-        /// Push a single item (thread-safe)
+        /// Push a single item (thread-safe) and wake any waiting consumer.
         pub fn push(self: *Self, item: T) void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.items.append(self.allocator, item) catch {};
+            self.cond.signal(self.io);
         }
 
-        /// Push multiple items (thread-safe) - useful for test injection
+        /// Push multiple items (thread-safe) and wake any waiting consumer.
         pub fn pushSlice(self: *Self, items: []const T) void {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.items.appendSlice(self.allocator, items) catch {};
+            self.cond.signal(self.io);
+        }
+
+        /// Block until at least one item is queued or `timeout_ms` elapses.
+        /// Returns true if data is available, false on timeout.
+        pub fn waitForData(self: *Self, timeout_ms: u32) bool {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.items.items.len > 0) return true;
+            self.cond.waitTimeout(self.io, &self.mutex, .{
+                .duration = .{
+                    .raw = .fromMilliseconds(timeout_ms),
+                    .clock = .awake,
+                },
+            }) catch {};
+            return self.items.items.len > 0;
         }
 
         /// Drain all items into provided buffer, returns slice of drained items.

@@ -867,6 +867,19 @@ pub const Model = struct {
         return 0.2 + r * 3.8;
     }
 
+    /// True only when the active tab has a running animation (drives dynamic `subs.animation_frame`
+    /// so idle tabs/paused demos render on demand with 0% CPU and zero idle frame spam).
+    pub fn isAnimating(self: *const Model) bool {
+        return switch (self.tabs.active) {
+            5 => !self.meters_paused and self.meterSpeedMultiplier() > 0.0,
+            6 => if (self.gfx_list.selected == 0)
+                (self.fractal.auto_zoom or self.fractal.color_cycle)
+            else
+                self.three_d.auto_rotate,
+            else => false,
+        };
+    }
+
     fn applyTheme(self: *Model) void {
         const th = self.currentTheme();
         // Minimalist, transparent-background styling everywhere (only inputs get a subtle bg)
@@ -1150,9 +1163,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             model.finder.setViewportHeight(@max(inner_h -| 3, 1));
         },
         .tick => |dt| {
-            if (dt > 0.0001) {
+            if (dt >= 0.001) {
                 const inst_fps = @min(1.0 / dt, 999.0);
-                model.fps_ema = model.fps_ema * 0.85 + inst_fps * 0.15;
+                model.fps_ema = model.fps_ema * 0.90 + inst_fps * 0.10;
             }
             if (model.scroll_cooldown > 0.0) {
                 model.scroll_cooldown = @max(0.0, model.scroll_cooldown - dt);
@@ -1745,10 +1758,14 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
 pub fn view(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
     const fps_int: u16 = @intFromFloat(@round(std.math.clamp(model.fps_ema, 0.0, 999.0)));
-    const right_hdr = if (model.last_mouse) |m|
-        std.fmt.allocPrint(ui.ally, "{s}  ·  {d: >3} fps  ·  {d: >3},{d: >3}  ·  {d: >3}x{d: >3}", .{ th.short_name, fps_int, m.x, m.y, model.size.w, model.size.h }) catch "??x??"
+    const fps_str = if (model.isAnimating())
+        std.fmt.allocPrint(ui.ally, "{d: >3} fps", .{fps_int}) catch " -- fps"
     else
-        std.fmt.allocPrint(ui.ally, "{s}  ·  {d: >3} fps  ·   --,--   ·  {d: >3}x{d: >3}", .{ th.short_name, fps_int, model.size.w, model.size.h }) catch "??x??";
+        "   idle";
+    const right_hdr = if (model.last_mouse) |m|
+        std.fmt.allocPrint(ui.ally, "{s}  ·  {s}  ·  {d: >3},{d: >3}  ·  {d: >3}x{d: >3}", .{ th.short_name, fps_str, m.x, m.y, model.size.w, model.size.h }) catch "??x??"
+    else
+        std.fmt.allocPrint(ui.ally, "{s}  ·  {s}  ·   --,--   ·  {d: >3}x{d: >3}", .{ th.short_name, fps_str, model.size.w, model.size.h }) catch "??x??";
 
     const header = ui.justified("Phosphor Widgets Showcase", right_hdr);
 
@@ -2245,12 +2262,12 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     return split.node();
 }
 
-pub fn subs(_: *Model) Subs(Msg) {
+pub fn subs(model: *Model) Subs(Msg) {
     return .{
         .keyboard = phosphor.wrap(Msg, .key),
         .mouse = phosphor.wrap(Msg, .mouse),
         .resize = phosphor.wrap(Msg, .resize),
-        .animation_frame = phosphor.wrap(Msg, .tick),
+        .animation_frame = if (model.isAnimating()) phosphor.wrap(Msg, .tick) else null,
     };
 }
 
@@ -2552,14 +2569,18 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try std.testing.expect(t.containsText("3D Multi-Renderer"));
     try std.testing.expect(t.containsText("Half-Block"));
 
-    // Animation & color cycling are off by default; Space toggles auto-zoom on
+    // Animation & color cycling are off by default (header shows idle, subs.animation_frame == null); Space toggles auto-zoom on
     try std.testing.expect(!t.model.fractal.auto_zoom);
     try std.testing.expect(!t.model.fractal.color_cycle);
+    try std.testing.expect(!t.model.isAnimating());
+    try std.testing.expect(t.containsText("idle"));
     const zoom_before = t.model.fractal.zoom;
     try t.tick(0.25);
     try std.testing.expectEqual(zoom_before, t.model.fractal.zoom);
     try t.sendKey(.{ .char = ' ' });
     try std.testing.expect(t.model.fractal.auto_zoom);
+    try std.testing.expect(t.model.isAnimating());
+    try std.testing.expect(t.containsText("fps"));
     try t.tick(0.25);
     try std.testing.expect(t.model.fractal.zoom > zoom_before);
 
@@ -2619,7 +2640,7 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try t.sendMouse(.{ .x = fb.x + 18, .y = fb.y + 8, .button = .left, .kind = .release });
     try std.testing.expect(t.model.fractal.center_x != pan_cx_before);
     try std.testing.expect(!t.model.fractal.auto_zoom);
-    try std.testing.expect(t.containsText("fps"));
+    try std.testing.expect(t.containsText("idle"));
 
     // Click "3D Multi-Renderer" in sidebar via HitMap
     const glb = t.widgetBounds(&t.model.gfx_list).?;

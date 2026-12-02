@@ -50,9 +50,38 @@ pub const Backend = enum {
 /// Options for App.run()
 pub const RunOptions = struct {
     backend: Backend = .simple,
-    /// Target frames per second. 0 = uncapped (no artificial sleep; terminal backpressure paces naturally)
-    target_fps: u32 = 120,
+    /// Target frames per second. 0 = auto-pace (60 fps inside tmux/screen/zellij, 120 fps on native terminals)
+    target_fps: u32 = 0,
 };
+
+/// Resolve effective FPS cap when `target_fps == 0` (auto-pace to avoid PTY buffer flooding).
+fn effectiveTargetFps(target_fps: u32, term: thermite.Capabilities.Terminal) u32 {
+    if (target_fps > 0) return target_fps;
+    return switch (term) {
+        .tmux, .screen, .zellij => 60,
+        else => 120,
+    };
+}
+
+/// Hybrid sleep + precision finish frame pacer.
+/// Avoids macOS `nanosleep` ~2ms overshoot (which caps naive 60fps sleeps at ~50fps)
+/// and never sleeps when a frame already exceeded its budget.
+fn paceFrame(io: Io, frame_start_ns: i96, target_fps: u32) void {
+    if (target_fps == 0) return;
+    const period_ns: i96 = @divFloor(1_000_000_000, @as(i96, target_fps));
+    const deadline_ns: i96 = frame_start_ns + period_ns;
+    const sleep_margin_ns: i96 = 2_000_000; // 2ms cushion for OS timer slack
+    while (true) {
+        const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+        const rem = deadline_ns - now_ns;
+        if (rem <= 0) break;
+        if (rem > sleep_margin_ns) {
+            io.sleep(.fromNanoseconds(@intCast(rem - sleep_margin_ns)), .awake) catch {};
+        } else {
+            std.atomic.spinLoopHint();
+        }
+    }
+}
 
 /// Create a function that wraps a value into a tagged union variant.
 /// This enables Elm-style child-to-parent message passing.
@@ -574,13 +603,9 @@ pub fn App(comptime Module: type) type {
                 // Present
                 try term.present(&screen);
 
-                // Frame pacing (target_fps == 0 runs uncapped with zero artificial sleep)
-                if (is_animating and options.target_fps > 0) {
-                    const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
-                    const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, options.target_fps));
-                    if (elapsed_ns < target_ns) {
-                        io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
-                    }
+                // Frame pacing (hybrid precision pacer; avoids macOS nanosleep overshoot)
+                if (is_animating) {
+                    paceFrame(io, now_ns, if (options.target_fps > 0) options.target_fps else 120);
                 }
             }
         }
@@ -761,13 +786,9 @@ pub fn App(comptime Module: type) type {
                     try renderer.renderDifferentialWithCursor(desired_cursor);
                 }
 
-                // Frame pacing (target_fps == 0 runs uncapped with zero artificial sleep)
-                if (is_animating and options.target_fps > 0) {
-                    const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
-                    const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, options.target_fps));
-                    if (elapsed_ns < target_ns) {
-                        io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
-                    }
+                // Frame pacing (hybrid precision pacer: 60fps in tmux/mux, 120fps native, or explicit target_fps)
+                if (is_animating) {
+                    paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.terminal));
                 }
             }
         }
@@ -855,6 +876,7 @@ pub fn App(comptime Module: type) type {
             var input_buf: [64]thermite.InputEvent = undefined;
             var last_scroll_ms: i64 = 0;
             const SCROLL_MIN_INTERVAL_MS: i64 = 75;
+            var needs_render: bool = true;
 
             // Event loop
             while (running.load(.acquire)) {
@@ -878,6 +900,7 @@ pub fn App(comptime Module: type) type {
                 // Coalesce consecutive mouse move/drag events AND trackpad scroll bursts
                 // so 2-finger trackpad gestures feel smooth instead of twitchy/jumpy.
                 const events = queue.drain(&input_buf);
+                if (events.len > 0) needs_render = true;
                 var scroll_net: i32 = 0;
                 var last_scroll_ev: ?thermite.MouseEvent = null;
 
@@ -937,6 +960,7 @@ pub fn App(comptime Module: type) type {
                         thermite.terminal.enableMouse(io, renderer.ttyfd) catch {};
                     }
                     renderer.forceFullRedraw();
+                    needs_render = true;
                 }
 
                 // Stage 1 live reload: SIGUSR1 -> save ZON snapshot and exit cleanly for respawn
@@ -953,6 +977,7 @@ pub fn App(comptime Module: type) type {
                     renderer.checkResize() != null;
 
                 if (size_changed) {
+                    needs_render = true;
                     if (actual_size) |actual| {
                         renderer.resize(actual.width, actual.height) catch {};
                     }
@@ -972,12 +997,21 @@ pub fn App(comptime Module: type) type {
                 // 3. Collect effect from tick if animating
                 if (subs.animation_frame) |wrap_tick| {
                     effects.append(allocator, Module.update(model, wrap_tick(dt), allocator)) catch {};
+                    needs_render = true;
                 }
 
                 // 4. Process ALL effects centrally
                 if (processEffects(&effects, model, allocator, &after_paint)) {
                     return; // quit
                 }
+
+                // If nothing changed and we are not animating, sleep until input arrives (zero idle renders / 0% CPU)
+                if (!needs_render) {
+                    _ = queue.waitForData(25);
+                    last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+                    continue;
+                }
+                needs_render = false;
 
                 // Reset frame arena, rebuild view
                 _ = frame_arena.reset(.retain_capacity);
@@ -1023,19 +1057,14 @@ pub fn App(comptime Module: type) type {
                     try renderer.renderDifferentialWithCursor(desired_cursor);
                 }
 
-                // Frame pacing (target_fps == 0 runs uncapped with zero artificial sleep)
+                // Frame pacing (hybrid precision pacer: 60fps in tmux/mux, 120fps native, or explicit target_fps)
                 const is_animating = Module.subs(model).animation_frame != null;
                 if (is_animating) {
-                    if (options.target_fps > 0) {
-                        const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
-                        const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, options.target_fps));
-                        if (elapsed_ns < target_ns) {
-                            io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
-                        }
-                    }
+                    paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.terminal));
                 } else {
-                    // When not animating, sleep a bit to avoid busy-waiting
-                    io.sleep(.fromMilliseconds(10), .awake) catch {};
+                    // Event-driven idle: wait for next input event (or 25ms for signal/resize checks)
+                    _ = queue.waitForData(25);
+                    last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
                 }
             }
         }

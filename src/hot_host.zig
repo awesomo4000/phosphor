@@ -377,10 +377,14 @@ pub fn main(init: std.process.Init) !void {
     var input_buf: [64]thermite.InputEvent = undefined;
     var last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     var reload_flash_frames: u16 = 0;
+    var needs_render: bool = true;
+    var last_building: bool = false;
+    var last_build_failed: bool = false;
 
     while (running.load(.acquire)) {
         // 1. Hot-swap .dylib if background build finished (<1ms, zero alt-screen exit!)
         if (pending_reload.swap(false, .acq_rel)) {
+            needs_render = true;
             const zon_len = guest.api.save_zon(guest.state, &zon_buf, zon_buf.len);
             const next_rev = rev + 1;
             if (LoadedGuest.load(io, gpa, lib_path, pid, next_rev)) |new_guest_val| {
@@ -426,6 +430,7 @@ pub fn main(init: std.process.Init) !void {
                 thermite.terminal.enableMouse(io, renderer.ttyfd) catch {};
             }
             renderer.forceFullRedraw();
+            needs_render = true;
         }
 
         // 4. SIGWINCH / ioctl size check (preserves all coalesced-resize invariants)
@@ -436,6 +441,7 @@ pub fn main(init: std.process.Init) !void {
             renderer.checkResize() != null;
 
         if (size_changed) {
+            needs_render = true;
             if (actual_size) |actual| {
                 renderer.resize(actual.width, actual.height) catch {};
                 const needed = renderer.term_width * renderer.term_height;
@@ -453,6 +459,7 @@ pub fn main(init: std.process.Init) !void {
 
         // 5. Drain input events (intercept F7/F8/F9 for Stage 3 Time-Travel Debugging)
         const events = queue.drain(&input_buf);
+        if (events.len > 0) needs_render = true;
         for (events) |ev| {
             switch (ev) {
                 .key => |k| {
@@ -514,10 +521,28 @@ pub fn main(init: std.process.Init) !void {
         const dt: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - last_frame_ns)) / 1_000_000_000.0);
         last_frame_ns = now_ns;
 
-        if (time_travel_cursor == null and (flags & hot.SUB_ANIMATION) != 0) {
+        const is_animating = time_travel_cursor == null and (flags & hot.SUB_ANIMATION) != 0;
+        if (is_animating) {
             const tev = HostEvent.fromTick(dt);
             if (guest.api.on_event(guest.state, &tev) != 0) return;
+            needs_render = true;
         }
+
+        // Also re-render if dev HUD badge state changed (building / error / flash countdown)
+        const cur_building = building.load(.acquire);
+        const cur_failed = build_failed.load(.acquire);
+        if (cur_building != last_building or cur_failed != last_build_failed or reload_flash_frames > 0) {
+            last_building = cur_building;
+            last_build_failed = cur_failed;
+            needs_render = true;
+        }
+
+        if (!needs_render) {
+            _ = queue.waitForData(25);
+            last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+            continue;
+        }
+        needs_render = false;
 
         // 7. Render guest into HostFrame and copy to thermite back_plane
         var frame = HostFrame{
@@ -570,13 +595,35 @@ pub fn main(init: std.process.Init) !void {
             null;
         try renderer.renderDifferentialWithCursor(cursor_target);
 
-        // Frame pacing (default target_fps == 0 runs uncapped; optional --fps N caps cleanly)
-        if (target_fps > 0) {
-            const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - now_ns;
-            const target_ns: i96 = @divFloor(1_000_000_000, @as(i96, target_fps));
-            if (elapsed_ns < target_ns) {
-                io.sleep(.fromNanoseconds(@intCast(target_ns - elapsed_ns)), .awake) catch {};
-            }
+        // Frame pacing (auto-pace 60fps inside tmux/mux, 120fps native, or explicit --fps N; event-driven wait when idle)
+        const post_flags = guest.api.subs_flags(guest.state);
+        const still_animating = time_travel_cursor == null and (post_flags & hot.SUB_ANIMATION) != 0;
+        if (still_animating or reload_flash_frames > 0) {
+            const eff_fps: u32 = if (target_fps > 0) target_fps else switch (renderer.caps.terminal) {
+                .tmux, .screen, .zellij => 60,
+                else => 120,
+            };
+            paceFrame(io, now_ns, eff_fps);
+        } else {
+            _ = queue.waitForData(25);
+            last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+        }
+    }
+}
+
+fn paceFrame(io: Io, frame_start_ns: i96, target_fps: u32) void {
+    if (target_fps == 0) return;
+    const period_ns: i96 = @divFloor(1_000_000_000, @as(i96, target_fps));
+    const deadline_ns: i96 = frame_start_ns + period_ns;
+    const sleep_margin_ns: i96 = 2_000_000;
+    while (true) {
+        const now_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+        const rem = deadline_ns - now_ns;
+        if (rem <= 0) break;
+        if (rem > sleep_margin_ns) {
+            io.sleep(.fromNanoseconds(@intCast(rem - sleep_margin_ns)), .awake) catch {};
+        } else {
+            std.atomic.spinLoopHint();
         }
     }
 }
