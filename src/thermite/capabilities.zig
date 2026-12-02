@@ -2,6 +2,7 @@ const std = @import("std");
 const posix = std.posix;
 const Io = std.Io;
 const Environ = std.process.Environ;
+const terminal = @import("terminal.zig");
 
 /// Terminal capabilities detected at runtime
 pub const Capabilities = struct {
@@ -15,11 +16,17 @@ pub const Capabilities = struct {
     kitty_graphics: bool = false,
     /// Sixel graphics support
     sixel: bool = false,
-    /// Synchronized output support (flicker-free rendering)
+    /// Synchronized output support (DEC 2026 flicker-free rendering)
     synchronized_output: bool = false,
     /// OSC 8 hyperlink support
     hyperlinks: bool = false,
-    /// Terminal name (if detected)
+    /// Whether the terminal handles default/transparent backgrounds cleanly
+    /// (false for legacy 256/basic terminals that need explicit black clears)
+    supports_default_bg: bool = true,
+    /// Whether running inside a terminal multiplexer (tmux/screen/zellij)
+    /// Used only for PTY frame pacing, never for feature whitelisting.
+    is_multiplexer: bool = false,
+    /// Informational terminal label (no behavior branches on brand names)
     terminal: Terminal = .unknown,
 
     pub const ColorTier = enum {
@@ -74,32 +81,99 @@ pub const Capabilities = struct {
     };
 };
 
-/// Control sequences for terminal queries
+/// Control sequences for terminal capability queries (DA1-fenced single round-trip).
 pub const ctlseqs = struct {
-    /// Primary Device Attributes - most terminals respond to this
+    /// Primary Device Attributes - always answered last as a synchronization fence
     pub const primary_device_attrs = "\x1b[c";
     /// XTVERSION - get terminal name and version
     pub const xtversion = "\x1b[>0q";
     /// Query Kitty keyboard protocol
     pub const csi_u_query = "\x1b[?u";
     /// Query Kitty graphics protocol
-    pub const kitty_graphics_query = "\x1b_Gi=1,a=q\x1b\\";
+    pub const kitty_graphics_query = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+    /// DECRQM: Query DEC 2026 Synchronized Output support
+    pub const decrqm_sync_output = "\x1b[?2026$p";
+    /// DECRQM: Query DEC 2027 Unicode grapheme width support
+    pub const decrqm_unicode_width = "\x1b[?2027$p";
+    /// XTGETTCAP: Query RGB (hex "524742") and Tc (hex "5463") truecolor capabilities
+    pub const xtgettcap_rgb = "\x1bP+q524742\x1b\\";
+    pub const xtgettcap_tc = "\x1bP+q5463\x1b\\";
+    /// Combined single-roundtrip capability probe (terminated by DA1 fence)
+    pub const capability_probe =
+        decrqm_sync_output ++
+        decrqm_unicode_width ++
+        csi_u_query ++
+        xtgettcap_rgb ++
+        xtgettcap_tc ++
+        primary_device_attrs;
     /// Synchronized output enable/disable
     pub const sync_set = "\x1b[?2026h";
     pub const sync_reset = "\x1b[?2026l";
 };
 
-/// Detect terminal capabilities from environment variables
-/// This is fast but may not be accurate for all terminals
+/// Detect baseline terminal capabilities purely from standard capability env hints
+/// (zero hardcoded terminal brand-name whitelists).
 ///
 /// Environment variable overrides (for debugging):
 /// - PHOSPHOR_COLOR: "truecolor", "256", "basic", or "none"
 /// - PHOSPHOR_DEBUG_CAPS: "1" to print detected capabilities
 pub fn detectFromEnv(io: Io, env: *const Environ.Map) Capabilities {
     var caps = Capabilities{};
+    const has_color_override = applyEnvHints(&caps, env);
+    _ = has_color_override;
+    maybeDebugPrint(io, env, &caps);
+    return caps;
+}
 
-    // Check for color mode override first
-    if (env.get("PHOSPHOR_COLOR")) |color_override| {
+/// Active single-roundtrip capability probe (must be called after raw mode is active).
+/// Sends DECRQM (2026, 2027), Kitty keyboard (`CSI ? u`), and XTGETTCAP (`RGB`/`Tc`)
+/// fenced by `DA1` (`\x1b[c`), stopping immediately when the DA1 reply arrives (~1–3ms).
+pub fn probe(io: Io, ttyfd: posix.fd_t, env: *const Environ.Map) Capabilities {
+    var caps = Capabilities{};
+    const has_color_override = applyEnvHints(&caps, env);
+
+    // Send all capability queries in one atomic write, fenced by DA1
+    const write_ok = if (terminal.writeAll(io, ttyfd, ctlseqs.capability_probe)) |_| true else |_| false;
+
+    if (write_ok) {
+        var resp_buf: [1024]u8 = undefined;
+        var resp_len: usize = 0;
+        const start_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+        const max_wait_ns: i96 = 50_000_000; // 50ms hard ceiling if terminal ignores DA1
+
+        while (resp_len < resp_buf.len) {
+            const elapsed_ns = Io.Timestamp.now(io, .awake).nanoseconds - start_ns;
+            if (elapsed_ns >= max_wait_ns) break;
+            const rem_ms: i32 = @intCast(@max(@divFloor(max_wait_ns - elapsed_ns, 1_000_000), 1));
+
+            var fds = [_]posix.pollfd{.{
+                .fd = ttyfd,
+                .events = posix.POLL.IN,
+                .revents = 0,
+            }};
+            const pr = posix.poll(&fds, rem_ms) catch break;
+            if (pr <= 0) break;
+
+            const n = posix.read(ttyfd, resp_buf[resp_len..]) catch break;
+            if (n == 0) break;
+            resp_len += n;
+
+            // Stop immediately once DA1 fence (\x1b[?...c) has arrived!
+            if (hasDa1Response(resp_buf[0..resp_len])) break;
+        }
+
+        if (resp_len > 0) {
+            parseProbeResponse(&caps, resp_buf[0..resp_len], has_color_override);
+        }
+    }
+
+    maybeDebugPrint(io, env, &caps);
+    return caps;
+}
+
+fn applyEnvHints(caps: *Capabilities, env: *const Environ.Map) bool {
+    // 1. Explicit user color override
+    const has_color_override = if (env.get("PHOSPHOR_COLOR")) |color_override| blk: {
         if (std.mem.eql(u8, color_override, "truecolor")) {
             caps.color = .truecolor;
         } else if (std.mem.eql(u8, color_override, "256")) {
@@ -109,126 +183,29 @@ pub fn detectFromEnv(io: Io, env: *const Environ.Map) Capabilities {
         } else if (std.mem.eql(u8, color_override, "none")) {
             caps.color = .none;
         }
-        // Continue with terminal detection for other features
-    }
+        break :blk true;
+    } else false;
 
-    // Track if we have a manual color override
-    const has_color_override = env.get("PHOSPHOR_COLOR") != null;
+    // 2. Multiplexer presence (used ONLY for PTY pacing, never feature whitelisting)
+    caps.is_multiplexer = env.get("TMUX") != null or
+        env.get("ZELLIJ") != null or
+        env.get("STY") != null;
 
-    // Check TERM_PROGRAM first (most specific)
-    if (env.get("TERM_PROGRAM")) |prog| {
-        if (std.mem.eql(u8, prog, "Apple_Terminal")) {
-            caps.terminal = .apple_terminal;
-            if (!has_color_override) caps.color = .@"256"; // Terminal.app lies about true color
-            caps.synchronized_output = false;
-            return caps;
-        } else if (std.mem.eql(u8, prog, "iTerm.app")) {
-            caps.terminal = .iterm2;
-            caps.color = .truecolor;
-            caps.kitty_graphics = false; // iTerm uses its own protocol
-            caps.synchronized_output = true;
-            caps.hyperlinks = true;
-            return caps;
-        } else if (std.mem.eql(u8, prog, "WezTerm")) {
-            caps.terminal = .wezterm;
-            caps.color = .truecolor;
-            caps.kitty_graphics = true;
-            caps.kitty_keyboard = true;
-            caps.synchronized_output = true;
-            caps.hyperlinks = true;
-            caps.unicode = .unicode;
-            return caps;
-        } else if (std.mem.eql(u8, prog, "vscode")) {
-            caps.terminal = .vscode;
-            caps.color = .truecolor;
-            caps.synchronized_output = true;
-            return caps;
-        } else if (std.mem.eql(u8, prog, "ghostty")) {
-            caps.terminal = .ghostty;
-            caps.color = .truecolor;
-            caps.kitty_graphics = true;
-            caps.kitty_keyboard = true;
-            caps.synchronized_output = true;
-            caps.hyperlinks = true;
-            return caps;
-        } else if (std.mem.eql(u8, prog, "dirt")) {
-            caps.terminal = .dirt;
-            caps.color = .truecolor;
-            caps.kitty_keyboard = true;
-            caps.synchronized_output = true;
-            caps.hyperlinks = true;
-            return caps;
-        }
-    }
-
-    // Check for Kitty
-    if (env.get("KITTY_WINDOW_ID")) |_| {
-        caps.terminal = .kitty;
-        caps.color = .truecolor;
-        caps.kitty_graphics = true;
-        caps.kitty_keyboard = true;
-        caps.synchronized_output = true;
-        caps.hyperlinks = true;
-        caps.unicode = .unicode;
-        return caps;
-    }
-
-    // Check for Windows Terminal
-    if (env.get("WT_SESSION")) |_| {
-        caps.terminal = .windows_terminal;
-        caps.color = .truecolor;
-        caps.synchronized_output = true;
-        caps.hyperlinks = true;
-        return caps;
-    }
-
-    // Check for Alacritty
-    if (env.get("ALACRITTY_WINDOW_ID")) |_| {
-        caps.terminal = .alacritty;
-        caps.color = .truecolor;
-        caps.synchronized_output = true;
-        return caps;
-    }
-
-    // Check for tmux (affects capabilities)
-    // Important: tmux sets COLORTERM=truecolor, but the outer terminal might not support it
-    // We use passthrough to detect the actual outer terminal capabilities
-    if (env.get("TMUX")) |_| {
-        caps.terminal = .tmux;
-        caps.synchronized_output = true;
-
-        // Try to detect outer terminal via passthrough
-        // If outer terminal responds to XTVERSION → modern → truecolor safe
-        // If timeout → legacy (like Apple Terminal) → use 256-color
-        if (!has_color_override) {
-            if (probeOuterTerminalViaTmux(io)) {
+    // 3. Standard COLORTERM capability hint (truecolor / 24bit)
+    if (!has_color_override) {
+        if (env.get("COLORTERM")) |ct| {
+            if (std.mem.eql(u8, ct, "truecolor") or std.mem.eql(u8, ct, "24bit")) {
                 caps.color = .truecolor;
-            } else {
-                caps.color = .@"256"; // Conservative fallback for legacy terminals
             }
         }
-        // Return early - don't let COLORTERM override our passthrough detection
-        return caps;
     }
 
-    // Check for Zellij
-    if (env.get("ZELLIJ")) |_| {
-        caps.terminal = .zellij;
-        caps.color = .truecolor;
-        caps.synchronized_output = true;
-    }
-
-    // Check COLORTERM for true color hint
-    if (env.get("COLORTERM")) |ct| {
-        if (std.mem.eql(u8, ct, "truecolor") or std.mem.eql(u8, ct, "24bit")) {
-            caps.color = .truecolor;
-        }
-    }
-
-    // Fallback: check TERM for basic capability hints
-    if (env.get("TERM")) |term| {
-        if (caps.color != .truecolor) {
-            if (std.mem.indexOf(u8, term, "256color") != null) {
+    // 4. Generic TERM color-tier fallback (no brand-name matching)
+    if (!has_color_override and caps.color != .truecolor) {
+        if (env.get("TERM")) |term| {
+            if (std.mem.eql(u8, term, "dumb")) {
+                caps.color = .none;
+            } else if (std.mem.indexOf(u8, term, "256color") != null) {
                 caps.color = .@"256";
             } else if (std.mem.indexOf(u8, term, "color") != null or
                 std.mem.indexOf(u8, term, "xterm") != null)
@@ -236,153 +213,114 @@ pub fn detectFromEnv(io: Io, env: *const Environ.Map) Capabilities {
                 caps.color = .basic;
             }
         }
+    }
 
-        // Detect xterm-ghostty (libghostty terminals that don't set TERM_PROGRAM=ghostty)
-        if (std.mem.eql(u8, term, "xterm-ghostty")) {
-            if (caps.terminal == .unknown) {
-                caps.terminal = .ghostty;
-            }
-            caps.color = .truecolor;
-            caps.synchronized_output = true;
-            caps.kitty_keyboard = true;
-            caps.hyperlinks = true;
-        } else if (std.mem.startsWith(u8, term, "xterm")) {
-            if (caps.terminal == .unknown) {
-                caps.terminal = .xterm;
-            }
+    // Modern truecolor terminals handle default/transparent backgrounds cleanly;
+    // legacy 256/basic terminals fall back to explicit black unless active probe upgrades them.
+    caps.supports_default_bg = caps.color == .truecolor;
+    return has_color_override;
+}
+
+/// Returns true if `buf` contains a Primary Device Attributes reply (`\x1b[?...c`).
+pub fn hasDa1Response(buf: []const u8) bool {
+    var i: usize = 0;
+    while (i + 3 < buf.len) : (i += 1) {
+        if (buf[i] == 0x1b and buf[i + 1] == '[' and buf[i + 2] == '?') {
+            var j = i + 3;
+            while (j < buf.len and ((buf[j] >= '0' and buf[j] <= '9') or buf[j] == ';')) : (j += 1) {}
+            if (j < buf.len and buf[j] == 'c') return true;
         }
+    }
+    return false;
+}
 
-        // Linux console
-        if (std.mem.eql(u8, term, "linux")) {
-            caps.terminal = .linux_console;
-            caps.color = .basic;
+/// Parse a DECRQM reply `\x1b[?<mode>;<status>$y` for `mode`.
+/// Status 1 (set) or 2 (reset) means the terminal implements the mode; 0/3/4 means unsupported/permanent.
+fn decrqmSupported(buf: []const u8, comptime mode_str: []const u8) bool {
+    const prefix = "\x1b[?" ++ mode_str ++ ";";
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, buf, pos, prefix)) |idx| {
+        const after = idx + prefix.len;
+        if (after + 2 < buf.len and buf[after + 1] == '$' and buf[after + 2] == 'y') {
+            const status = buf[after];
+            if (status == '1' or status == '2') return true;
+        }
+        pos = after;
+    }
+    return false;
+}
+
+/// Parse a Kitty keyboard protocol query reply `\x1b[?<digits>u`.
+fn hasKittyKeyboardReply(buf: []const u8) bool {
+    var i: usize = 0;
+    while (i + 3 < buf.len) : (i += 1) {
+        if (buf[i] == 0x1b and buf[i + 1] == '[' and buf[i + 2] == '?') {
+            var j = i + 3;
+            const digits_start = j;
+            while (j < buf.len and buf[j] >= '0' and buf[j] <= '9') : (j += 1) {}
+            if (j > digits_start and j < buf.len and buf[j] == 'u') return true;
+        }
+    }
+    return false;
+}
+
+/// Parse active capability probe responses into `caps` (pure function, zero I/O).
+pub fn parseProbeResponse(caps: *Capabilities, resp: []const u8, has_color_override: bool) void {
+    // DEC 2026 Synchronized Output
+    if (decrqmSupported(resp, "2026")) {
+        caps.synchronized_output = true;
+    }
+
+    // DEC 2027 Unicode Grapheme Width
+    if (decrqmSupported(resp, "2027")) {
+        caps.unicode = .unicode;
+    }
+
+    // Kitty Keyboard Protocol
+    if (hasKittyKeyboardReply(resp)) {
+        caps.kitty_keyboard = true;
+    }
+
+    // XTGETTCAP positive replies for RGB (524742) or Tc (5463)
+    if (!has_color_override) {
+        if (std.mem.indexOf(u8, resp, "\x1bP1+r524742") != null or
+            std.mem.indexOf(u8, resp, "\x1bP1+r5463") != null)
+        {
+            caps.color = .truecolor;
         }
     }
 
-    // Debug output if requested - write to fd 2 (stderr) directly
+    // Any terminal supporting truecolor, DEC 2026, or Kitty keyboard handles default/transparent bg cleanly
+    if (caps.color == .truecolor or caps.synchronized_output or caps.kitty_keyboard) {
+        caps.supports_default_bg = true;
+        caps.hyperlinks = true;
+    }
+}
+
+fn maybeDebugPrint(io: Io, env: *const Environ.Map, caps: *const Capabilities) void {
     if (env.get("PHOSPHOR_DEBUG_CAPS")) |_| {
         var buf: [512]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf,
             \\
             \\=== Phosphor Capabilities Debug ===
-            \\  Terminal: {s}
             \\  Color: {s}
-            \\  Sync output: {}
-            \\  TERM_PROGRAM: {s}
-            \\  TERM: {s}
-            \\  COLORTERM: {s}
+            \\  Sync output (2026): {}
+            \\  Unicode width (2027): {s}
+            \\  Kitty keyboard: {}
+            \\  Default bg: {}
+            \\  Multiplexer: {}
             \\===================================
             \\
         , .{
-            @tagName(caps.terminal),
             @tagName(caps.color),
             caps.synchronized_output,
-            env.get("TERM_PROGRAM") orelse "(not set)",
-            env.get("TERM") orelse "(not set)",
-            env.get("COLORTERM") orelse "(not set)",
+            @tagName(caps.unicode),
+            caps.kitty_keyboard,
+            caps.supports_default_bg,
+            caps.is_multiplexer,
         }) catch "";
         Io.File.stderr().writeStreamingAll(io, msg) catch {};
     }
-
-    return caps;
-}
-
-/// Probe outer terminal via tmux passthrough to detect if it's modern.
-/// Returns true if outer terminal responds to XTVERSION (modern terminal).
-/// Returns false on timeout (legacy terminal like Apple Terminal).
-fn probeOuterTerminalViaTmux(io: Io) bool {
-    // Check current passthrough state
-    const check_result = std.process.run(std.heap.page_allocator, io, .{
-        .argv = &.{ "tmux", "show", "-p", "allow-passthrough" },
-    }) catch return true; // If we can't check, assume modern (safer for user experience)
-    defer std.heap.page_allocator.free(check_result.stdout);
-    defer std.heap.page_allocator.free(check_result.stderr);
-
-    const was_enabled = std.mem.indexOf(u8, check_result.stdout, "on") != null;
-
-    // Enable passthrough if needed
-    if (!was_enabled) {
-        if (std.process.run(std.heap.page_allocator, io, .{
-            .argv = &.{ "tmux", "set", "-p", "allow-passthrough", "on" },
-        })) |res| {
-            std.heap.page_allocator.free(res.stdout);
-            std.heap.page_allocator.free(res.stderr);
-        } else |_| {
-            return true; // If we can't enable, assume modern
-        }
-
-        // Verify it changed
-        const verify_result = std.process.run(std.heap.page_allocator, io, .{
-            .argv = &.{ "tmux", "show", "-p", "allow-passthrough" },
-        }) catch return true;
-        defer std.heap.page_allocator.free(verify_result.stdout);
-        defer std.heap.page_allocator.free(verify_result.stderr);
-
-        if (std.mem.indexOf(u8, verify_result.stdout, "on") == null) {
-            return true; // Couldn't enable passthrough, assume modern
-        }
-
-        // Small delay for tmux to process config change
-        io.sleep(.fromMilliseconds(10), .awake) catch {};
-    }
-
-    // Query XTVERSION via passthrough
-    const is_modern = queryXtversionViaPassthrough(io);
-
-    // Restore passthrough state if we changed it
-    if (!was_enabled) {
-        if (std.process.run(std.heap.page_allocator, io, .{
-            .argv = &.{ "tmux", "set", "-p", "allow-passthrough", "off" },
-        })) |res| {
-            std.heap.page_allocator.free(res.stdout);
-            std.heap.page_allocator.free(res.stderr);
-        } else |_| {}
-    }
-
-    return is_modern;
-}
-
-/// Send XTVERSION query via tmux passthrough and check for response.
-/// Returns true if we got a response (modern terminal).
-fn queryXtversionViaPassthrough(io: Io) bool {
-    const fd: posix.fd_t = 0; // stdin
-
-    // Save terminal state
-    const original = posix.tcgetattr(fd) catch return true;
-
-    // Set raw mode
-    var raw = original;
-    raw.lflag.ICANON = false;
-    raw.lflag.ECHO = false;
-    raw.cc[@intFromEnum(posix.V.MIN)] = 0;
-    raw.cc[@intFromEnum(posix.V.TIME)] = 0;
-    posix.tcsetattr(fd, .FLUSH, raw) catch return true;
-
-    defer posix.tcsetattr(fd, .FLUSH, original) catch {};
-
-    // XTVERSION query: \x1b[>0q
-    // Doubled for passthrough: \x1b\x1b[>0q
-    // Full: \x1bPtmux;\x1b\x1b[>0q\x1b\\
-    Io.File.stdin().writeStreamingAll(io, "\x1bPtmux;\x1b\x1b[>0q\x1b\\") catch return true;
-
-    // Poll with 50ms timeout (modern terminals respond in <10ms, legacy don't respond at all)
-    var fds = [_]posix.pollfd{.{
-        .fd = fd,
-        .events = posix.POLL.IN,
-        .revents = 0,
-    }};
-
-    const poll_result = posix.poll(&fds, 50) catch return true;
-    if (poll_result == 0) {
-        return false; // Timeout - legacy terminal
-    }
-
-    // Got a response - modern terminal
-    // Drain any response data
-    var buf: [256]u8 = undefined;
-    _ = posix.read(fd, &buf) catch {};
-
-    return true;
 }
 
 /// Format color using the appropriate method for the terminal's capabilities
@@ -463,6 +401,34 @@ test "rgbTo256 grayscale" {
     // Mid-gray
     const mid = rgbTo256(128, 128, 128);
     try std.testing.expect(mid >= 232 and mid <= 255);
+}
+
+test "parseProbeResponse detects DEC 2026, DEC 2027, Kitty keyboard, and XTGETTCAP RGB without terminal names" {
+    var caps = Capabilities{ .color = .@"256", .supports_default_bg = false };
+    const modern_reply =
+        "\x1b[?2026;2$y" ++ // DEC 2026 supported (currently reset)
+        "\x1b[?2027;1$y" ++ // DEC 2027 supported (currently set)
+        "\x1b[?0u" ++ // Kitty keyboard supported
+        "\x1bP1+r524742=382F382F38\x1b\\" ++ // XTGETTCAP RGB
+        "\x1b[?62;22c"; // DA1 fence
+    try std.testing.expect(hasDa1Response(modern_reply));
+    parseProbeResponse(&caps, modern_reply, false);
+    try std.testing.expect(caps.synchronized_output);
+    try std.testing.expectEqual(Capabilities.UnicodeMethod.unicode, caps.unicode);
+    try std.testing.expect(caps.kitty_keyboard);
+    try std.testing.expectEqual(Capabilities.ColorTier.truecolor, caps.color);
+    try std.testing.expect(caps.supports_default_bg);
+    try std.testing.expect(caps.hyperlinks);
+
+    // Legacy terminal (only answers DA1, ignores DECRQM / XTGETTCAP): stays 256-color, no sync, opaque bg
+    var legacy = Capabilities{ .color = .@"256", .supports_default_bg = false };
+    const legacy_reply = "\x1b[?1;2c";
+    try std.testing.expect(hasDa1Response(legacy_reply));
+    parseProbeResponse(&legacy, legacy_reply, false);
+    try std.testing.expect(!legacy.synchronized_output);
+    try std.testing.expect(!legacy.kitty_keyboard);
+    try std.testing.expectEqual(Capabilities.ColorTier.@"256", legacy.color);
+    try std.testing.expect(!legacy.supports_default_bg);
 }
 
 test "rgbTo256 colors" {

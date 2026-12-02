@@ -12,11 +12,8 @@ pub fn renderOptimized(self: *Renderer) !void {
 
     // First frame setup
     if (self.first_frame) {
-        // For terminals that don't handle alt screen well, fill entire screen with black
-        if (self.caps.terminal == .apple_terminal or
-            self.caps.terminal == .linux_console or
-            self.caps.terminal == .unknown)
-        {
+        // For legacy terminals that don't handle default/transparent bg, fill screen with black
+        if (!self.caps.supports_default_bg) {
             // Set black background, then fill screen with spaces
             try writer.writeAll("\x1b[0m\x1b[40m"); // Reset + black bg
             try writer.writeAll(terminal.CURSOR_HOME);

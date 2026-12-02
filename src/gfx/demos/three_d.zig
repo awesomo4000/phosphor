@@ -187,81 +187,106 @@ const OCTA_EDGES = [_]Edge{
     .{ 2, 3 }, .{ 3, 4 }, .{ 4, 5 }, .{ 5, 2 }, // Equator
 };
 
-// Procedurally generated 16x10 low-poly torus (160 verts, 320 tris, 320 quad edges).
-const TORUS_MAJOR_SEGS: usize = 16;
-const TORUS_MINOR_SEGS: usize = 10;
-const TORUS_VERT_COUNT: usize = TORUS_MAJOR_SEGS * TORUS_MINOR_SEGS;
-const TORUS_TRI_COUNT: usize = TORUS_MAJOR_SEGS * TORUS_MINOR_SEGS * 2;
-const TORUS_EDGE_COUNT: usize = TORUS_MAJOR_SEGS * TORUS_MINOR_SEGS * 2;
+// Procedurally generated torus detail tiers (from retro 12x8 low-poly up to silky-round 48x32).
 const TORUS_MAJOR_R: f32 = 1.05;
 const TORUS_MINOR_R: f32 = 0.44;
 
-const TORUS_VERTS: [TORUS_VERT_COUNT]Vec3 = blk: {
-    @setEvalBranchQuota(10_000);
-    var verts: [TORUS_VERT_COUNT]Vec3 = undefined;
-    const two_pi: f32 = std.math.tau;
-    for (0..TORUS_MAJOR_SEGS) |i| {
-        const u = two_pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(TORUS_MAJOR_SEGS));
-        const cu = @cos(u);
-        const su = @sin(u);
-        for (0..TORUS_MINOR_SEGS) |j| {
-            const v = two_pi * @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(TORUS_MINOR_SEGS));
-            const cv = @cos(v);
-            const sv = @sin(v);
-            const ring_r = TORUS_MAJOR_R + TORUS_MINOR_R * cv;
-            verts[i * TORUS_MINOR_SEGS + j] = .{
-                .x = ring_r * cu,
-                .y = TORUS_MINOR_R * sv,
-                .z = ring_r * su,
-            };
-        }
-    }
-    break :blk verts;
+fn TorusMesh(comptime major_segs: usize, comptime minor_segs: usize) type {
+    return struct {
+        const vert_count: usize = major_segs * minor_segs;
+        const tri_count: usize = major_segs * minor_segs * 2;
+        const edge_count: usize = major_segs * minor_segs * 2;
+
+        const verts: [vert_count]Vec3 = blk: {
+            @setEvalBranchQuota(200_000);
+            var out: [vert_count]Vec3 = undefined;
+            const two_pi: f32 = std.math.tau;
+            for (0..major_segs) |i| {
+                const u = two_pi * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(major_segs));
+                const cu = @cos(u);
+                const su = @sin(u);
+                for (0..minor_segs) |j| {
+                    const v = two_pi * @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(minor_segs));
+                    const cv = @cos(v);
+                    const sv = @sin(v);
+                    const ring_r = TORUS_MAJOR_R + TORUS_MINOR_R * cv;
+                    out[i * minor_segs + j] = .{
+                        .x = ring_r * cu,
+                        .y = TORUS_MINOR_R * sv,
+                        .z = ring_r * su,
+                    };
+                }
+            }
+            break :blk out;
+        };
+
+        const tris: [tri_count]Tri = blk: {
+            @setEvalBranchQuota(200_000);
+            var out: [tri_count]Tri = undefined;
+            var idx: usize = 0;
+            for (0..major_segs) |i| {
+                const i_next = (i + 1) % major_segs;
+                for (0..minor_segs) |j| {
+                    const j_next = (j + 1) % minor_segs;
+                    const a: u16 = @intCast(i * minor_segs + j);
+                    const b: u16 = @intCast(i * minor_segs + j_next);
+                    const c: u16 = @intCast(i_next * minor_segs + j_next);
+                    const d: u16 = @intCast(i_next * minor_segs + j);
+                    out[idx] = .{ a, b, c };
+                    out[idx + 1] = .{ a, c, d };
+                    idx += 2;
+                }
+            }
+            break :blk out;
+        };
+
+        const edges: [edge_count]Edge = blk: {
+            @setEvalBranchQuota(200_000);
+            var out: [edge_count]Edge = undefined;
+            var idx: usize = 0;
+            for (0..major_segs) |i| {
+                const i_next = (i + 1) % major_segs;
+                for (0..minor_segs) |j| {
+                    const j_next = (j + 1) % minor_segs;
+                    const a: u16 = @intCast(i * minor_segs + j);
+                    const b: u16 = @intCast(i * minor_segs + j_next);
+                    const d: u16 = @intCast(i_next * minor_segs + j);
+                    out[idx] = .{ a, b }; // Minor ring
+                    out[idx + 1] = .{ a, d }; // Major ring
+                    idx += 2;
+                }
+            }
+            break :blk out;
+        };
+
+        const data = MeshData{
+            .verts = &verts,
+            .tris = &tris,
+            .edges = &edges,
+            .bound_radius = TORUS_MAJOR_R + TORUS_MINOR_R,
+        };
+    };
+}
+
+const TorusLow = TorusMesh(12, 8);
+const TorusMed = TorusMesh(16, 10);
+const TorusSmooth = TorusMesh(24, 16);
+const TorusHigh = TorusMesh(36, 24);
+const TorusUltra = TorusMesh(48, 32);
+
+pub const TORUS_DETAIL_LEVELS: u8 = 5;
+const TORUS_DETAIL_LABELS = [TORUS_DETAIL_LEVELS][]const u8{
+    "12x8",
+    "16x10",
+    "24x16",
+    "36x24",
+    "48x32",
 };
 
-const TORUS_TRIS: [TORUS_TRI_COUNT]Tri = blk: {
-    @setEvalBranchQuota(10_000);
-    var tris: [TORUS_TRI_COUNT]Tri = undefined;
-    var idx: usize = 0;
-    for (0..TORUS_MAJOR_SEGS) |i| {
-        const i_next = (i + 1) % TORUS_MAJOR_SEGS;
-        for (0..TORUS_MINOR_SEGS) |j| {
-            const j_next = (j + 1) % TORUS_MINOR_SEGS;
-            const a: u16 = @intCast(i * TORUS_MINOR_SEGS + j);
-            const b: u16 = @intCast(i * TORUS_MINOR_SEGS + j_next);
-            const c: u16 = @intCast(i_next * TORUS_MINOR_SEGS + j_next);
-            const d: u16 = @intCast(i_next * TORUS_MINOR_SEGS + j);
-            tris[idx] = .{ a, b, c };
-            tris[idx + 1] = .{ a, c, d };
-            idx += 2;
-        }
-    }
-    break :blk tris;
-};
+const MAX_VERTS: usize = TorusUltra.vert_count;
+const MAX_EDGES: usize = TorusUltra.edge_count;
 
-const TORUS_EDGES: [TORUS_EDGE_COUNT]Edge = blk: {
-    @setEvalBranchQuota(10_000);
-    var edges: [TORUS_EDGE_COUNT]Edge = undefined;
-    var idx: usize = 0;
-    for (0..TORUS_MAJOR_SEGS) |i| {
-        const i_next = (i + 1) % TORUS_MAJOR_SEGS;
-        for (0..TORUS_MINOR_SEGS) |j| {
-            const j_next = (j + 1) % TORUS_MINOR_SEGS;
-            const a: u16 = @intCast(i * TORUS_MINOR_SEGS + j);
-            const b: u16 = @intCast(i * TORUS_MINOR_SEGS + j_next);
-            const d: u16 = @intCast(i_next * TORUS_MINOR_SEGS + j);
-            edges[idx] = .{ a, b }; // Minor ring
-            edges[idx + 1] = .{ a, d }; // Major ring
-            idx += 2;
-        }
-    }
-    break :blk edges;
-};
-
-const MAX_VERTS: usize = TORUS_VERT_COUNT;
-const MAX_EDGES: usize = TORUS_EDGE_COUNT;
-
-fn meshData(kind: MeshKind) MeshData {
+fn meshData(kind: MeshKind, torus_detail: u8) MeshData {
     return switch (kind) {
         .cube => .{
             .verts = &CUBE_VERTS,
@@ -275,11 +300,12 @@ fn meshData(kind: MeshKind) MeshData {
             .edges = &OCTA_EDGES,
             .bound_radius = OCTA_R,
         },
-        .torus => .{
-            .verts = &TORUS_VERTS,
-            .tris = &TORUS_TRIS,
-            .edges = &TORUS_EDGES,
-            .bound_radius = TORUS_MAJOR_R + TORUS_MINOR_R,
+        .torus => switch (@min(torus_detail, TORUS_DETAIL_LEVELS - 1)) {
+            0 => TorusLow.data,
+            1 => TorusMed.data,
+            2 => TorusSmooth.data,
+            3 => TorusHigh.data,
+            else => TorusUltra.data,
         },
     };
 }
@@ -369,6 +395,7 @@ pub const ThreeDRenderer = struct {
     depth: DepthBuffer,
     encoder: Encoder = .quadrant,
     mesh: MeshKind = .torus,
+    torus_detail: u8 = 1,
     shading: ShadingMode = .solid,
     palette: Palette = .plasma,
     rot_x: f32 = DEFAULT_ROT_X,
@@ -422,6 +449,20 @@ pub const ThreeDRenderer = struct {
 
     pub fn prevMesh(self: *ThreeDRenderer) void {
         self.mesh = self.mesh.prev();
+    }
+
+    /// Cycle torus mesh resolution upward (12x8 -> 16x10 -> 24x16 -> 36x24 -> 48x32 -> 12x8).
+    pub fn nextTorusDetail(self: *ThreeDRenderer) void {
+        self.torus_detail = (self.torus_detail + 1) % TORUS_DETAIL_LEVELS;
+    }
+
+    /// Cycle torus mesh resolution downward.
+    pub fn prevTorusDetail(self: *ThreeDRenderer) void {
+        self.torus_detail = if (self.torus_detail == 0) TORUS_DETAIL_LEVELS - 1 else self.torus_detail - 1;
+    }
+
+    pub fn torusDetailLabel(self: *const ThreeDRenderer) []const u8 {
+        return TORUS_DETAIL_LABELS[@min(self.torus_detail, TORUS_DETAIL_LEVELS - 1)];
     }
 
     pub fn nextEncoder(self: *ThreeDRenderer) void {
@@ -498,7 +539,7 @@ pub const ThreeDRenderer = struct {
         self.surface.clear(Rgba.transparent);
         self.depth.clear(std.math.inf(f32));
 
-        const data = meshData(self.mesh);
+        const data = meshData(self.mesh, self.torus_detail);
         const rot = RotMatrix.fromEuler(self.rot_x, self.rot_y, self.rot_z);
 
         // Compute aspect-corrected projection scale in physical cell units (1 cell = 1.0w x 2.0h).

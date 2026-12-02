@@ -643,10 +643,12 @@ pub fn main(init: std.process.Init) !void {
         const post_flags = guest.api.subs_flags(guest.state);
         const still_animating = time_travel_cursor == null and (post_flags & hot.SUB_ANIMATION) != 0;
         if (still_animating or reload_flash_frames > 0) {
-            const eff_fps: u32 = if (target_fps > 0) target_fps else switch (renderer.caps.terminal) {
-                .tmux, .screen, .zellij => 60,
-                else => 120,
-            };
+            const eff_fps: u32 = if (target_fps > 0)
+                target_fps
+            else if (renderer.caps.is_multiplexer)
+                60
+            else
+                120;
             paceFrame(io, now_ns, eff_fps);
         } else {
             _ = queue.waitForData(25);

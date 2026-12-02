@@ -55,12 +55,9 @@ pub const RunOptions = struct {
 };
 
 /// Resolve effective FPS cap when `target_fps == 0` (auto-pace to avoid PTY buffer flooding).
-fn effectiveTargetFps(target_fps: u32, term: thermite.Capabilities.Terminal) u32 {
+fn effectiveTargetFps(target_fps: u32, is_multiplexer: bool) u32 {
     if (target_fps > 0) return target_fps;
-    return switch (term) {
-        .tmux, .screen, .zellij => 60,
-        else => 120,
-    };
+    return if (is_multiplexer) 60 else 120;
 }
 
 /// Hybrid sleep + precision finish frame pacer.
@@ -788,7 +785,7 @@ pub fn App(comptime Module: type) type {
 
                 // Frame pacing (hybrid precision pacer: 60fps in tmux/mux, 120fps native, or explicit target_fps)
                 if (is_animating) {
-                    paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.terminal));
+                    paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.is_multiplexer));
                 }
             }
         }
@@ -1060,7 +1057,7 @@ pub fn App(comptime Module: type) type {
                 // Frame pacing (hybrid precision pacer: 60fps in tmux/mux, 120fps native, or explicit target_fps)
                 const is_animating = Module.subs(model).animation_frame != null;
                 if (is_animating) {
-                    paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.terminal));
+                    paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.is_multiplexer));
                 } else {
                     // Event-driven idle: wait for next input event (or 25ms for signal/resize checks)
                     _ = queue.waitForData(25);

@@ -1579,6 +1579,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             return .none;
                         },
                         'm' => {
+                            if (model.tabs.active == 6 and model.gfx_list.selected == 1) {
+                                model.three_d.nextTorusDetail();
+                                return .none;
+                            }
                             model.modal_open = true;
                             return .none;
                         },
@@ -1737,6 +1741,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'C' => model.three_d.prevPalette(),
                                 's' => model.three_d.nextMesh(),
                                 'S' => model.three_d.prevMesh(),
+                                'm' => model.three_d.nextTorusDetail(),
+                                'M' => model.three_d.prevTorusDetail(),
                                 'd' => model.three_d.nextShading(),
                                 'b' => model.three_d.adjustBrightness(0.08),
                                 'B' => model.three_d.adjustBrightness(-0.08),
@@ -2219,10 +2225,11 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     else
         std.fmt.allocPrint(
             ui.ally,
-            "[e] {s: <10} · [s] {s: <10} · [d] {s: <11} · [c] {s: <10} · [b/B] br:{d: >5.2} · [v/V] ct:{d:.2} · Zoom:{d:.2}x",
+            "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [d] {s: <11} · [c] {s: <10} · [b/B] br:{d: >5.2} · [v/V] ct:{d:.2} · Zoom:{d:.2}x",
             .{
                 model.three_d.encoder.name(),
                 model.three_d.mesh.name(),
+                model.three_d.torusDetailLabel(),
                 model.three_d.shading.name(),
                 model.three_d.palette.name(),
                 model.three_d.brightness,
@@ -2662,6 +2669,12 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try std.testing.expectEqual(phosphor.Encoder.quadrant, t.model.three_d.encoder);
     try std.testing.expectEqual(phosphor.ShadingMode.solid, t.model.three_d.shading);
     try std.testing.expectEqual(phosphor.Palette.plasma, t.model.three_d.palette);
+
+    try t.sendKey(.{ .char = 'm' });
+    try std.testing.expectEqual(@as(u8, 2), t.model.three_d.torus_detail);
+    try std.testing.expect(!t.model.modal_open);
+    try t.sendKey(.{ .char = 'M' });
+    try std.testing.expectEqual(@as(u8, 1), t.model.three_d.torus_detail);
 
     try t.sendKey(.{ .char = 's' });
     try std.testing.expectEqual(phosphor.MeshKind.cube, t.model.three_d.mesh);

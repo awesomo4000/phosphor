@@ -56,10 +56,6 @@ pub const Renderer = struct {
         errdefer back.deinit();
         timer.mark("back Plane.init() done");
 
-        // Detect terminal capabilities
-        const caps = capabilities.detectFromEnv(io, env);
-        timer.mark("capabilities detected");
-
         renderer.* = .{
             .front_plane = front,
             .back_plane = back,
@@ -69,18 +65,20 @@ pub const Renderer = struct {
             .term_height = tinfo.height,
             .allocator = allocator,
             .output_buffer = .empty,
-            .caps = caps,
+            .caps = .{},
         };
 
         // Initialize terminal (includes alt screen, hide cursor, clear - all atomic)
         try terminal.enterRawMode(io, renderer.ttyfd);
         timer.mark("enterRawMode() done");
 
-        // Initialize buffers - use explicit black for terminals that don't handle transparent
-        if (caps.terminal == .apple_terminal or
-            caps.terminal == .linux_console or
-            caps.terminal == .unknown)
-        {
+        // Active DA1-fenced capability probe (DECRQM 2026/2027, Kitty keyboard, XTGETTCAP RGB)
+        // Zero hardcoded terminal brand-name whitelisting!
+        renderer.caps = capabilities.probe(io, renderer.ttyfd, env);
+        timer.mark("capabilities probed");
+
+        // Initialize buffers - use explicit black for legacy terminals that don't handle default bg
+        if (!renderer.caps.supports_default_bg) {
             front.clearWithBg(0x000000);
             back.clearWithBg(0x000000);
         } else {
@@ -115,10 +113,7 @@ pub const Renderer = struct {
     pub fn clearBackBuffer(self: *Renderer) void {
         // Terminal.app and some others don't handle transparent backgrounds well
         // Use explicit black for these terminals
-        if (self.caps.terminal == .apple_terminal or
-            self.caps.terminal == .linux_console or
-            self.caps.terminal == .unknown)
-        {
+        if (!self.caps.supports_default_bg) {
             self.back_plane.clearWithBg(0x000000); // Explicit black
         } else {
             self.back_plane.clear();
@@ -618,11 +613,8 @@ pub const Renderer = struct {
         self.term_width = new_width;
         self.term_height = new_height;
 
-        // Clear both planes - use explicit black for terminals that don't handle transparent
-        if (self.caps.terminal == .apple_terminal or
-            self.caps.terminal == .linux_console or
-            self.caps.terminal == .unknown)
-        {
+        // Clear both planes - use explicit black for legacy terminals that don't handle default bg
+        if (!self.caps.supports_default_bg) {
             new_front.clearWithBg(0x000000);
             new_back.clearWithBg(0x000000);
         } else {
