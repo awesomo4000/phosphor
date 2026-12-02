@@ -109,11 +109,14 @@ pub const Box = widgets.Box;
 pub const Border = widgets.Border;
 pub const BorderStyle = widgets.BorderStyle;
 pub const TextInput = widgets.TextInput;
+pub const TextArea = widgets.TextArea;
+pub const ViMode = widgets.ViMode;
 pub const Button = widgets.Button;
 pub const List = widgets.List;
 pub const Select = widgets.Select;
 pub const Tabs = widgets.Tabs;
 pub const ProgressBar = widgets.ProgressBar;
+pub const Slider = widgets.Slider;
 pub const Spinner = widgets.Spinner;
 pub const SpinnerKind = widgets.SpinnerKind;
 pub const Paragraph = widgets.Paragraph;
@@ -154,6 +157,7 @@ pub const FractalLandmark = gfx.FractalLandmark;
 pub const ThreeDRenderer = gfx.ThreeDRenderer;
 pub const MeshKind = gfx.MeshKind;
 pub const ShadingMode = gfx.ShadingMode;
+pub const DiodeSim = gfx.DiodeSim;
 
 // Charting library (cell charts + sub-cell pixel plots)
 pub const chart = @import("chart/root.zig");

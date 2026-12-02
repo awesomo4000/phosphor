@@ -25,9 +25,11 @@ const Padding = phosphor.Padding;
 const Tabs = phosphor.Tabs;
 const Box = phosphor.Box;
 const TextInput = phosphor.TextInput;
+const TextArea = phosphor.TextArea;
 const Button = phosphor.Button;
 const List = phosphor.List;
 const ProgressBar = phosphor.ProgressBar;
+const Slider = phosphor.Slider;
 const Spinner = phosphor.Spinner;
 const SplitPane = phosphor.SplitPane;
 const Table = phosphor.Table;
@@ -44,6 +46,7 @@ const Command = phosphor.Command;
 const CommandPalette = phosphor.CommandPalette;
 const FractalZoomer = phosphor.FractalZoomer;
 const ThreeDRenderer = phosphor.ThreeDRenderer;
+const DiodeSim = phosphor.DiodeSim;
 const chart = phosphor.chart;
 const Sparkline = phosphor.Sparkline;
 const BarChart = phosphor.BarChart;
@@ -53,7 +56,7 @@ const Candlestick = phosphor.Candlestick;
 const Plot = phosphor.Plot;
 
 const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts" };
-const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer" };
+const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer", "PN Diode Lab" };
 const chart_demo_names = [_][]const u8{ "Live Telemetry Plot", "Sparklines & Bars", "Heatmap & Candles" };
 
 const key_bindings = [_]KeyBinding{
@@ -702,23 +705,96 @@ const ThemePreview = struct {
     }
 };
 
-const FocusTarget = enum { boost_btn, paste_btn, reset_btn, modal_btn, input };
+/// Minimalist 1-row draggable horizontal sizer bar with layout-driven HitMap registration.
+const HorizontalSizer = struct {
+    sizer_id: *const anyopaque,
+    style: Style = .{},
+
+    pub fn node(self: *const HorizontalSizer) LayoutNode {
+        return .{
+            .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 1 } },
+            .content = .{ .local_widget = .{
+                .ptr = @constCast(@ptrCast(self)),
+                .getPreferredWidthFn = prefW,
+                .getPreferredHeightFn = prefH,
+                .viewFn = viewOnly,
+                .renderWithPositionsFn = renderWithPositions,
+            } },
+        };
+    }
+
+    fn prefW(_: *anyopaque) u16 {
+        return 10;
+    }
+
+    fn prefH(_: *anyopaque, _: u16) u16 {
+        return 1;
+    }
+
+    fn viewOnly(ptr: *anyopaque, size: LayoutSize, allocator: std.mem.Allocator) ![]DrawCommand {
+        const res = try renderWithPositions(ptr, size, allocator);
+        allocator.free(res.widget_positions);
+        return res.commands;
+    }
+
+    fn renderWithPositions(ptr: *anyopaque, size: LayoutSize, allocator: std.mem.Allocator) !RenderResult {
+        const self: *const HorizontalSizer = @ptrCast(@alignCast(ptr));
+        var cmds: std.ArrayList(DrawCommand) = .empty;
+        errdefer cmds.deinit(allocator);
+        var positions: std.ArrayList(WidgetPosition) = .empty;
+        errdefer positions.deinit(allocator);
+
+        if (size.w > 0 and size.h > 0) {
+            try positions.append(allocator, .{
+                .widget_ptr = @constCast(self.sizer_id),
+                .bounds = .{ .x = 0, .y = 0, .w = size.w, .h = 1 },
+            });
+            try cmds.append(allocator, .{ .move_cursor = .{ .x = 0, .y = 0 } });
+            try cmds.append(allocator, .{ .set_style = self.style });
+            const handle = " ═══ ";
+            const handle_cols: usize = 5;
+            if (size.w <= handle_cols) {
+                for (0..size.w) |_| try cmds.append(allocator, .{ .draw_text = .{ .text = "─" } });
+            } else {
+                const left_n = (size.w - handle_cols) / 2;
+                const right_n = size.w - handle_cols - left_n;
+                for (0..left_n) |_| try cmds.append(allocator, .{ .draw_text = .{ .text = "─" } });
+                try cmds.append(allocator, .{ .draw_text = .{ .text = handle } });
+                for (0..right_n) |_| try cmds.append(allocator, .{ .draw_text = .{ .text = "─" } });
+            }
+            try cmds.append(allocator, .reset_attributes);
+        }
+
+        return .{
+            .commands = try cmds.toOwnedSlice(allocator),
+            .widget_positions = try positions.toOwnedSlice(allocator),
+        };
+    }
+};
+
+const FocusTarget = enum { boost_btn, paste_btn, reset_btn, modal_btn, vi_btn, input, editor };
 
 pub const Model = struct {
     allocator: std.mem.Allocator,
     size: Size = .{ .w = 80, .h = 24 },
     tabs: Tabs,
     input: TextInput,
+    editor: TextArea,
     boost_btn: Button,
     paste_btn: Button,
     reset_btn: Button,
     modal_btn: Button,
+    vi_btn: Button,
     modal_boost_btn: Button,
     modal_close_btn: Button,
     list: List,
     gfx_list: List,
     fractal: FractalZoomer,
     three_d: ThreeDRenderer,
+    diode: DiodeSim,
+    diode_slider: Slider,
+    diode_iv_plot: Plot,
+    editor_snap_buf: std.ArrayList(u8) = .empty,
     // Charts tab (8) state — POD buffers + reusable Plot widget
     chart_list: List,
     telemetry_plot: Plot,
@@ -761,6 +837,7 @@ pub const Model = struct {
     // Stable marker addresses for HitMap registration of SplitPane sizer & Preview buttons
     sizer_hit: u8 = 0,
     gfx_sizer_hit: u8 = 0,
+    editor_sizer_hit: u8 = 0,
     preview_primary_hit: u8 = 0,
     preview_secondary_hit: u8 = 0,
     focus: FocusTarget = .boost_btn,
@@ -769,10 +846,15 @@ pub const Model = struct {
     click_count: u32 = 0,
     split_col: u16 = 24,
     gfx_split_col: u16 = 22,
+    editor_top_pad: u16 = 0,
     dragging_sizer: bool = false,
     dragging_gfx_sizer: bool = false,
+    dragging_editor_sizer: bool = false,
+    editor_drag_start_y: u16 = 0,
+    editor_drag_start_pad: u16 = 0,
     hover_sizer: bool = false,
     hover_gfx_sizer: bool = false,
+    hover_editor_sizer: bool = false,
     hover_preview_primary: bool = false,
     hover_preview_secondary: bool = false,
     last_submitted: std.ArrayList(u8) = .empty,
@@ -795,10 +877,17 @@ pub const Model = struct {
                 .placeholder = "Click here or press Tab to type (supports horizontal scroll & paste)...",
                 .focused = false,
             }),
+            .editor = TextArea.init(allocator, .{
+                .focused = false,
+                .vi_enabled = true,
+                .show_line_numbers = true,
+                .placeholder = "Multi-line editor (Vi mode: i/a/o/h/j/k/l/w/b/dd/yy/p/u)...",
+            }) catch @panic("editor init failed"),
             .boost_btn = Button.init("+10% Speed", .{}),
             .paste_btn = Button.init("Paste Sample", .{}),
             .reset_btn = Button.init("Clear", .{}),
             .modal_btn = Button.init("Open Modal", .{}),
+            .vi_btn = Button.init("Vi Mode: ON", .{}),
             .modal_boost_btn = Button.init("+10% Speed", .{}),
             .modal_close_btn = Button.init("Close", .{}),
             .list = List.init(&theme_names, .{
@@ -814,6 +903,24 @@ pub const Model = struct {
             }),
             .fractal = FractalZoomer.init(allocator),
             .three_d = ThreeDRenderer.init(allocator),
+            .diode = DiodeSim.init(allocator),
+            .diode_slider = Slider.init(.{
+                .min = DiodeSim.MIN_VOLTAGE,
+                .max = DiodeSim.MAX_VOLTAGE,
+                .value = 0.0,
+                .step = 0.1,
+                .label = "Bias",
+                .unit = "V",
+                .bipolar_zero = true,
+            }),
+            .diode_iv_plot = Plot.init(allocator, .{
+                .title = "Shockley I-V Curve (mA vs V)",
+                .encoder = .braille,
+                .x_domain = .{ DiodeSim.MIN_VOLTAGE, DiodeSim.MAX_VOLTAGE },
+                .y_domain = .{ -50.0, 60.0 },
+                .show_grid = true,
+                .show_legend = true,
+            }),
             .chart_list = List.init(&chart_demo_names, .{
                 .page_size = 8,
                 .prefix_selected = "▸ ",
@@ -883,6 +990,20 @@ pub const Model = struct {
                 .max_height = 16,
             }) catch @panic("palette init failed"),
         };
+        m.editor.setText(
+            \\// Phosphor Multi-Line Editor (Vi Mode enabled!)
+            \\// Normal: h/j/k/l  w/b/e  0/^/$  gg/G  dd/yy/p  x/D/C  J  u / Ctrl+R
+            \\// Insert: i/a/I/A/o/O to edit, Esc -> Normal, Esc again -> exit focus
+            \\const phosphor = @import("phosphor");
+            \\
+            \\pub fn view(model: *Model, ui: *phosphor.Ui) phosphor.LayoutNode {
+            \\  return ui.vbox(.{
+            \\    ui.justified("Phosphor Editor", model.editor.modeLabel()),
+            \\    model.editor.node(),
+            \\  });
+            \\}
+        ) catch {};
+        m.syncEditorSnapshot();
         m.seedChartData();
         m.applyTheme();
         m.syncFocus();
@@ -890,13 +1011,23 @@ pub const Model = struct {
     }
 
     pub fn deinit(self: *Model) void {
+        self.diode_iv_plot.deinit();
+        self.diode.deinit();
         self.telemetry_plot.deinit();
         self.three_d.deinit();
         self.fractal.deinit();
         self.palette.deinit();
         self.finder.deinit();
+        self.editor.deinit();
+        self.editor_snap_buf.deinit(self.allocator);
         self.input.deinit();
         self.last_submitted.deinit(self.allocator);
+    }
+
+    fn syncEditorSnapshot(self: *Model) void {
+        const flat = self.editor.getTextAlloc(self.allocator) catch return;
+        self.editor_snap_buf.deinit(self.allocator);
+        self.editor_snap_buf = std.ArrayList(u8).fromOwnedSlice(flat);
     }
 
     fn seedChartData(self: *Model) void {
@@ -984,10 +1115,11 @@ pub const Model = struct {
     pub fn isAnimating(self: *const Model) bool {
         return switch (self.tabs.active) {
             5 => !self.meters_paused and self.meterSpeedMultiplier() > 0.0,
-            6 => if (self.gfx_list.selected == 0)
-                (self.fractal.auto_zoom or self.fractal.julia_morph or self.fractal.color_cycle)
-            else
-                self.three_d.auto_rotate,
+            6 => switch (self.gfx_list.selected) {
+                0 => self.fractal.auto_zoom or self.fractal.julia_morph or self.fractal.color_cycle,
+                1 => self.three_d.auto_rotate,
+                else => self.diode.running,
+            },
             7 => self.chart_live,
             else => false,
         };
@@ -1034,6 +1166,15 @@ pub const Model = struct {
         self.modal_btn.style = .{ .fg = .{ .rgb = th.muted } };
         self.modal_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
         self.modal_btn.focused_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.vi_btn.style = .{ .fg = .{ .rgb = th.muted } };
+        self.vi_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.vi_btn.focused_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+        self.editor.style = .{ .fg = .{ .rgb = th.muted } };
+        self.editor.focused_style = .{ .fg = .{ .rgb = th.text } };
+        self.editor.gutter_style = .{ .fg = .{ .rgb = th.border } };
+        self.editor.gutter_active_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.editor.cursor_normal_style = .{ .fg = .{ .rgb = th.accent }, .reverse = true, .bold = true };
+        self.editor.cursor_insert_style = .{ .fg = .{ .rgb = th.secondary }, .reverse = true };
         self.modal_boost_btn.style = .{ .fg = .{ .rgb = th.text } };
         self.modal_boost_btn.hover_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
         self.modal_boost_btn.focused_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
@@ -1067,6 +1208,12 @@ pub const Model = struct {
         self.progress.filled_style = .{ .fg = .{ .rgb = th.bar_filled } };
         self.progress.empty_style = .{ .fg = .{ .rgb = th.bar_empty } };
         self.progress.label_style = .{ .fg = .{ .rgb = th.text } };
+        self.diode_slider.label_style = .{ .fg = .{ .rgb = th.text }, .bold = true };
+        self.diode_slider.track_style = .{ .fg = .{ .rgb = th.bar_empty } };
+        self.diode_slider.fill_style = .{ .fg = .{ .rgb = 0x33FF88 } };
+        self.diode_slider.neg_fill_style = .{ .fg = .{ .rgb = 0xFF6688 } };
+        self.diode_slider.thumb_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.diode_slider.value_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
         self.meter_beam.filled_style = .{ .fg = .{ .rgb = th.accent } };
         self.meter_beam.empty_style = .{ .fg = .{ .rgb = th.bar_empty } };
         self.meter_beam.label_style = .{ .fg = .{ .rgb = th.muted } };
@@ -1112,15 +1259,17 @@ pub const Model = struct {
     }
 
     fn isTextInputFocused(self: *const Model) bool {
-        return self.input.focused or (self.tabs.active == 4 and self.finder.focused);
+        return self.input.focused or self.editor.focused or (self.tabs.active == 4 and self.finder.focused);
     }
 
     fn syncFocus(self: *Model) void {
         self.input.focused = (self.tabs.active == 0 and self.focus == .input);
+        self.editor.focused = (self.tabs.active == 0 and self.focus == .editor);
         self.boost_btn.focused = (self.tabs.active == 0 and self.focus == .boost_btn);
         self.paste_btn.focused = (self.tabs.active == 0 and self.focus == .paste_btn);
         self.reset_btn.focused = (self.tabs.active == 0 and self.focus == .reset_btn);
         self.modal_btn.focused = (self.tabs.active == 0 and self.focus == .modal_btn);
+        self.vi_btn.focused = (self.tabs.active == 0 and self.focus == .vi_btn);
         self.list.focused = (self.tabs.active == 1);
         self.table.focused = (self.tabs.active == 2);
         self.reader_scroll.focused = (self.tabs.active == 3);
@@ -1144,11 +1293,13 @@ pub const Model = struct {
             self.tabs.hovered = null;
         }
 
-        // Inputs tab buttons
+        // Inputs tab buttons & horizontal editor sizer
         self.boost_btn.hovered = hits.contains(&self.boost_btn, x, y);
         self.paste_btn.hovered = hits.contains(&self.paste_btn, x, y);
         self.reset_btn.hovered = hits.contains(&self.reset_btn, x, y);
         self.modal_btn.hovered = hits.contains(&self.modal_btn, x, y);
+        self.vi_btn.hovered = hits.contains(&self.vi_btn, x, y);
+        self.hover_editor_sizer = self.tabs.active == 0 and hits.contains(&self.editor_sizer_hit, x, y);
 
         // Themes tab: sizer, list rows, and dynamically reflowed preview buttons
         self.hover_sizer = hits.contains(&self.sizer_hit, x, y);
@@ -1186,7 +1337,8 @@ pub const Model = struct {
             self.finder.hovered = null;
         }
 
-        // Graphics tab: sidebar list & sizer HitMap hover
+        // Graphics tab: sidebar list, sizer & diode slider HitMap hover
+        self.diode_slider.hovered = self.tabs.active == 6 and self.gfx_list.selected == 2 and hits.contains(&self.diode_slider, x, y);
         self.hover_gfx_sizer = hits.contains(&self.gfx_sizer_hit, x, y);
         if (!self.hover_gfx_sizer) {
             if (hits.localPos(&self.gfx_list, x, y)) |pos| {
@@ -1241,6 +1393,11 @@ pub const Snapshot = struct {
     finder_query: []const u8 = "",
     gfx_demo: usize = 0,
     chart_demo: usize = 0,
+    editor_text: []const u8 = "",
+    editor_row: usize = 0,
+    editor_col: usize = 0,
+    editor_vi_enabled: bool = true,
+    editor_vi_insert: bool = false,
 };
 
 pub fn saveSnapshot(model: *const Model) Snapshot {
@@ -1257,6 +1414,11 @@ pub fn saveSnapshot(model: *const Model) Snapshot {
         .finder_query = model.finder.query(),
         .gfx_demo = model.gfx_list.selected,
         .chart_demo = model.chart_list.selected,
+        .editor_text = model.editor_snap_buf.items,
+        .editor_row = model.editor.cursor_row,
+        .editor_col = model.editor.cursor_col,
+        .editor_vi_enabled = model.editor.vi_enabled,
+        .editor_vi_insert = model.editor.vi_mode == .insert,
     };
 }
 
@@ -1274,6 +1436,15 @@ pub fn loadSnapshot(model: *Model, snap: Snapshot) void {
     model.finder.setQuery(snap.finder_query) catch {};
     model.gfx_list.selected = @min(snap.gfx_demo, gfx_demo_names.len - 1);
     model.chart_list.selected = @min(snap.chart_demo, chart_demo_names.len - 1);
+    if (snap.editor_text.len > 0) {
+        model.editor.setText(snap.editor_text) catch {};
+        model.editor.cursor_row = @min(snap.editor_row, model.editor.lineCount() -| 1);
+        model.editor.cursor_col = @min(snap.editor_col, model.editor.currentLine().len);
+        model.editor.vi_enabled = snap.editor_vi_enabled;
+        model.editor.vi_mode = if (!snap.editor_vi_enabled or snap.editor_vi_insert) .insert else .normal;
+        model.vi_btn.label = if (model.editor.vi_enabled) "Vi Mode: ON" else "Vi Mode: OFF";
+        model.syncEditorSnapshot();
+    }
     model.applyTheme();
     model.syncFocus();
 }
@@ -1287,6 +1458,7 @@ pub const Msg = union(enum) {
     paste_sample,
     reset_progress,
     open_modal,
+    toggle_vi,
 };
 
 pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
@@ -1315,10 +1487,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 model.scroll_cooldown = @max(0.0, model.scroll_cooldown - dt);
             }
             if (model.tabs.active == 6) {
-                if (model.gfx_list.selected == 0) {
-                    model.fractal.tick(dt);
-                } else {
-                    model.three_d.tick(dt);
+                switch (model.gfx_list.selected) {
+                    0 => model.fractal.tick(dt),
+                    1 => model.three_d.tick(dt),
+                    else => model.diode.tick(dt),
                 }
             } else if (model.tabs.active == 7) {
                 model.advanceChartTelemetry(dt);
@@ -1365,6 +1537,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         .open_modal => {
             model.modal_open = true;
         },
+        .toggle_vi => {
+            model.editor.toggleViMode();
+            model.vi_btn.label = if (model.editor.vi_enabled) "Vi Mode: ON" else "Vi Mode: OFF";
+        },
         .mouse => |ev| {
             model.last_mouse = ev;
             const hits = phosphor.hitMap();
@@ -1394,6 +1570,30 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.chart_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), ev.x, 16, 20);
                 }
                 model.updateHover(ev.x, ev.y);
+                return .none;
+            }
+            if (model.dragging_editor_sizer) {
+                if (ev.kind == .release) {
+                    model.dragging_editor_sizer = false;
+                } else if (ev.kind == .drag or ev.kind == .move) {
+                    const dy: i32 = @as(i32, ev.y) - @as(i32, model.editor_drag_start_y);
+                    const max_pad: i32 = @intCast(@max(model.size.h -| 18, 0));
+                    const next_pad = std.math.clamp(@as(i32, model.editor_drag_start_pad) + dy, 0, max_pad);
+                    model.editor_top_pad = @intCast(next_pad);
+                }
+                model.updateHover(ev.x, ev.y);
+                return .none;
+            }
+            if (model.diode_slider.dragging) {
+                if (ev.kind == .release) {
+                    model.diode_slider.dragging = false;
+                } else if (ev.kind == .drag or ev.kind == .move) {
+                    if (hits.boundsOf(&model.diode_slider)) |sb| {
+                        const lx: u16 = ev.x -| sb.x;
+                        model.diode_slider.setFromLocalX(lx, sb.w);
+                        model.diode.setVoltage(model.diode_slider.value);
+                    }
+                }
                 return .none;
             }
             if (model.three_d.dragging) {
@@ -1474,6 +1674,14 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 if (ev.button != .wheel_up and ev.button != .wheel_down) return .none;
                 const is_up = ev.button == .wheel_up;
                 switch (model.tabs.active) {
+                    0 => {
+                        if (hits.contains(&model.editor, ev.x, ev.y)) {
+                            model.editor.scrollBy(if (is_up) -2 else 2);
+                        } else {
+                            const delta: f32 = if (is_up) -0.05 else 0.05;
+                            model.progress.setRatio(model.progress.ratio + delta);
+                        }
+                    },
                     1 => {
                         model.list.setViewportHeight(model.splitInnerHeight());
                         _ = model.list.handleKey(if (is_up) .down else .up);
@@ -1506,9 +1714,13 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             } else {
                                 model.fractal.zoomBy(factor);
                             }
-                        } else {
+                        } else if (model.gfx_list.selected == 1) {
                             // Natural scroll: flick down (wheel_up) zooms in, flick up (wheel_down) zooms out
                             model.three_d.zoomBy(if (is_up) 1.12 else 0.89);
+                        } else {
+                            // Scroll adjusts diode bias voltage smoothly
+                            model.diode_slider.nudge(if (is_up) 1.0 else -1.0);
+                            model.diode.setVoltage(model.diode_slider.value);
                         }
                     },
                     7 => {
@@ -1549,9 +1761,21 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.focus = .modal_btn;
                     model.syncFocus();
                     return .{ .dispatch = .open_modal };
+                } else if (hits.contains(&model.vi_btn, ev.x, ev.y)) {
+                    model.focus = .vi_btn;
+                    model.syncFocus();
+                    return .{ .dispatch = .toggle_vi };
                 } else if (hits.contains(&model.input, ev.x, ev.y)) {
                     model.focus = .input;
                     model.syncFocus();
+                } else if (hits.contains(&model.editor_sizer_hit, ev.x, ev.y)) {
+                    model.dragging_editor_sizer = true;
+                    model.editor_drag_start_y = ev.y;
+                    model.editor_drag_start_pad = model.editor_top_pad;
+                } else if (hits.localPos(&model.editor, ev.x, ev.y)) |pos| {
+                    model.focus = .editor;
+                    model.syncFocus();
+                    model.editor.clickAt(pos.x, pos.y);
                 } else if (hits.contains(&model.sizer_hit, ev.x, ev.y)) {
                     model.dragging_sizer = true;
                 } else if (hits.contains(&model.gfx_sizer_hit, ev.x, ev.y)) {
@@ -1577,6 +1801,17 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.three_d.dragging = true;
                     model.three_d.last_drag_x = ev.x;
                     model.three_d.last_drag_y = ev.y;
+                } else if (hits.localPos(&model.diode_slider, ev.x, ev.y)) |pos| {
+                    if (hits.boundsOf(&model.diode_slider)) |sb| {
+                        model.diode_slider.dragging = true;
+                        model.diode_slider.setFromLocalX(pos.x, sb.w);
+                        model.diode.setVoltage(model.diode_slider.value);
+                    }
+                } else if (hits.localPos(&model.diode, ev.x, ev.y)) |pos| {
+                    if (hits.boundsOf(&model.diode)) |db| {
+                        model.diode.injectChargeAtCell(pos.x, pos.y, db.w, db.h);
+                        model.diode.running = true;
+                    }
                 } else if (hits.localPos(&model.list, ev.x, ev.y)) |pos| {
                     const idx = model.list.scroll_offset + pos.y;
                     if (idx < model.list.items.len) {
@@ -1706,6 +1941,12 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             if (key == .escape) {
                 if (model.footer.expanded) {
                     model.footer.expanded = false;
+                } else if (model.editor.focused) {
+                    const act = model.editor.handleKey(.escape) catch .none;
+                    if (act == .blur) {
+                        model.focus = .boost_btn;
+                        model.syncFocus();
+                    }
                 } else if (model.input.focused) {
                     model.focus = .boost_btn;
                     model.syncFocus();
@@ -1781,10 +2022,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 model.meters_paused = !model.meters_paused;
                                 return .none;
                             } else if (model.tabs.active == 6) {
-                                if (model.gfx_list.selected == 0) {
-                                    model.fractal.toggleAutoZoom();
-                                } else {
-                                    model.three_d.toggleAutoRotate();
+                                switch (model.gfx_list.selected) {
+                                    0 => model.fractal.toggleAutoZoom(),
+                                    1 => model.three_d.toggleAutoRotate(),
+                                    else => model.diode.toggleRunning(),
                                 }
                                 return .none;
                             } else if (model.tabs.active == 7) {
@@ -1798,8 +2039,20 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 return .none;
                             }
                         },
-                        '+', '=' => return .{ .dispatch = .boost_progress },
+                        '+', '=' => {
+                            if (model.tabs.active == 6 and model.gfx_list.selected == 2) {
+                                model.diode_slider.nudge(1.0);
+                                model.diode.setVoltage(model.diode_slider.value);
+                                return .none;
+                            }
+                            return .{ .dispatch = .boost_progress };
+                        },
                         '-', '_' => {
+                            if (model.tabs.active == 6 and model.gfx_list.selected == 2) {
+                                model.diode_slider.nudge(-1.0);
+                                model.diode.setVoltage(model.diode_slider.value);
+                                return .none;
+                            }
                             model.progress.setRatio(model.progress.ratio - 0.10);
                             return .none;
                         },
@@ -1839,12 +2092,19 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
 
             if (key == .tab) {
                 if (model.tabs.active == 0) {
+                    // When inserting text in the multi-line editor, Tab indents; otherwise Tab cycles focus.
+                    if (model.focus == .editor and (!model.editor.vi_enabled or model.editor.vi_mode == .insert)) {
+                        _ = model.editor.handleKey(.tab) catch .none;
+                        return .none;
+                    }
                     model.focus = switch (model.focus) {
                         .boost_btn => .paste_btn,
                         .paste_btn => .reset_btn,
                         .reset_btn => .modal_btn,
                         .modal_btn => .input,
-                        .input => .boost_btn,
+                        .input => .editor,
+                        .editor => .vi_btn,
+                        .vi_btn => .boost_btn,
                     };
                     model.syncFocus();
                 } else if (model.tabs.active == 4) {
@@ -1863,10 +2123,20 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.input.clear();
                         }
                     },
+                    .editor => {
+                        const action = model.editor.handleKey(key) catch .none;
+                        if (action == .changed) {
+                            model.syncEditorSnapshot();
+                        } else if (action == .blur) {
+                            model.focus = .boost_btn;
+                            model.syncFocus();
+                        }
+                    },
                     .boost_btn => return model.boost_btn.handleKeyEffect(Msg, key, .boost_progress),
                     .paste_btn => return model.paste_btn.handleKeyEffect(Msg, key, .paste_sample),
                     .reset_btn => return model.reset_btn.handleKeyEffect(Msg, key, .reset_progress),
                     .modal_btn => return model.modal_btn.handleKeyEffect(Msg, key, .open_modal),
+                    .vi_btn => return model.vi_btn.handleKeyEffect(Msg, key, .toggle_vi),
                 },
                 1 => {
                     model.list.setViewportHeight(model.splitInnerHeight());
@@ -1917,8 +2187,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'O' => model.fractal.adjustIterations(-32),
                                 't' => model.fractal.nextDither(),
                                 'T' => model.fractal.prevDither(),
-                                'k' => model.fractal.adjustDotScale(0.25),
-                                'K' => model.fractal.adjustDotScale(-0.25),
+                                'k' => model.fractal.adjustDotScale(0.1),
+                                'K' => model.fractal.adjustDotScale(-0.1),
                                 'p' => model.fractal.toggleColorCycle(),
                                 'r' => model.fractal.reset(),
                                 'w' => model.fractal.panBy(0.0, -0.12),
@@ -1927,7 +2197,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'd' => model.fractal.panBy(0.12, 0.0),
                                 else => {},
                             }
-                        } else {
+                        } else if (model.gfx_list.selected == 1) {
                             switch (key.char) {
                                 'e' => model.three_d.nextEncoder(),
                                 'E' => model.three_d.prevEncoder(),
@@ -1944,9 +2214,31 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'V' => model.three_d.adjustContrast(-0.15),
                                 't' => model.three_d.nextDither(),
                                 'T' => model.three_d.prevDither(),
-                                'k' => model.three_d.adjustDotScale(0.25),
-                                'K' => model.three_d.adjustDotScale(-0.25),
+                                'k' => model.three_d.adjustDotScale(0.1),
+                                'K' => model.three_d.adjustDotScale(-0.1),
                                 'r' => model.three_d.reset(),
+                                else => {},
+                            }
+                        } else {
+                            switch (key.char) {
+                                'e' => model.diode.nextEncoder(),
+                                'E' => model.diode.prevEncoder(),
+                                'f' => {
+                                    model.diode_slider.setValue(0.95);
+                                    model.diode.setVoltage(0.95);
+                                },
+                                'b' => {
+                                    model.diode_slider.setValue(-2.2);
+                                    model.diode.setVoltage(-2.2);
+                                },
+                                'z' => {
+                                    model.diode_slider.setValue(-3.75);
+                                    model.diode.setVoltage(-3.75);
+                                },
+                                '0', 'r' => {
+                                    model.diode.reset();
+                                    model.diode_slider.setValue(0.0);
+                                },
                                 else => {},
                             }
                         }
@@ -2070,16 +2362,18 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
         ui.widget(&model.reset_btn),
         ui.text("   "),
         ui.widget(&model.modal_btn),
+        ui.text("   "),
+        ui.widget(&model.vi_btn),
     });
     btn_row.sizing.h = .{ .fixed = 1 };
 
     const input_node = ui.boxSized(
         ui.widget(&model.input),
-        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 5 } },
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 3 } },
         .{
             .border = .rounded,
-            .title = if (model.input.focused) "TextInput (Editing · Esc to exit, Shift+Tab for next tab)" else "TextInput (Click or Tab to edit · Horizontal Scroll & Paste)",
-            .padding = Padding.xy(1, 1),
+            .title = if (model.input.focused) "Quick Input (Enter to submit · Esc to exit)" else "Quick Input (Click or Tab)",
+            .padding = Padding.xy(0, 1),
             .style = .{ .fg = .{ .rgb = if (model.input.focused) th.accent else th.border } },
             .title_style = .{ .fg = .{ .rgb = th.accent } },
         },
@@ -2088,22 +2382,67 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
     const submitted_line = if (model.last_submitted.items.len > 0)
         std.fmt.allocPrint(ui.ally, "Last submitted: \"{s}\"", .{model.last_submitted.items}) catch ""
     else
-        "Last submitted: (none yet — press Enter while editing TextInput)";
+        "Last submitted: (none yet — press Enter while editing Quick Input)";
 
-    const hint_line = std.fmt.allocPrint(
-        ui.ally,
-        "Input length: {d: >3} bytes  ·  Editing: Ctrl+A/E/U/K/W, Esc to exit, Shift+Tab for next tab",
-        .{model.input.text().len},
-    ) catch "";
+    const op_str = model.editor.pending_op.label();
+    const editor_title = if (model.editor.focused)
+        std.fmt.allocPrint(ui.ally, "Editor [{s}{s}] · Ln {d}, Col {d} · {d} lines (Esc: Normal/Exit)", .{
+            model.editor.modeLabel(),
+            if (op_str.len > 0) op_str else "",
+            model.editor.cursor_row + 1,
+            model.editor.cursorDisplayCol() + 1,
+            model.editor.lineCount(),
+        }) catch "Editor"
+    else
+        std.fmt.allocPrint(ui.ally, "Editor [{s}] · {d} lines (Click or Tab to edit · Vi keys supported)", .{
+            model.editor.modeLabel(),
+            model.editor.lineCount(),
+        }) catch "Editor";
+
+    const editor_node = ui.boxSized(
+        model.editor.node(),
+        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+        .{
+            .border = .rounded,
+            .title = editor_title,
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = if (model.editor.focused) th.accent else th.border } },
+            .title_style = .{ .fg = .{ .rgb = if (model.editor.focused) th.secondary else th.accent } },
+        },
+    );
+
+    const hint_line = if (model.editor.vi_enabled)
+        "Vi keys: h/j/k/l · w/b/e · 0/^/$ · gg/G · i/a/I/A/o/O · x/dd/D/yy/cc/p/P/J · u / Ctrl+R · Esc"
+    else
+        "Editor (Standard): Arrows/Home/End/PgUp/PgDn · Enter (auto-indent) · Tab · Ctrl+A/E/K/U/W/Z/R · Esc";
+
+    const sizer_style: Style = if (model.dragging_editor_sizer)
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 85) }, .bold = true }
+    else if (model.hover_editor_sizer)
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 42) } }
+    else
+        .{ .fg = .{ .rgb = th.border } };
+    const editor_sizer = ui.ally.create(HorizontalSizer) catch @panic("OOM");
+    editor_sizer.* = .{
+        .sizer_id = &model.editor_sizer_hit,
+        .style = sizer_style,
+    };
+
+    const pad_h: u16 = @min(model.editor_top_pad, @as(u16, @intCast(@min(model.size.h -| 16, 65535))));
+    var pad_node = LayoutNode{
+        .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .fixed = pad_h } },
+        .content = .empty,
+    };
+    _ = &pad_node;
 
     return ui.vbox(.{
-        ui.text(""),
         btn_row,
-        ui.text(""),
         input_node,
         ui.text(submitted_line),
+        pad_node,
+        editor_sizer.node(),
+        editor_node,
         ui.text(hint_line),
-        ui.spacer(),
     });
 }
 
@@ -2430,58 +2769,122 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     const left_node = ui.ally.create(LayoutNode) catch @panic("OOM");
     left_node.* = ui.widgetGrow(&model.gfx_list);
 
-    const is_fractal = model.gfx_list.selected == 0;
-    const right_title = if (is_fractal)
-        std.fmt.allocPrint(ui.ally, "{s} · {s} ({s})", .{
+    const demo_idx = model.gfx_list.selected;
+    const right_title = switch (demo_idx) {
+        0 => std.fmt.allocPrint(ui.ally, "{s} · {s} ({s})", .{
             model.fractal.kind.name(),
             model.fractal.landmark.name(),
             model.fractal.encoder.name(),
-        }) catch "Fractal Zoomer"
-    else
-        std.fmt.allocPrint(ui.ally, "3D · {s} ({s})", .{
+        }) catch "Fractal Zoomer",
+        1 => std.fmt.allocPrint(ui.ally, "3D · {s} ({s})", .{
             model.three_d.mesh.name(),
             model.three_d.encoder.name(),
-        }) catch "3D Multi-Renderer";
+        }) catch "3D Multi-Renderer",
+        else => std.fmt.allocPrint(ui.ally, "PN Diode Lab ({s}) · V={d: >5.2}V · I={d: >6.1} mA", .{
+            model.diode.encoder.name(),
+            model.diode.bias_v,
+            DiodeSim.currentMa(model.diode.bias_v),
+        }) catch "PN Diode Lab",
+    };
 
     const zoom_str = if (model.fractal.zoom >= 1.0e5)
         std.fmt.allocPrint(ui.ally, "{e:.1}x", .{model.fractal.zoom}) catch "deep"
     else
         std.fmt.allocPrint(ui.ally, "{d: >7.1}x", .{model.fractal.zoom}) catch "1.0x";
 
-    const hud_line = if (is_fractal)
-        std.fmt.allocPrint(
-            ui.ally,
-            "[f] {s: <10} · [j] morph:{s: <3} · [e] {s: <10} · [c] {s: <12} · [t] {s: <13} · [u/i/o] iter:{d: >4} · Zoom:{s}",
-            .{
-                model.fractal.kind.name(),
-                if (model.fractal.julia_morph) "on" else "off",
-                model.fractal.encoder.name(),
-                model.fractal.palette.name(),
-                model.fractal.dither_mode.name(),
-                model.fractal.max_iter,
-                zoom_str,
-            },
-        ) catch ""
-    else
-        std.fmt.allocPrint(
-            ui.ally,
-            "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [t] {s: <13} · [d] {s: <11} · [c] {s: <10} · [k] dot:{d:.1}",
-            .{
-                model.three_d.encoder.name(),
-                model.three_d.mesh.name(),
-                model.three_d.torusDetailLabel(),
-                model.three_d.dither_mode.name(),
-                model.three_d.shading.name(),
-                model.three_d.palette.name(),
-                model.three_d.dot_scale,
-            },
-        ) catch "";
-
     const right_node = ui.ally.create(LayoutNode) catch @panic("OOM");
-    right_node.* = ui.vbox(.{
-        if (is_fractal) model.fractal.node() else model.three_d.node(),
-        ui.text(hud_line),
-    });
+    right_node.* = switch (demo_idx) {
+        0 => blk: {
+            const hud_line = std.fmt.allocPrint(
+                ui.ally,
+                "[f] {s: <10} · [j] morph:{s: <3} · [e] {s: <10} · [c] {s: <12} · [t] {s: <13} · [u/i/o] iter:{d: >4} · Zoom:{s}",
+                .{
+                    model.fractal.kind.name(),
+                    if (model.fractal.julia_morph) "on" else "off",
+                    model.fractal.encoder.name(),
+                    model.fractal.palette.name(),
+                    model.fractal.dither_mode.name(),
+                    model.fractal.max_iter,
+                    zoom_str,
+                },
+            ) catch "";
+            break :blk ui.vbox(.{
+                model.fractal.node(),
+                ui.text(hud_line),
+            });
+        },
+        1 => blk: {
+            const hud_line = std.fmt.allocPrint(
+                ui.ally,
+                "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [t] {s: <13} · [d] {s: <11} · [c] {s: <10} · [k] dot:{d:.1}",
+                .{
+                    model.three_d.encoder.name(),
+                    model.three_d.mesh.name(),
+                    model.three_d.torusDetailLabel(),
+                    model.three_d.dither_mode.name(),
+                    model.three_d.shading.name(),
+                    model.three_d.palette.name(),
+                    model.three_d.dot_scale,
+                },
+            ) catch "";
+            break :blk ui.vbox(.{
+                model.three_d.node(),
+                ui.text(hud_line),
+            });
+        },
+        else => blk: {
+            // Wire live Shockley I-V curve + knee rule + live operating point into Plot!
+            const layers = ui.ally.alloc(chart.PlotLayer, 4) catch @panic("OOM");
+            layers[0] = .{ .rule_y = .{
+                .value = 0.0,
+                .color = phosphor.Rgb.fromHex(th.border),
+            } };
+            layers[1] = .{ .rule_x = .{
+                .value = DiodeSim.KNEE_VOLTAGE,
+                .color = phosphor.Rgb.fromHex(0xFFCC44),
+                .label = "0.7V",
+            } };
+            layers[2] = .{ .line = .{
+                .series = .{
+                    .name = "I(V)",
+                    .xs = &model.diode.iv_v,
+                    .ys = &model.diode.iv_i,
+                    .color = phosphor.Rgb.fromHex(0x44EEFF),
+                },
+            } };
+            layers[3] = .{ .scatter = .{
+                .series = .{
+                    .name = "Bias",
+                    .xs = &model.diode.op_v,
+                    .ys = &model.diode.op_i,
+                    .color = phosphor.Rgb.fromHex(0xFF6688),
+                },
+            } };
+            model.diode_iv_plot.layers = layers;
+            model.diode_iv_plot.axis_style = .{ .fg = .{ .rgb = th.border } };
+            model.diode_iv_plot.label_style = .{ .fg = .{ .rgb = th.muted } };
+            model.diode_iv_plot.title_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+            model.diode_iv_plot.grid_style = .{ .fg = .{ .rgb = th.border }, .dim = true };
+
+            const hud_line = std.fmt.allocPrint(
+                ui.ally,
+                "[click] inject +/- · [drag/-/+] bias · [f] fwd · [b] rev · [z] zener · [e] {s: <10} · [Space] {s: <6}",
+                .{
+                    model.diode.encoder.name(),
+                    if (model.diode.running) "live" else "paused",
+                },
+            ) catch "";
+
+            const region_hdr = ui.justified("  P-type (+ holes)  [click left]", "[click right]  N-type (- electrons)  ");
+            break :blk ui.vbox(.{
+                region_hdr,
+                model.diode.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{ .weight = 3 } } }),
+                ui.widget(&model.diode_slider),
+                model.diode_iv_plot.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{ .weight = 2 } } }),
+                ui.text(hud_line),
+            });
+        },
+    };
 
     const divider_style: Style = if (model.dragging_gfx_sizer)
         .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 80) } }
@@ -3290,6 +3693,121 @@ test "widgets_demo: Charts tab (Live Telemetry Plot, Sparklines & Bars, Heatmap 
     try std.testing.expectEqual(chart.HeatmapCellMode.full, t.model.chart_hm_mode);
     try t.sendKey(.{ .char = 'b' });
     try std.testing.expect(t.model.chart_candle_block);
+}
+
+test "widgets_demo: Tab 1 multi-line TextArea editor with Vi mode & mouse click" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
+        .width = 96,
+        .height = 28,
+    });
+    defer t.deinit();
+
+    try std.testing.expect(t.containsText("Vi Mode: ON"));
+    try std.testing.expect(t.containsText("Editor [NORMAL]"));
+
+    // Click inside Editor via HitMap -> focuses editor in Vi Normal mode
+    const eb = t.widgetBounds(&t.model.editor).?;
+    try t.sendMouse(.{ .x = eb.x + 8, .y = eb.y + 1, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.editor.focused);
+    try std.testing.expectEqual(@as(usize, 1), t.model.editor.cursor_row);
+
+    // Vi Normal: j moves down, dd deletes line, u restores it
+    const lines_before = t.model.editor.lineCount();
+    try t.sendKey(.{ .char = 'j' });
+    try std.testing.expectEqual(@as(usize, 2), t.model.editor.cursor_row);
+    try t.sendKey(.{ .char = 'd' });
+    try t.sendKey(.{ .char = 'd' });
+    try std.testing.expectEqual(lines_before - 1, t.model.editor.lineCount());
+    try t.sendKey(.{ .char = 'u' });
+    try std.testing.expectEqual(lines_before, t.model.editor.lineCount());
+
+    // Enter Insert mode with 'o', type text, Esc -> Normal, Esc -> blur focus
+    try t.sendKey(.{ .char = 'o' });
+    try std.testing.expectEqual(phosphor.ViMode.insert, t.model.editor.vi_mode);
+    try t.sendText("const ok = true;");
+    try t.sendKey(.escape);
+    try std.testing.expectEqual(phosphor.ViMode.normal, t.model.editor.vi_mode);
+    try std.testing.expect(t.model.editor.focused);
+    try t.sendKey(.escape);
+    try std.testing.expect(!t.model.editor.focused);
+
+    // Click "Vi Mode: ON" button via HitMap -> toggles to Standard mode
+    const vb = t.widgetBounds(&t.model.vi_btn).?;
+    try t.sendMouse(.{ .x = vb.x + 2, .y = vb.y, .button = .left, .kind = .press });
+    try std.testing.expect(!t.model.editor.vi_enabled);
+    try std.testing.expect(t.containsText("Vi Mode: OFF"));
+
+    // Drag horizontal editor sizer down by 4 rows -> shrinks editor cleanly!
+    const esb = t.widgetBounds(&t.model.editor_sizer_hit).?;
+    const eb_before = t.widgetBounds(&t.model.editor).?;
+    try t.sendMouse(.{ .x = esb.x + 5, .y = esb.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.dragging_editor_sizer);
+    try t.sendMouse(.{ .x = esb.x + 5, .y = esb.y + 4, .button = .left, .kind = .drag });
+    try t.sendMouse(.{ .x = esb.x + 5, .y = esb.y + 4, .button = .left, .kind = .release });
+    try std.testing.expect(!t.model.dragging_editor_sizer);
+    try std.testing.expectEqual(@as(u16, 4), t.model.editor_top_pad);
+    const eb_after = t.widgetBounds(&t.model.editor).?;
+    try std.testing.expect(eb_after.h < eb_before.h);
+
+    // Snapshot round-trip preserves editor text, cursor, and Vi mode across hot-reload!
+    const snap = saveSnapshot(t.model);
+    var m2 = init(std.testing.allocator);
+    defer m2.deinit();
+    loadSnapshot(&m2, snap);
+    try std.testing.expect(!m2.editor.vi_enabled);
+    const restored = try m2.editor.getTextAlloc(std.testing.allocator);
+    defer std.testing.allocator.free(restored);
+    try std.testing.expect(std.mem.indexOf(u8, restored, "const ok = true;") != null);
+}
+
+test "widgets_demo: PN Diode Lab (DiodeSim + Voltage Slider + live Shockley I-V Plot)" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
+        .width = 104,
+        .height = 32,
+    });
+    defer t.deinit();
+
+    // Switch to Graphics tab ('7') and click "PN Diode Lab" in sidebar via HitMap
+    try t.sendKey(.{ .char = '7' });
+    const glb = t.widgetBounds(&t.model.gfx_list).?;
+    try t.sendMouse(.{ .x = glb.x + 2, .y = glb.y + 2, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(usize, 2), t.model.gfx_list.selected);
+    try std.testing.expect(t.containsText("PN Diode Lab"));
+    try std.testing.expect(t.containsText("Shockley I-V Curve"));
+
+    // Click inside DiodeSim via HitMap to inject charge on P-side and N-side (auto-starts sim!)
+    try std.testing.expect(!t.model.diode.running);
+    const db = t.widgetBounds(&t.model.diode).?;
+    try t.sendMouse(.{ .x = db.x + 3, .y = db.y + db.h / 2, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.diode.running);
+    try t.sendMouse(.{ .x = db.x + db.w - 3, .y = db.y + db.h / 2, .button = .left, .kind = .press });
+
+    // Forward bias preset ('f') -> positive voltage, narrow depletion, high current
+    try t.sendKey(.{ .char = 'f' });
+    try std.testing.expect(t.model.diode.bias_v > 0.7);
+    try std.testing.expect(DiodeSim.currentMa(t.model.diode.bias_v) > 5.0);
+
+    // Reverse bias preset ('b') -> negative voltage, wider depletion
+    const dep_fwd = DiodeSim.depletionFraction(t.model.diode.bias_v);
+    try t.sendKey(.{ .char = 'b' });
+    try std.testing.expect(t.model.diode.bias_v < -1.0);
+    try std.testing.expect(DiodeSim.depletionFraction(t.model.diode.bias_v) > dep_fwd);
+
+    // Click/drag Voltage Slider via HitMap -> updates diode bias_v
+    const sb = t.widgetBounds(&t.model.diode_slider).?;
+    try t.sendMouse(.{ .x = sb.x + sb.w - 8, .y = sb.y, .button = .left, .kind = .press });
+    try t.sendMouse(.{ .x = sb.x + sb.w - 8, .y = sb.y, .button = .left, .kind = .release });
+    try std.testing.expect(t.model.diode.bias_v > 0.0);
+
+    // Space toggles simulation pause/resume; tick advances sim_time; 'e' cycles encoder
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(!t.model.diode.running);
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(t.model.diode.running);
+    try t.tick(0.15);
+    try std.testing.expect(t.model.diode.sim_time > 0.0);
+    try t.sendKey(.{ .char = 'e' });
+    try std.testing.expectEqual(phosphor.Encoder.quadrant, t.model.diode.encoder);
 }
 
 test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arrow, charge clamp" {

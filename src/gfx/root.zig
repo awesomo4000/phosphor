@@ -6,6 +6,7 @@ pub const dither = @import("dither.zig");
 pub const demos = struct {
     pub const fractal = @import("demos/fractal.zig");
     pub const three_d = @import("demos/three_d.zig");
+    pub const diode = @import("demos/diode.zig");
 };
 
 pub const Rgba = surface.Rgba;
@@ -22,6 +23,7 @@ pub const FractalLandmark = demos.fractal.Landmark;
 pub const ThreeDRenderer = demos.three_d.ThreeDRenderer;
 pub const MeshKind = demos.three_d.MeshKind;
 pub const ShadingMode = demos.three_d.ShadingMode;
+pub const DiodeSim = demos.diode.DiodeSim;
 
 test {
     std.testing.refAllDecls(@This());

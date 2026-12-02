@@ -239,20 +239,23 @@ pub const DiodeSim = struct {
 
         const kind: CarrierKind = if (nx < 0.5) .hole else .electron;
         const base_angle = self.randFloat() * std.math.tau;
+        // Immediate bright flash ring at the click point so charge injection is unmistakable.
+        self.spawnFlash(nx, ny);
+        const junction_kick: f32 = if (kind == .hole) 0.42 else -0.42;
 
         for (0..INJECT_BURST_COUNT) |i| {
             const slot = self.allocParticleSlot();
             const frac = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(INJECT_BURST_COUNT));
             const angle = base_angle + frac * std.math.tau + (self.randFloat() - 0.5) * 0.25;
-            const speed: f32 = 0.22 + self.randFloat() * 0.24;
-            const jitter_x = (self.randFloat() - 0.5) * 0.015;
-            const jitter_y = (self.randFloat() - 0.5) * 0.025;
+            const speed: f32 = 0.24 + self.randFloat() * 0.26;
+            const jitter_x = (self.randFloat() - 0.5) * 0.02;
+            const jitter_y = (self.randFloat() - 0.5) * 0.03;
 
             self.particles[slot] = .{
                 .kind = kind,
                 .x = std.math.clamp(nx + jitter_x, 0.05, 0.95),
                 .y = std.math.clamp(ny + jitter_y, 0.08, 0.92),
-                .vx = @cos(angle) * speed,
+                .vx = @cos(angle) * speed + junction_kick,
                 .vy = @sin(angle) * speed,
                 .boost = 1.0,
                 .active = true,
@@ -308,22 +311,25 @@ pub const DiodeSim = struct {
             const jy = (self.randFloat() - 0.5) * 2.0 * thermal_amp;
 
             // Compute horizontal electrostatic + bias drift target velocity.
+            // Below the ~0.55V silicon turn-on threshold, the built-in barrier still blocks
+            // majority carriers so I ≈ 0 mA and no spontaneous recombination flashes occur.
             var target_vx: f32 = 0.0;
-            if (self.bias_v > 0.05) {
-                // Forward bias: holes drift right (+x), electrons drift left (-x).
-                const base_speed: f32 = 0.06 + 0.58 * @sqrt(forward_drive);
+            if (self.bias_v >= 0.55 and forward_drive > 0.005) {
+                // Forward conduction past the knee: holes drift right (+x), electrons drift left (-x).
+                const base_speed: f32 = 0.05 + 0.62 * @sqrt(forward_drive);
                 target_vx = if (p.kind == .hole) base_speed else -base_speed;
             } else if (self.bias_v <= diode.BREAKDOWN_VOLTAGE) {
                 // Reverse breakdown: avalanche sweep across the junction.
                 const av_speed: f32 = 0.20 + 0.55 * @sqrt(breakdown_drive);
                 target_vx = if (p.kind == .hole) -av_speed else av_speed;
             } else {
-                // Equilibrium or reverse bias: built-in + reverse field repels
-                // majority carriers out of the depletion zone.
-                const repel_strength: f32 = 0.25 + @as(f32, @floatCast(@max(0.0, -self.bias_v))) * 0.12;
-                if (p.kind == .hole and p.x > dep_left - 0.02) {
+                // Sub-threshold (< 0.55V) or reverse bias: depletion barrier repels
+                // ordinary majority carriers out of the depletion zone (barrier weakens as V -> 0.55V).
+                const barrier_v: f32 = @floatCast(@max(0.05, 0.70 - self.bias_v));
+                const repel_strength: f32 = 0.14 + barrier_v * 0.14;
+                if (p.kind == .hole and p.x > dep_left - 0.015) {
                     target_vx = -repel_strength;
-                } else if (p.kind == .electron and p.x < dep_right + 0.02) {
+                } else if (p.kind == .electron and p.x < dep_right + 0.015) {
                     target_vx = repel_strength;
                 }
             }
@@ -344,15 +350,15 @@ pub const DiodeSim = struct {
             }
 
             // Junction recombination / avalanche / terminal boundary handling.
-            if (self.bias_v > 0.15) {
+            if (self.bias_v >= 0.55 and forward_drive > 0.005) {
                 const recomb_band: f32 = @max(0.025, dep * 0.45);
                 const reached_junction = switch (p.kind) {
                     .hole => p.x >= 0.5 - recomb_band,
                     .electron => p.x <= 0.5 + recomb_band,
                 };
                 if (reached_junction) {
-                    // Probability of immediate recombination increases with forward current.
-                    const prob: f32 = std.math.clamp(0.25 + forward_drive * 0.75, 0.25, 1.0);
+                    // Probability of recombination scales with actual Shockley forward current.
+                    const prob: f32 = std.math.clamp(0.15 + forward_drive * 0.85, 0.15, 1.0);
                     if (self.randFloat() <= prob or p.boost > 0.1 or
                         (p.kind == .hole and p.x >= 0.54) or
                         (p.kind == .electron and p.x <= 0.46))
