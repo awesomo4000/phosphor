@@ -985,7 +985,7 @@ pub const Model = struct {
         return switch (self.tabs.active) {
             5 => !self.meters_paused and self.meterSpeedMultiplier() > 0.0,
             6 => if (self.gfx_list.selected == 0)
-                (self.fractal.auto_zoom or self.fractal.color_cycle)
+                (self.fractal.auto_zoom or self.fractal.julia_morph or self.fractal.color_cycle)
             else
                 self.three_d.auto_rotate,
             7 => self.chart_live,
@@ -1908,6 +1908,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'l' => model.fractal.nextLandmark(),
                                 'L' => model.fractal.prevLandmark(),
                                 'f' => model.fractal.toggleKind(),
+                                'j' => model.fractal.toggleJuliaMorph(),
                                 'u' => model.fractal.adjustIterations(1),
                                 'U' => model.fractal.adjustIterations(-1),
                                 'i' => model.fractal.adjustIterations(4),
@@ -2450,15 +2451,15 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     const hud_line = if (is_fractal)
         std.fmt.allocPrint(
             ui.ally,
-            "[f] {s: <10} · [e] {s: <10} · [c] {s: <12} · [t] {s: <13} · [u/i/o] iter:{d: >4} · Zoom:{s} · [Space] {s: <6}",
+            "[f] {s: <10} · [j] morph:{s: <3} · [e] {s: <10} · [c] {s: <12} · [t] {s: <13} · [u/i/o] iter:{d: >4} · Zoom:{s}",
             .{
                 model.fractal.kind.name(),
+                if (model.fractal.julia_morph) "on" else "off",
                 model.fractal.encoder.name(),
                 model.fractal.palette.name(),
                 model.fractal.dither_mode.name(),
                 model.fractal.max_iter,
                 zoom_str,
-                if (model.fractal.auto_zoom) "auto" else "paused",
             },
         ) catch ""
     else
@@ -3116,6 +3117,16 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     const j_re_frozen = t.model.fractal.julia_c_re;
     try t.tick(0.5);
     try std.testing.expectEqual(j_re_frozen, t.model.fractal.julia_c_re);
+    // 'j' toggles Julia morphing WITHOUT zooming!
+    const j_zoom_before = t.model.fractal.zoom;
+    try t.sendKey(.{ .char = 'j' });
+    try std.testing.expect(t.model.fractal.julia_morph);
+    try std.testing.expect(!t.model.fractal.auto_zoom);
+    try t.tick(0.5);
+    try std.testing.expect(t.model.fractal.julia_c_re != j_re_frozen);
+    try std.testing.expectEqual(j_zoom_before, t.model.fractal.zoom);
+    try t.sendKey(.{ .char = 'j' });
+    try std.testing.expect(!t.model.fractal.julia_morph);
     try t.sendKey(.{ .char = 'f' });
     try std.testing.expectEqual(phosphor.FractalKind.mandelbrot, t.model.fractal.kind);
 

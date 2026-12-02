@@ -201,7 +201,14 @@ pub fn applyTone(
         },
         .bayer => {
             const ink = shadeBayer(x, y, light);
-            return .{ .r = ink, .g = ink, .b = ink };
+            if (ink == 0) return .{ .r = 0, .g = 0, .b = 0 };
+            // Fill lit Bayer dots with peak-normalized hue from the active color palette.
+            const peak: f32 = @floatFromInt(@max(rgb.r, @max(rgb.g, @max(rgb.b, 1))));
+            return .{
+                .r = toByte(@as(f32, @floatFromInt(rgb.r)) * 255.0 / peak),
+                .g = toByte(@as(f32, @floatFromInt(rgb.g)) * 255.0 / peak),
+                .b = toByte(@as(f32, @floatFromInt(rgb.b)) * 255.0 / peak),
+            };
         },
         .fractal_mono, .fractal_wash, .fractal_ink => {
             const ink = shadeFractal(uv, dx, dy, light, dot_scale);
@@ -343,6 +350,9 @@ test "Dither3D fractal texture repeats cleanly and shades endpoint brightness" {
 test "Bayer 4x4 and DitherMode cycling + WashBuffer zero leaks" {
     try std.testing.expectEqual(@as(u8, 0), shadeBayer(0, 0, 0.0));
     try std.testing.expectEqual(@as(u8, 255), shadeBayer(0, 0, 1.0));
+    const bayer_tinted = applyTone(.bayer, .{ .r = 200, .g = 100, .b = 20 }, 0, 0, .{ 0, 0 }, .{ 0.01, 0 }, .{ 0, 0.01 }, 4.0);
+    try std.testing.expectEqual(@as(u8, 255), bayer_tinted.r);
+    try std.testing.expect(bayer_tinted.r > bayer_tinted.g and bayer_tinted.g > bayer_tinted.b);
 
     var m = DitherMode.none;
     for (0..7) |_| m = m.next();

@@ -136,6 +136,7 @@ pub const FractalZoomer = struct {
     center_y: f64,
     zoom: f64 = 120.0,
     auto_zoom: bool = false,
+    julia_morph: bool = false,
     color_cycle: bool = false,
     color_phase: f32 = 0.0,
     max_iter: u32 = 96,
@@ -185,13 +186,15 @@ pub const FractalZoomer = struct {
             self.dirty = true;
         }
 
-        if (self.auto_zoom) {
-            if (self.kind == .julia) {
-                self.julia_phase += @as(f64, dt) * 0.35;
-                self.julia_c_re = DEFAULT_JULIA_RE + 0.065 * @cos(self.julia_phase);
-                self.julia_c_im = DEFAULT_JULIA_IM + 0.045 * @sin(self.julia_phase * 1.3);
-            }
+        // Smooth Julia c-parameter morphing (works standalone via `julia_morph` without zooming!)
+        if (self.kind == .julia and (self.julia_morph or self.auto_zoom)) {
+            self.julia_phase += @as(f64, dt) * 0.35;
+            self.julia_c_re = DEFAULT_JULIA_RE + 0.065 * @cos(self.julia_phase);
+            self.julia_c_im = DEFAULT_JULIA_IM + 0.045 * @sin(self.julia_phase * 1.3);
+            self.dirty = true;
+        }
 
+        if (self.auto_zoom) {
             const speed: f64 = if (self.kind == .julia) 0.30 else 0.50;
             const auto_max: f64 = if (self.kind == .julia) AUTO_ZOOM_MAX_JULIA else AUTO_ZOOM_MAX_MANDELBROT;
             const auto_min: f64 = if (self.kind == .julia) AUTO_ZOOM_MIN else @min(self.landmark.defaultZoom(), 4.0);
@@ -355,7 +358,24 @@ pub const FractalZoomer = struct {
     }
 
     pub fn toggleAutoZoom(self: *FractalZoomer) void {
-        self.auto_zoom = !self.auto_zoom;
+        if (self.auto_zoom or self.julia_morph) {
+            self.auto_zoom = false;
+            self.julia_morph = false;
+        } else {
+            self.auto_zoom = true;
+        }
+    }
+
+    /// Toggle Julia c-parameter morphing without zooming.
+    /// If currently viewing Mandelbrot, switches to Julia mode and starts morphing immediately.
+    pub fn toggleJuliaMorph(self: *FractalZoomer) void {
+        if (self.kind != .julia) {
+            self.toggleKind();
+            self.julia_morph = true;
+        } else {
+            self.julia_morph = !self.julia_morph;
+        }
+        self.dirty = true;
     }
 
     pub fn toggleColorCycle(self: *FractalZoomer) void {
