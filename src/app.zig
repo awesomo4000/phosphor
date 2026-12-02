@@ -20,7 +20,9 @@ pub const DrawCommand = render_commands.DrawCommand;
 pub const LayoutNode = layout_mod.LayoutNode;
 pub const Rect = layout_mod.Rect;
 pub const Sizing = layout_mod.Sizing;
+pub const SizingAxis = layout_mod.SizingAxis;
 pub const Direction = layout_mod.Direction;
+pub const Alignment = layout_mod.Alignment;
 pub const renderTree = layout_mod.renderTree;
 pub const renderTreeWithPositions = layout_mod.renderTreeWithPositions;
 pub const RenderResult = layout_mod.RenderResult;
@@ -326,6 +328,50 @@ pub const Ui = struct {
         var node = LayoutNode.localWidget(w.localWidget());
         node.sizing.h = .{ .fixed = height };
         return node;
+    }
+
+    /// Create a widget that grows proportionally with the given weight (works in both hbox and vbox)
+    pub fn widgetWeight(_: *Ui, w: anytype, weight: u16) LayoutNode {
+        var node = LayoutNode.localWidget(w.localWidget());
+        node.sizing.w = .{ .grow = .{ .weight = weight } };
+        node.sizing.h = .{ .grow = .{ .weight = weight } };
+        return node;
+    }
+
+    /// Create a widget sized to a percentage (0..100) of its parent
+    pub fn widgetPercent(_: *Ui, w: anytype, pct: u8) LayoutNode {
+        var node = LayoutNode.localWidget(w.localWidget());
+        node.sizing.w = .{ .percent = pct };
+        node.sizing.h = .{ .percent = pct };
+        return node;
+    }
+
+    /// Render `floating` on top of `base` (clearing the floating region so `base` does not bleed through)
+    pub fn overlay(self: *Ui, base: LayoutNode, floating: LayoutNode) LayoutNode {
+        const base_ptr = self.ally.create(LayoutNode) catch @panic("OOM");
+        base_ptr.* = base;
+        const floating_ptr = self.ally.create(LayoutNode) catch @panic("OOM");
+        floating_ptr.* = floating;
+        return LayoutNode.overlay(base_ptr, floating_ptr);
+    }
+
+    /// Center `child` both horizontally and vertically inside available space
+    pub fn center(self: *Ui, child: LayoutNode) LayoutNode {
+        const nodes = self.ally.alloc(LayoutNode, 1) catch @panic("OOM");
+        nodes[0] = child;
+        return .{
+            .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+            .main_align = .center,
+            .cross_align = .center,
+            .content = .{ .children = nodes },
+        };
+    }
+
+    /// Scissor-clip `child`'s draw commands and widget hit bounds to its resolved rect
+    pub fn clip(self: *Ui, child: LayoutNode) LayoutNode {
+        const child_ptr = self.ally.create(LayoutNode) catch @panic("OOM");
+        child_ptr.* = child;
+        return LayoutNode.clip(child_ptr);
     }
 
     /// Create a pixel canvas layout node
@@ -931,6 +977,8 @@ pub fn App(comptime Module: type) type {
                     }
                 },
                 .styled => |s| return findCanvasRef(s.child),
+                .overlay => |ov| return findCanvasRef(ov.base) orelse findCanvasRef(ov.floating),
+                .clip => |c| return findCanvasRef(c),
                 else => {},
             }
             return null;
@@ -1166,6 +1214,13 @@ pub fn App(comptime Module: type) type {
                 },
                 .styled => |s| {
                     renderSimpleNode(screen, s.child, x, y, w, h);
+                },
+                .overlay => |ov| {
+                    renderSimpleNode(screen, ov.base, x, y, w, h);
+                    renderSimpleNode(screen, ov.floating, x, y, w, h);
+                },
+                .clip => |c| {
+                    renderSimpleNode(screen, c, x, y, w, h);
                 },
                 .widget, .local_widget, .empty, .cursor => {},
             }
@@ -1461,4 +1516,30 @@ test "Ui canvas returns LayoutNode with canvas variant" {
 
     try std.testing.expect(node.content == .canvas);
     try std.testing.expectEqualStrings("status", node.content.canvas.overlay_text.?);
+}
+
+test "Ui builders: overlay, center, clip, widgetWeight, widgetPercent" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var ui = Ui{ .ally = arena.allocator() };
+    const w1 = layout_mod.LocalText.init("A");
+    const w2 = layout_mod.LocalText.init("B");
+
+    const weighted = ui.hbox(.{
+        ui.widgetWeight(&w1, 1),
+        ui.widgetWeight(&w2, 2),
+    });
+    const w_res = try renderTreeWithPositions(&weighted, .{ .x = 0, .y = 0, .w = 30, .h = 5 }, arena.allocator());
+    try std.testing.expectEqual(@as(usize, 2), w_res.widget_positions.len);
+    try std.testing.expectEqual(@as(u16, 10), w_res.widget_positions[0].bounds.w);
+    try std.testing.expectEqual(@as(u16, 20), w_res.widget_positions[1].bounds.w);
+
+    const pct_modal = ui.widgetPercent(&w2, 50);
+    const tree = ui.clip(ui.overlay(ui.widgetGrow(&w1), ui.center(pct_modal)));
+    const ov_res = try renderTreeWithPositions(&tree, .{ .x = 0, .y = 0, .w = 40, .h = 20 }, arena.allocator());
+    try std.testing.expectEqual(@as(usize, 2), ov_res.widget_positions.len);
+    // Base is full 40x20, floating centered 50%x50% is (10, 5, 20, 10) and comes LAST
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 40, .h = 20 }, ov_res.widget_positions[0].bounds);
+    try std.testing.expectEqual(Rect{ .x = 10, .y = 5, .w = 20, .h = 10 }, ov_res.widget_positions[1].bounds);
 }

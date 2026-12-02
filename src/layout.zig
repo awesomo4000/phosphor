@@ -25,6 +25,26 @@ fn utf8BytesForColumns(str: []const u8, max_cols: u16) usize {
     return bytes;
 }
 
+/// Count how many terminal columns (UTF-8 codepoints) are in `str`.
+fn utf8ColumnCount(str: []const u8) u16 {
+    var cols: u16 = 0;
+    var bytes: usize = 0;
+
+    while (bytes < str.len) {
+        const byte = str[bytes];
+        const codepoint_len: usize = if (byte < 0x80) 1 else if (byte < 0xE0) 2 else if (byte < 0xF0) 3 else 4;
+
+        if (bytes + codepoint_len > str.len) break;
+        bytes += codepoint_len;
+        cols +|= 1;
+    }
+
+    return cols;
+}
+
+/// Static spaces buffer used for clearing overlay regions without heap allocation.
+const CLEAR_SPACES: [256]u8 = @splat(' ');
+
 /// Word-wrap `text` into lines of at most `max_cols` columns (UTF-8 safe).
 /// Respects explicit `\n` newlines, wraps on spaces when possible, and hard-breaks
 /// single words longer than `max_cols`.
@@ -89,15 +109,27 @@ pub const Rect = struct {
     h: u16,
 
     pub fn right(self: Rect) u16 {
-        return self.x + self.w;
+        return self.x +| self.w;
     }
 
     pub fn bottom(self: Rect) u16 {
-        return self.y + self.h;
+        return self.y +| self.h;
     }
 
     pub fn size(self: Rect) Size {
         return .{ .w = self.w, .h = self.h };
+    }
+
+    /// Return the intersection of two rectangles (empty `0x0` rect if disjoint).
+    pub fn intersect(self: Rect, other: Rect) Rect {
+        const x0 = @max(self.x, other.x);
+        const y0 = @max(self.y, other.y);
+        const x1 = @min(self.right(), other.right());
+        const y1 = @min(self.bottom(), other.bottom());
+        if (x0 >= x1 or y0 >= y1) {
+            return .{ .x = x0, .y = y0, .w = 0, .h = 0 };
+        }
+        return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
     }
 };
 
@@ -119,6 +151,13 @@ pub const Direction = enum {
     vertical,
 };
 
+/// Alignment of children along the main or cross axis
+pub const Alignment = enum {
+    start,
+    center,
+    end,
+};
+
 /// How an element sizes along one axis
 pub const SizingAxis = union(enum) {
     /// Fixed size in characters/rows
@@ -127,8 +166,11 @@ pub const SizingAxis = union(enum) {
     /// Fit to content with min/max bounds
     fit: struct { min: u16 = 0, max: u16 = 65535 },
 
-    /// Grow to fill available space with min/max bounds
-    grow: struct { min: u16 = 0, max: u16 = 65535 },
+    /// Grow to fill available space with min/max bounds and proportional weight
+    grow: struct { min: u16 = 0, max: u16 = 65535, weight: u16 = 1 },
+
+    /// Percentage of parent's available dimension (0..100, clamped at 100)
+    percent: u8,
 };
 
 /// Sizing for both axes
@@ -153,11 +195,11 @@ pub const Padding = struct {
     }
 
     pub fn horizontal(self: Padding) u16 {
-        return self.left + self.right;
+        return self.left +| self.right;
     }
 
     pub fn vertical(self: Padding) u16 {
-        return self.top + self.bottom;
+        return self.top +| self.bottom;
     }
 };
 
@@ -249,6 +291,12 @@ pub const LayoutNode = struct {
     /// Layout direction for children
     direction: Direction = .vertical,
 
+    /// Alignment of children along the main axis
+    main_align: Alignment = .start,
+
+    /// Alignment of children along the cross axis
+    cross_align: Alignment = .start,
+
     /// Content: either a widget (leaf) or children (branch)
     content: Content,
 
@@ -281,10 +329,22 @@ pub const LayoutNode = struct {
         /// Pixel canvas content (for graphics/pixel rendering)
         canvas: CanvasRef,
 
+        /// Overlay content - renders `base`, optionally clears under `floating`, then renders `floating` on top
+        overlay: @This().OverlayContent,
+
+        /// Clipped content - scissor-clips child draw commands and widget positions to this node's bounds
+        clip: *const LayoutNode,
+
         pub const StyledContent = struct {
             fg: ?u32 = null,
             bg: ?u32 = null,
             child: *const LayoutNode,
+        };
+
+        pub const OverlayContent = struct {
+            base: *const LayoutNode,
+            floating: *const LayoutNode,
+            clear_floating: bool = true,
         };
 
         /// Type-erased canvas reference (for generic Canvas(Ctx))
@@ -360,6 +420,21 @@ pub const LayoutNode = struct {
         };
     }
 
+    /// Create an overlay node (renders `base`, clears under `floating`, renders `floating` on top)
+    pub fn overlay(base: *const LayoutNode, floating: *const LayoutNode) LayoutNode {
+        return .{
+            .content = .{ .overlay = .{ .base = base, .floating = floating, .clear_floating = true } },
+        };
+    }
+
+    /// Create a scissor-clipped wrapper node (inherits `child.sizing`)
+    pub fn clip(child: *const LayoutNode) LayoutNode {
+        return .{
+            .sizing = child.sizing,
+            .content = .{ .clip = child },
+        };
+    }
+
     /// Create a canvas node (grows to fill available space)
     pub fn canvas(ref: Content.CanvasRef) LayoutNode {
         return .{
@@ -369,22 +444,25 @@ pub const LayoutNode = struct {
     }
 };
 
+/// Top-level alias for `LayoutNode.Content.OverlayContent`
+pub const OverlayContent = LayoutNode.Content.OverlayContent;
+
 /// Translate all position-related commands by an offset.
 /// Used to convert local widget coordinates to screen coordinates.
 fn translateCommands(commands: []DrawCommand, offset_x: u16, offset_y: u16) void {
     for (commands) |*cmd| {
         switch (cmd.*) {
             .move_cursor => |*pos| {
-                pos.x += offset_x;
-                pos.y += offset_y;
+                pos.x +|= offset_x;
+                pos.y +|= offset_y;
             },
             .draw_box => |*box| {
-                box.x += offset_x;
-                box.y += offset_y;
+                box.x +|= offset_x;
+                box.y +|= offset_y;
             },
             .draw_line => |*line| {
-                line.x += offset_x;
-                line.y += offset_y;
+                line.x +|= offset_x;
+                line.y +|= offset_y;
             },
             // These commands don't have positions
             .draw_text,
@@ -398,6 +476,163 @@ fn translateCommands(commands: []DrawCommand, offset_x: u16, offset_y: u16) void
             => {},
         }
     }
+}
+
+/// Append commands that clear every cell in `rect` to spaces with default attributes.
+fn appendClearRect(
+    rect: Rect,
+    allocator: Allocator,
+    commands: *std.ArrayList(DrawCommand),
+) !void {
+    if (rect.w == 0 or rect.h == 0) return;
+
+    try commands.append(allocator, .reset_attributes);
+    var row: u16 = 0;
+    while (row < rect.h) : (row += 1) {
+        try commands.append(allocator, .{ .move_cursor = .{ .x = rect.x, .y = rect.y +| row } });
+        var rem: u16 = rect.w;
+        while (rem > 0) {
+            const chunk: u16 = @min(rem, @as(u16, @intCast(CLEAR_SPACES.len)));
+            try commands.append(allocator, .{ .draw_text = .{ .text = CLEAR_SPACES[0..chunk] } });
+            rem -= chunk;
+        }
+    }
+}
+
+/// Scissor-clip a stream of draw commands cleanly to `bounds`.
+/// `draw_text` commands are clipped on UTF-8 codepoint boundaries without allocating
+/// new strings (returned slices subslice the original text).
+pub fn clipCommands(
+    commands: []const DrawCommand,
+    bounds: Rect,
+    allocator: Allocator,
+) ![]DrawCommand {
+    var out: std.ArrayList(DrawCommand) = .empty;
+    errdefer out.deinit(allocator);
+
+    if (bounds.w == 0 or bounds.h == 0) {
+        return out.toOwnedSlice(allocator);
+    }
+
+    const bx0: u16 = bounds.x;
+    const by0: u16 = bounds.y;
+    const bx1: u16 = bounds.right();
+    const by1: u16 = bounds.bottom();
+
+    var cur_x: u16 = 0;
+    var cur_y: u16 = 0;
+
+    for (commands) |cmd| {
+        switch (cmd) {
+            .move_cursor => |pos| {
+                cur_x = pos.x;
+                cur_y = pos.y;
+            },
+            .draw_text => |t| {
+                const total_cols = utf8ColumnCount(t.text);
+                if (cur_y >= by0 and cur_y < by1 and cur_x < bx1 and total_cols > 0) {
+                    const skip_cols: u16 = if (cur_x < bx0) bx0 - cur_x else 0;
+                    const start_x: u16 = @max(cur_x, bx0);
+                    const max_visible_cols: u16 = bx1 -| start_x;
+
+                    if (skip_cols < total_cols and max_visible_cols > 0) {
+                        const start_byte = utf8BytesForColumns(t.text, skip_cols);
+                        const rem_text = t.text[start_byte..];
+                        const vis_bytes = utf8BytesForColumns(rem_text, max_visible_cols);
+                        if (vis_bytes > 0) {
+                            try out.append(allocator, .{ .move_cursor = .{ .x = start_x, .y = cur_y } });
+                            try out.append(allocator, .{ .draw_text = .{ .text = rem_text[0..vis_bytes] } });
+                        }
+                    }
+                }
+                cur_x +|= total_cols;
+            },
+            .draw_box => |box| {
+                const box_rect = Rect{ .x = box.x, .y = box.y, .w = box.width, .h = box.height };
+                const inter = box_rect.intersect(bounds);
+                if (inter.w > 0 and inter.h > 0) {
+                    try out.append(allocator, .{ .draw_box = .{
+                        .x = inter.x,
+                        .y = inter.y,
+                        .width = inter.w,
+                        .height = inter.h,
+                        .style = box.style,
+                    } });
+                }
+            },
+            .draw_line => |line| {
+                switch (line.direction) {
+                    .horizontal => {
+                        if (line.y >= by0 and line.y < by1) {
+                            const ix0 = @max(line.x, bx0);
+                            const ix1 = @min(line.x +| line.length, bx1);
+                            if (ix0 < ix1) {
+                                try out.append(allocator, .{ .draw_line = .{
+                                    .x = ix0,
+                                    .y = line.y,
+                                    .length = ix1 - ix0,
+                                    .direction = .horizontal,
+                                    .style = line.style,
+                                } });
+                            }
+                        }
+                    },
+                    .vertical => {
+                        if (line.x >= bx0 and line.x < bx1) {
+                            const iy0 = @max(line.y, by0);
+                            const iy1 = @min(line.y +| line.length, by1);
+                            if (iy0 < iy1) {
+                                try out.append(allocator, .{ .draw_line = .{
+                                    .x = line.x,
+                                    .y = iy0,
+                                    .length = iy1 - iy0,
+                                    .direction = .vertical,
+                                    .style = line.style,
+                                } });
+                            }
+                        }
+                    },
+                }
+            },
+            .show_cursor => |sc| {
+                if (!sc.visible) {
+                    try out.append(allocator, cmd);
+                } else if (cur_x >= bx0 and cur_x < bx1 and cur_y >= by0 and cur_y < by1) {
+                    try out.append(allocator, .{ .move_cursor = .{ .x = cur_x, .y = cur_y } });
+                    try out.append(allocator, cmd);
+                }
+            },
+            .clear_line => {
+                if (cur_y >= by0 and cur_y < by1 and cur_x < bx1) {
+                    const start_x = @max(cur_x, bx0);
+                    const clear_w = bx1 -| start_x;
+                    if (clear_w > 0) {
+                        try out.append(allocator, .{ .move_cursor = .{ .x = start_x, .y = cur_y } });
+                        var rem: u16 = clear_w;
+                        while (rem > 0) {
+                            const chunk: u16 = @min(rem, @as(u16, @intCast(CLEAR_SPACES.len)));
+                            try out.append(allocator, .{ .draw_text = .{ .text = CLEAR_SPACES[0..chunk] } });
+                            rem -= chunk;
+                        }
+                    }
+                }
+            },
+            .clear_screen => {
+                try appendClearRect(bounds, allocator, &out);
+                cur_x = bx0;
+                cur_y = by0;
+            },
+            .set_color,
+            .set_style,
+            .reset_attributes,
+            .flush,
+            => {
+                try out.append(allocator, cmd);
+            },
+        }
+    }
+
+    return out.toOwnedSlice(allocator);
 }
 
 /// Calculate layout and render the tree
@@ -445,10 +680,10 @@ fn renderNode(
     commands: *std.ArrayList(DrawCommand),
     widget_positions: *std.ArrayList(WidgetPosition),
 ) !void {
-    // Apply padding to get content area
+    // Apply padding to get content area, clamped strictly inside `bounds`
     const content_bounds = Rect{
-        .x = bounds.x + node.padding.left,
-        .y = bounds.y + node.padding.top,
+        .x = bounds.x +| @min(node.padding.left, bounds.w),
+        .y = bounds.y +| @min(node.padding.top, bounds.h),
         .w = bounds.w -| node.padding.horizontal(),
         .h = bounds.h -| node.padding.vertical(),
     };
@@ -482,8 +717,8 @@ fn renderNode(
                     try widget_positions.append(allocator, .{
                         .widget_ptr = wp.widget_ptr,
                         .bounds = .{
-                            .x = wp.bounds.x + content_bounds.x,
-                            .y = wp.bounds.y + content_bounds.y,
+                            .x = wp.bounds.x +| content_bounds.x,
+                            .y = wp.bounds.y +| content_bounds.y,
                             .w = wp.bounds.w,
                             .h = wp.bounds.h,
                         },
@@ -498,7 +733,7 @@ fn renderNode(
             }
         },
         .children => |children| {
-            // Branch: calculate child bounds and render each
+            // Branch: calculate child bounds (2-pass width->height + alignment) and render each
             const child_bounds = try calculateChildBounds(node, children, content_bounds, allocator);
             defer allocator.free(child_bounds);
 
@@ -513,6 +748,7 @@ fn renderNode(
         // ─────────────────────────────────────────────────────────────
 
         .text => |str| {
+            if (content_bounds.w == 0 or content_bounds.h == 0) return;
             // Render text at current position
             try commands.append(allocator, .{ .move_cursor = .{ .x = content_bounds.x, .y = content_bounds.y } });
             // Truncate to width in columns (not bytes) - UTF-8 aware
@@ -539,10 +775,124 @@ fn renderNode(
                 try commands.append(allocator, .reset_attributes);
             }
         },
+        .overlay => |ov| {
+            // 1. Render base layer first
+            try renderNode(ov.base, content_bounds, allocator, commands, widget_positions);
+
+            // 2. Resolve floating layer's bounds within content_bounds using 2-pass sizing & alignment
+            const floating_bounds = resolveSingleNodeBounds(
+                ov.floating,
+                content_bounds,
+                node.direction,
+                node.main_align,
+                node.cross_align,
+            );
+
+            // 3. Optionally clear the floating region so base content doesn't bleed through.
+            // If `floating` is a transparent single-child alignment wrapper (e.g. `ui.center(modal)`),
+            // clear only the inner child's resolved rect so `base` stays visible around the modal.
+            if (ov.clear_floating) {
+                const clear_rect = try resolveOverlayClearRect(ov.floating, floating_bounds, allocator);
+                try appendClearRect(clear_rect, allocator, commands);
+            }
+
+            // 4. Render floating layer on top so its widget_positions come LAST (topmost in HitMap)
+            try renderNode(ov.floating, floating_bounds, allocator, commands, widget_positions);
+        },
+        .clip => |child| {
+            var sub_commands: std.ArrayList(DrawCommand) = .empty;
+            defer sub_commands.deinit(allocator);
+
+            var sub_positions: std.ArrayList(WidgetPosition) = .empty;
+            defer sub_positions.deinit(allocator);
+
+            try renderNode(child, content_bounds, allocator, &sub_commands, &sub_positions);
+
+            const clipped = try clipCommands(sub_commands.items, content_bounds, allocator);
+            defer allocator.free(clipped);
+            try commands.appendSlice(allocator, clipped);
+
+            for (sub_positions.items) |wp| {
+                const inter = wp.bounds.intersect(content_bounds);
+                if (inter.w > 0 and inter.h > 0) {
+                    try widget_positions.append(allocator, .{
+                        .widget_ptr = wp.widget_ptr,
+                        .bounds = inter,
+                    });
+                }
+            }
+        },
         .canvas => {
             // Pixel canvas nodes are rendered directly by the pixel backend
         },
     }
+}
+
+/// Resolve the region to clear beneath an overlay's floating node.
+/// If `floating` is a full-bleed single-child alignment container (like `ui.center(modal)`),
+/// returns the single child's resolved rect so only the modal area is cleared.
+fn resolveOverlayClearRect(
+    floating: *const LayoutNode,
+    floating_bounds: Rect,
+    allocator: Allocator,
+) !Rect {
+    if (floating.content == .children and
+        floating.content.children.len == 1 and
+        floating.sizing.w == .grow and
+        floating.sizing.h == .grow and
+        floating.padding.left == 0 and
+        floating.padding.right == 0 and
+        floating.padding.top == 0 and
+        floating.padding.bottom == 0)
+    {
+        const child_bounds = try calculateChildBounds(
+            floating,
+            floating.content.children,
+            floating_bounds,
+            allocator,
+        );
+        defer allocator.free(child_bounds);
+        return child_bounds[0];
+    }
+    return floating_bounds;
+}
+
+/// Resolve a single node's width and height (2-pass) and align it within `available`.
+fn resolveSingleNodeBounds(
+    node: *const LayoutNode,
+    available: Rect,
+    parent_dir: Direction,
+    main_align: Alignment,
+    cross_align: Alignment,
+) Rect {
+    // Pass 1: resolve width
+    const w = resolveCrossSize(node.sizing.w, available.w, measurePreferredWidth(node));
+    // Pass 2: resolve height given final width
+    const h = resolveCrossSize(node.sizing.h, available.h, measurePreferredHeight(node, w));
+
+    const align_x = if (parent_dir == .horizontal) main_align else cross_align;
+    const align_y = if (parent_dir == .vertical) main_align else cross_align;
+
+    const free_x = available.w -| w;
+    const free_y = available.h -| h;
+
+    const off_x: u16 = switch (align_x) {
+        .start => 0,
+        .center => free_x / 2,
+        .end => free_x,
+    };
+    const off_y: u16 = switch (align_y) {
+        .start => 0,
+        .center => free_y / 2,
+        .end => free_y,
+    };
+
+    return .{
+        .x = available.x +| off_x,
+        .y = available.y +| off_y,
+        .w = w,
+        .h = h,
+    };
 }
 
 /// Convert u32 RGB to Color enum (finds closest match)
@@ -560,7 +910,64 @@ fn colorFromU32(rgb: u32) render_commands.Color {
     return .white;
 }
 
-/// Calculate bounds for each child based on sizing rules
+/// Compute `pct%` of `available`, clamping `pct` to `0..100` without overflow.
+fn percentOf(available: u16, pct: u8) u16 {
+    const clamped_pct: u32 = @min(pct, 100);
+    return @intCast((@as(u32, available) * clamped_pct) / 100);
+}
+
+/// Resolve a single sizing axis against `available_dim` (used for cross-axis & single-node sizing).
+fn resolveCrossSize(sizing: SizingAxis, available_dim: u16, preferred: u16) u16 {
+    const raw: u16 = switch (sizing) {
+        .fixed => |size| size,
+        .percent => |pct| percentOf(available_dim, pct),
+        .fit => |fit| std.math.clamp(preferred, fit.min, fit.max),
+        .grow => |grow| std.math.clamp(available_dim, grow.min, grow.max),
+    };
+    return @min(raw, available_dim);
+}
+
+/// Distribute `remaining` space across `.grow` children proportionally to `weight`,
+/// handling integer division remainders cleanly and clamping each child to `[min, max]`.
+fn distributeWeightedGrow(
+    children: []const LayoutNode,
+    sizes: []u16,
+    is_vertical: bool,
+    remaining: u16,
+    total_weight: u32,
+) void {
+    if (total_weight == 0) return;
+
+    var allocated: u32 = 0;
+    for (children, 0..) |*child, i| {
+        const sizing = if (is_vertical) child.sizing.h else child.sizing.w;
+        if (sizing == .grow) {
+            const w: u32 = if (sizing.grow.weight == 0) 1 else sizing.grow.weight;
+            const share: u32 = (@as(u32, remaining) * w) / total_weight;
+            sizes[i] = @intCast(@min(share, std.math.maxInt(u16)));
+            allocated += share;
+        }
+    }
+
+    // Distribute any integer-division remainder (+1 each) to grow children in order
+    var leftover: u32 = @as(u32, remaining) -| allocated;
+    for (children, 0..) |*child, i| {
+        const sizing = if (is_vertical) child.sizing.h else child.sizing.w;
+        if (sizing == .grow) {
+            var sz = sizes[i];
+            if (leftover > 0) {
+                sz +|= 1;
+                leftover -= 1;
+            }
+            sizes[i] = std.math.clamp(sz, sizing.grow.min, sizing.grow.max);
+        }
+    }
+}
+
+/// Calculate bounds for each child using Clay-style 2-pass resolution:
+/// - Pass 1 (Width): resolve widths (fixed, fit, percent, weighted grow), clamped inside `available`.
+/// - Pass 2 (Height): resolve heights using each child's final resolved width (`getPreferredHeight(final_w)`).
+/// - Pass 3 (Position): apply `main_align` / `cross_align` and clamp strictly inside `available`.
 fn calculateChildBounds(
     parent: *const LayoutNode,
     children: []const LayoutNode,
@@ -573,138 +980,298 @@ fn calculateChildBounds(
     if (children.len == 0) return bounds;
 
     const is_vertical = parent.direction == .vertical;
-    const total_gap = parent.gap * @as(u16, @intCast(children.len -| 1));
-    const available_main = if (is_vertical)
-        available.h -| total_gap
-    else
-        available.w -| total_gap;
+    const gap_count: u16 = @intCast(@min(children.len -| 1, std.math.maxInt(u16)));
+    const total_gap: u16 = parent.gap *| gap_count;
 
-    // First pass: calculate fixed and fit sizes, count grow children
-    var fixed_total: u16 = 0;
-    var grow_count: u16 = 0;
-    var child_sizes = try allocator.alloc(u16, children.len);
-    defer allocator.free(child_sizes);
+    const child_widths = try allocator.alloc(u16, children.len);
+    defer allocator.free(child_widths);
 
-    for (children, 0..) |*child, i| {
-        const sizing = if (is_vertical) child.sizing.h else child.sizing.w;
-        switch (sizing) {
-            .fixed => |size| {
-                child_sizes[i] = size;
-                fixed_total += size;
-            },
-            .fit => |fit| {
-                // Ask widget for preferred size
-                const preferred = getPreferredSize(child, available, is_vertical);
-                child_sizes[i] = std.math.clamp(preferred, fit.min, fit.max);
-                fixed_total += child_sizes[i];
-            },
-            .grow => {
-                child_sizes[i] = 0; // Will be calculated
-                grow_count += 1;
-            },
+    const child_heights = try allocator.alloc(u16, children.len);
+    defer allocator.free(child_heights);
+
+    // ─────────────────────────────────────────────────────────────────
+    // Pass 1: Resolve Widths
+    // ─────────────────────────────────────────────────────────────────
+    if (is_vertical) {
+        // Width is the cross axis
+        for (children, 0..) |*child, i| {
+            const pref_w = if (child.sizing.w == .fit) measurePreferredWidth(child) else 0;
+            child_widths[i] = resolveCrossSize(child.sizing.w, available.w, pref_w);
         }
-    }
-
-    // Second pass: distribute remaining space to grow children
-    if (grow_count > 0) {
-        const remaining = available_main -| fixed_total;
-        const per_grow = remaining / grow_count;
-        var extra = remaining % grow_count;
+    } else {
+        // Width is the main axis
+        const available_w = available.w -| total_gap;
+        var fixed_total: u16 = 0;
+        var total_weight: u32 = 0;
 
         for (children, 0..) |*child, i| {
-            const sizing = if (is_vertical) child.sizing.h else child.sizing.w;
-            if (sizing == .grow) {
-                const grow = sizing.grow;
-                var size = per_grow;
-                if (extra > 0) {
-                    size += 1;
-                    extra -= 1;
-                }
-                child_sizes[i] = std.math.clamp(size, grow.min, grow.max);
+            switch (child.sizing.w) {
+                .fixed => |size| {
+                    child_widths[i] = size;
+                    fixed_total +|= size;
+                },
+                .percent => |pct| {
+                    const sz = percentOf(available_w, pct);
+                    child_widths[i] = sz;
+                    fixed_total +|= sz;
+                },
+                .fit => |fit| {
+                    const pref = measurePreferredWidth(child);
+                    const sz = std.math.clamp(pref, fit.min, fit.max);
+                    child_widths[i] = sz;
+                    fixed_total +|= sz;
+                },
+                .grow => |grow| {
+                    child_widths[i] = 0;
+                    total_weight += if (grow.weight == 0) 1 else grow.weight;
+                },
             }
+        }
+
+        if (total_weight > 0) {
+            const remaining = available_w -| fixed_total;
+            distributeWeightedGrow(children, child_widths, false, remaining, total_weight);
+        }
+
+        // Clamp horizontal child widths strictly to available.w so Pass 2 sees final resolved widths
+        var cursor_x: u16 = 0;
+        for (0..children.len) |i| {
+            const rem = available.w -| cursor_x;
+            child_widths[i] = @min(child_widths[i], rem);
+            cursor_x = cursor_x +| child_widths[i] +| parent.gap;
         }
     }
 
-    // Third pass: position children, clamped strictly within `available` bounds
-    var pos: u16 = if (is_vertical) available.y else available.x;
-    const max_end: u16 = if (is_vertical) available.y +| available.h else available.x +| available.w;
+    // ─────────────────────────────────────────────────────────────────
+    // Pass 2: Resolve Heights using each child's final resolved width
+    // ─────────────────────────────────────────────────────────────────
+    if (is_vertical) {
+        // Height is the main axis
+        const available_h = available.h -| total_gap;
+        var fixed_total: u16 = 0;
+        var total_weight: u32 = 0;
+
+        for (children, 0..) |*child, i| {
+            switch (child.sizing.h) {
+                .fixed => |size| {
+                    child_heights[i] = size;
+                    fixed_total +|= size;
+                },
+                .percent => |pct| {
+                    const sz = percentOf(available_h, pct);
+                    child_heights[i] = sz;
+                    fixed_total +|= sz;
+                },
+                .fit => |fit| {
+                    const pref = measurePreferredHeight(child, child_widths[i]);
+                    const sz = std.math.clamp(pref, fit.min, fit.max);
+                    child_heights[i] = sz;
+                    fixed_total +|= sz;
+                },
+                .grow => |grow| {
+                    child_heights[i] = 0;
+                    total_weight += if (grow.weight == 0) 1 else grow.weight;
+                },
+            }
+        }
+
+        if (total_weight > 0) {
+            const remaining = available_h -| fixed_total;
+            distributeWeightedGrow(children, child_heights, true, remaining, total_weight);
+        }
+    } else {
+        // Height is the cross axis (uses each child's final resolved width!)
+        for (children, 0..) |*child, i| {
+            const pref_h = if (child.sizing.h == .fit) measurePreferredHeight(child, child_widths[i]) else 0;
+            child_heights[i] = resolveCrossSize(child.sizing.h, available.h, pref_h);
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────
+    // Pass 3: Position children with main_align / cross_align, strictly clamped
+    // ─────────────────────────────────────────────────────────────────
+    var total_main: u16 = total_gap;
+    for (0..children.len) |i| {
+        total_main +|= if (is_vertical) child_heights[i] else child_widths[i];
+    }
+
+    const avail_main = if (is_vertical) available.h else available.w;
+    const free_main = avail_main -| total_main;
+    const main_offset: u16 = switch (parent.main_align) {
+        .start => 0,
+        .center => free_main / 2,
+        .end => free_main,
+    };
+
+    var pos: u16 = (if (is_vertical) available.y else available.x) +| main_offset;
+    const max_end: u16 = if (is_vertical) available.bottom() else available.right();
 
     for (0..children.len) |i| {
         const clamped_pos = @min(pos, max_end);
         const rem = max_end -| clamped_pos;
-        const clamped_size = @min(child_sizes[i], rem);
+        const main_size = @min(if (is_vertical) child_heights[i] else child_widths[i], rem);
+
+        const cross_avail = if (is_vertical) available.w else available.h;
+        const cross_size = @min(if (is_vertical) child_widths[i] else child_heights[i], cross_avail);
+        const free_cross = cross_avail -| cross_size;
+        const cross_offset: u16 = switch (parent.cross_align) {
+            .start => 0,
+            .center => free_cross / 2,
+            .end => free_cross,
+        };
+
         if (is_vertical) {
             bounds[i] = .{
-                .x = available.x,
+                .x = available.x +| cross_offset,
                 .y = clamped_pos,
-                .w = available.w,
-                .h = clamped_size,
+                .w = cross_size,
+                .h = main_size,
             };
         } else {
             bounds[i] = .{
                 .x = clamped_pos,
-                .y = available.y,
-                .w = clamped_size,
-                .h = available.h,
+                .y = available.y +| cross_offset,
+                .w = main_size,
+                .h = cross_size,
             };
         }
-        pos = clamped_pos +| clamped_size +| parent.gap;
+
+        pos = clamped_pos +| main_size +| parent.gap;
     }
 
     return bounds;
 }
 
-/// Get preferred size of a node along the main axis
-fn getPreferredSize(node: *const LayoutNode, available: Rect, is_vertical: bool) u16 {
-    switch (node.content) {
-        .widget => |widget| {
-            if (is_vertical) {
-                // For vertical layout, ask widget for height given width
-                return widget.getPreferredHeight(available.w);
-            } else {
-                // For horizontal layout, ask widget for preferred width
-                return widget.getPreferredWidth();
-            }
-        },
-        .local_widget => |widget| {
-            // Same logic for local widgets
-            if (is_vertical) {
-                return widget.getPreferredHeight(available.w);
-            } else {
-                return widget.getPreferredWidth();
-            }
-        },
-        .children => |children| {
-            // Sum children's preferred sizes
-            var total: u16 = 0;
-            for (children) |*child| {
-                total += getPreferredSize(child, available, is_vertical);
-            }
-            const gaps = node.gap * @as(u16, @intCast(children.len -| 1));
-            return total + gaps + node.padding.vertical();
-        },
-        .empty => return 0,
+/// Intrinsic width of a child node (respecting explicit `.fixed` or `.fit` bounds).
+fn childIntrinsicWidth(node: *const LayoutNode) u16 {
+    return switch (node.sizing.w) {
+        .fixed => |size| size,
+        .fit => |fit| std.math.clamp(measurePreferredWidth(node), fit.min, fit.max),
+        .grow, .percent => measurePreferredWidth(node),
+    };
+}
 
-        // Declarative nodes
-        .text => |str| {
-            if (is_vertical) {
-                return 1; // Text is single line
+/// Intrinsic height of a child node given its resolved width.
+fn childIntrinsicHeight(node: *const LayoutNode, available_width: u16) u16 {
+    return switch (node.sizing.h) {
+        .fixed => |size| size,
+        .fit => |fit| std.math.clamp(measurePreferredHeight(node, available_width), fit.min, fit.max),
+        .grow, .percent => measurePreferredHeight(node, available_width),
+    };
+}
+
+/// Get preferred width of a node (Pass 1 measurement).
+fn measurePreferredWidth(node: *const LayoutNode) u16 {
+    const pad_h = node.padding.horizontal();
+    const content_w: u16 = switch (node.content) {
+        .widget => |widget| widget.getPreferredWidth(),
+        .local_widget => |widget| widget.getPreferredWidth(),
+        .children => |children| blk: {
+            if (children.len == 0) break :blk 0;
+            if (node.direction == .horizontal) {
+                var total: u16 = 0;
+                for (children) |*child| {
+                    total +|= childIntrinsicWidth(child);
+                }
+                const gaps = node.gap *| @as(u16, @intCast(@min(children.len -| 1, std.math.maxInt(u16))));
+                break :blk total +| gaps;
             } else {
-                return @intCast(@min(str.len, 65535));
+                var max_w: u16 = 0;
+                for (children) |*child| {
+                    max_w = @max(max_w, childIntrinsicWidth(child));
+                }
+                break :blk max_w;
             }
         },
-        .cursor => return 0, // Cursor has no size
-        .styled => |style| {
-            return getPreferredSize(style.child, available, is_vertical);
-        },
-        .canvas => |ref| {
-            if (is_vertical) {
-                return @intCast(@min(ref.height.*, 65535));
+        .empty, .cursor => 0,
+        .text => |str| utf8ColumnCount(str),
+        .styled => |style| childIntrinsicWidth(style.child),
+        .clip => |child| childIntrinsicWidth(child),
+        .overlay => |ov| @max(childIntrinsicWidth(ov.base), childIntrinsicWidth(ov.floating)),
+        .canvas => |ref| @intCast(@min(ref.width.*, 65535)),
+    };
+    return content_w +| pad_h;
+}
+
+/// Get preferred height of a node given its final resolved `available_width` (Pass 2 measurement).
+fn measurePreferredHeight(node: *const LayoutNode, available_width: u16) u16 {
+    const pad_v = node.padding.vertical();
+    const inner_w = available_width -| node.padding.horizontal();
+    const content_h: u16 = switch (node.content) {
+        .widget => |widget| widget.getPreferredHeight(inner_w),
+        .local_widget => |widget| widget.getPreferredHeight(inner_w),
+        .children => |children| blk: {
+            if (children.len == 0) break :blk 0;
+            if (node.direction == .vertical) {
+                var total: u16 = 0;
+                for (children) |*child| {
+                    const pref_cw = if (child.sizing.w == .fit) measurePreferredWidth(child) else 0;
+                    const cw = resolveCrossSize(child.sizing.w, inner_w, pref_cw);
+                    total +|= childIntrinsicHeight(child, cw);
+                }
+                const gaps = node.gap *| @as(u16, @intCast(@min(children.len -| 1, std.math.maxInt(u16))));
+                break :blk total +| gaps;
             } else {
-                return @intCast(@min(ref.width.*, 65535));
+                // Horizontal container: resolve each child's width without heap allocation,
+                // then take the maximum preferred height across children.
+                const gaps = node.gap *| @as(u16, @intCast(@min(children.len -| 1, std.math.maxInt(u16))));
+                const avail_w = inner_w -| gaps;
+                var fixed_total: u16 = 0;
+                var total_weight: u32 = 0;
+                for (children) |*child| {
+                    switch (child.sizing.w) {
+                        .fixed => |sz| fixed_total +|= sz,
+                        .percent => |pct| fixed_total +|= percentOf(avail_w, pct),
+                        .fit => |fit| fixed_total +|= std.math.clamp(measurePreferredWidth(child), fit.min, fit.max),
+                        .grow => |grow| total_weight += if (grow.weight == 0) 1 else grow.weight,
+                    }
+                }
+                const remaining = avail_w -| fixed_total;
+                var allocated_grow: u32 = 0;
+                if (total_weight > 0) {
+                    for (children) |*child| {
+                        if (child.sizing.w == .grow) {
+                            const w: u32 = if (child.sizing.w.grow.weight == 0) 1 else child.sizing.w.grow.weight;
+                            allocated_grow += (@as(u32, remaining) * w) / total_weight;
+                        }
+                    }
+                }
+                var leftover: u32 = @as(u32, remaining) -| allocated_grow;
+                var cursor_x: u16 = 0;
+                var max_h: u16 = 0;
+                for (children) |*child| {
+                    const raw_w: u16 = switch (child.sizing.w) {
+                        .fixed => |sz| sz,
+                        .percent => |pct| percentOf(avail_w, pct),
+                        .fit => |fit| std.math.clamp(measurePreferredWidth(child), fit.min, fit.max),
+                        .grow => |grow| gblk: {
+                            const w: u32 = if (grow.weight == 0) 1 else grow.weight;
+                            var share: u16 = if (total_weight > 0)
+                                @intCast(@min((@as(u32, remaining) * w) / total_weight, std.math.maxInt(u16)))
+                            else
+                                0;
+                            if (leftover > 0) {
+                                share +|= 1;
+                                leftover -= 1;
+                            }
+                            break :gblk std.math.clamp(share, grow.min, grow.max);
+                        },
+                    };
+                    const cw = @min(raw_w, inner_w -| cursor_x);
+                    cursor_x = cursor_x +| cw +| node.gap;
+                    max_h = @max(max_h, childIntrinsicHeight(child, cw));
+                }
+                break :blk max_h;
             }
         },
-    }
+        .empty, .cursor => 0,
+        .text => 1,
+        .styled => |style| childIntrinsicHeight(style.child, inner_w),
+        .clip => |child| childIntrinsicHeight(child, inner_w),
+        .overlay => |ov| @max(childIntrinsicHeight(ov.base, inner_w), childIntrinsicHeight(ov.floating, inner_w)),
+        .canvas => |ref| @intCast(@min(ref.height.*, 65535)),
+    };
+    return content_h +| pad_v;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1091,4 +1658,422 @@ test "wrapText: word boundaries, newlines, hard breaks, UTF-8, and tiny widths" 
     const w0 = try wrapText(allocator, "abc", 0);
     defer allocator.free(w0);
     try std.testing.expectEqual(@as(usize, 0), w0.len);
+}
+
+test "weighted grow 1:2 split horizontal and vertical" {
+    const allocator = std.testing.allocator;
+
+    const h_layout = LayoutNode{
+        .direction = .horizontal,
+        .content = .{ .children = &[_]LayoutNode{
+            .{ .sizing = .{ .w = .{ .grow = .{ .weight = 1 } } }, .content = .empty },
+            .{ .sizing = .{ .w = .{ .grow = .{ .weight = 2 } } }, .content = .empty },
+        } },
+    };
+
+    const h_bounds = try calculateChildBounds(&h_layout, h_layout.content.children, .{ .x = 0, .y = 0, .w = 90, .h = 20 }, allocator);
+    defer allocator.free(h_bounds);
+
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 30, .h = 20 }, h_bounds[0]);
+    try std.testing.expectEqual(Rect{ .x = 30, .y = 0, .w = 60, .h = 20 }, h_bounds[1]);
+
+    // Non-divisible width (10 with 1:2 -> 4 and 6)
+    const h_rem = try calculateChildBounds(&h_layout, h_layout.content.children, .{ .x = 0, .y = 0, .w = 10, .h = 5 }, allocator);
+    defer allocator.free(h_rem);
+    try std.testing.expectEqual(@as(u16, 4), h_rem[0].w);
+    try std.testing.expectEqual(@as(u16, 6), h_rem[1].w);
+
+    // Vertical 1:2 split
+    const v_layout = LayoutNode{
+        .direction = .vertical,
+        .content = .{ .children = &[_]LayoutNode{
+            .{ .sizing = .{ .h = .{ .grow = .{ .weight = 1 } } }, .content = .empty },
+            .{ .sizing = .{ .h = .{ .grow = .{ .weight = 2 } } }, .content = .empty },
+        } },
+    };
+    const v_bounds = try calculateChildBounds(&v_layout, v_layout.content.children, .{ .x = 0, .y = 0, .w = 80, .h = 30 }, allocator);
+    defer allocator.free(v_bounds);
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 80, .h = 10 }, v_bounds[0]);
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 10, .w = 80, .h = 20 }, v_bounds[1]);
+
+    // Weight 0 does not divide by zero
+    const zero_w_layout = LayoutNode{
+        .direction = .horizontal,
+        .content = .{ .children = &[_]LayoutNode{
+            .{ .sizing = .{ .w = .{ .grow = .{ .weight = 0 } } }, .content = .empty },
+            .{ .sizing = .{ .w = .{ .grow = .{ .weight = 0 } } }, .content = .empty },
+        } },
+    };
+    const zw_bounds = try calculateChildBounds(&zero_w_layout, zero_w_layout.content.children, .{ .x = 0, .y = 0, .w = 20, .h = 10 }, allocator);
+    defer allocator.free(zw_bounds);
+    try std.testing.expectEqual(@as(u16, 10), zw_bounds[0].w);
+    try std.testing.expectEqual(@as(u16, 10), zw_bounds[1].w);
+}
+
+test "percent sizing on main and cross axes" {
+    const allocator = std.testing.allocator;
+
+    const h_layout = LayoutNode{
+        .direction = .horizontal,
+        .content = .{ .children = &[_]LayoutNode{
+            .{ .sizing = .{ .w = .{ .percent = 25 }, .h = .{ .percent = 50 } }, .content = .empty },
+            .{ .sizing = .{ .w = .{ .percent = 50 }, .h = .{ .grow = .{} } }, .content = .empty },
+            .{ .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .percent = 150 } }, .content = .empty }, // >100 clamped to 100
+        } },
+    };
+
+    const bounds = try calculateChildBounds(&h_layout, h_layout.content.children, .{ .x = 0, .y = 0, .w = 100, .h = 20 }, allocator);
+    defer allocator.free(bounds);
+
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 25, .h = 10 }, bounds[0]);
+    try std.testing.expectEqual(Rect{ .x = 25, .y = 0, .w = 50, .h = 20 }, bounds[1]);
+    try std.testing.expectEqual(Rect{ .x = 75, .y = 0, .w = 25, .h = 20 }, bounds[2]);
+}
+
+test "2-pass width-then-height reflow" {
+    const allocator = std.testing.allocator;
+
+    const ReflowWidget = struct {
+        chars: u16,
+        last_measured_width: u16 = 0,
+
+        fn getPreferredHeightFn(ptr: *anyopaque, width: u16) u16 {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.last_measured_width = width;
+            if (width == 0) return 0;
+            return (self.chars + width - 1) / width;
+        }
+
+        fn viewFn(_: *anyopaque, _: Size, alloc: Allocator) ![]DrawCommand {
+            return try alloc.alloc(DrawCommand, 0);
+        }
+
+        fn localWidget(self: *@This()) LocalWidgetVTable {
+            return .{
+                .ptr = self,
+                .getPreferredHeightFn = getPreferredHeightFn,
+                .viewFn = viewFn,
+            };
+        }
+    };
+
+    // Case 1: vbox child with 25% width (20 cols of 80) and fit height -> 40 chars wraps to 2 rows
+    var rw1 = ReflowWidget{ .chars = 40 };
+    const v_layout = LayoutNode{
+        .direction = .vertical,
+        .content = .{ .children = &[_]LayoutNode{
+            .{
+                .sizing = .{ .w = .{ .percent = 25 }, .h = .{ .fit = .{} } },
+                .content = .{ .local_widget = rw1.localWidget() },
+            },
+            .{ .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } }, .content = .empty },
+        } },
+    };
+
+    const v_bounds = try calculateChildBounds(&v_layout, v_layout.content.children, .{ .x = 0, .y = 0, .w = 80, .h = 24 }, allocator);
+    defer allocator.free(v_bounds);
+
+    try std.testing.expectEqual(@as(u16, 20), rw1.last_measured_width);
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 20, .h = 2 }, v_bounds[0]);
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 2, .w = 80, .h = 22 }, v_bounds[1]);
+
+    // Case 2: nested hbox (h = .fit) inside vbox; hbox child gets 10 cols -> 40 chars wraps to 4 rows
+    var rw2 = ReflowWidget{ .chars = 40 };
+    const nested = LayoutNode{
+        .direction = .vertical,
+        .content = .{ .children = &[_]LayoutNode{
+            .{
+                .direction = .horizontal,
+                .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .fit = .{} } },
+                .content = .{ .children = &[_]LayoutNode{
+                    .{
+                        .sizing = .{ .w = .{ .fixed = 10 }, .h = .{ .fit = .{} } },
+                        .content = .{ .local_widget = rw2.localWidget() },
+                    },
+                    .{ .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 1 } }, .content = .empty },
+                } },
+            },
+            .{ .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } }, .content = .empty },
+        } },
+    };
+
+    const n_bounds = try calculateChildBounds(&nested, nested.content.children, .{ .x = 0, .y = 0, .w = 80, .h = 24 }, allocator);
+    defer allocator.free(n_bounds);
+
+    try std.testing.expectEqual(@as(u16, 10), rw2.last_measured_width);
+    try std.testing.expectEqual(@as(u16, 4), n_bounds[0].h);
+    try std.testing.expectEqual(@as(u16, 4), n_bounds[1].y);
+    try std.testing.expectEqual(@as(u16, 20), n_bounds[1].h);
+}
+
+test "Alignment center and end on main and cross axes" {
+    const allocator = std.testing.allocator;
+
+    const single = [_]LayoutNode{
+        .{ .sizing = .{ .w = .{ .fixed = 20 }, .h = .{ .fixed = 4 } }, .content = .empty },
+    };
+
+    // Vertical center/center in 80x24 -> (30, 10, 20, 4)
+    const v_center = LayoutNode{
+        .direction = .vertical,
+        .main_align = .center,
+        .cross_align = .center,
+        .content = .{ .children = &single },
+    };
+    const vc = try calculateChildBounds(&v_center, &single, .{ .x = 0, .y = 0, .w = 80, .h = 24 }, allocator);
+    defer allocator.free(vc);
+    try std.testing.expectEqual(Rect{ .x = 30, .y = 10, .w = 20, .h = 4 }, vc[0]);
+
+    // Vertical end/end in 80x24 -> (60, 20, 20, 4)
+    const v_end = LayoutNode{
+        .direction = .vertical,
+        .main_align = .end,
+        .cross_align = .end,
+        .content = .{ .children = &single },
+    };
+    const ve = try calculateChildBounds(&v_end, &single, .{ .x = 0, .y = 0, .w = 80, .h = 24 }, allocator);
+    defer allocator.free(ve);
+    try std.testing.expectEqual(Rect{ .x = 60, .y = 20, .w = 20, .h = 4 }, ve[0]);
+
+    // Horizontal with 2 children (10x4 each, gap=2 -> total 22), main_align = .center, cross_align = .end
+    const pair = [_]LayoutNode{
+        .{ .sizing = .{ .w = .{ .fixed = 10 }, .h = .{ .fixed = 4 } }, .content = .empty },
+        .{ .sizing = .{ .w = .{ .fixed = 10 }, .h = .{ .fixed = 4 } }, .content = .empty },
+    };
+    const h_align = LayoutNode{
+        .direction = .horizontal,
+        .gap = 2,
+        .main_align = .center,
+        .cross_align = .end,
+        .content = .{ .children = &pair },
+    };
+    const ha = try calculateChildBounds(&h_align, &pair, .{ .x = 0, .y = 0, .w = 80, .h = 24 }, allocator);
+    defer allocator.free(ha);
+    try std.testing.expectEqual(Rect{ .x = 29, .y = 20, .w = 10, .h = 4 }, ha[0]);
+    try std.testing.expectEqual(Rect{ .x = 41, .y = 20, .w = 10, .h = 4 }, ha[1]);
+}
+
+test "overlay clears floating rect and orders floating widget_positions last (topmost)" {
+    const allocator = std.testing.allocator;
+
+    const base_w = LocalText.init("BASE_CONTENT");
+    const float_w = LocalText.init("MODAL");
+
+    const base_node = LayoutNode.localWidget(base_w.localWidget());
+    const float_node = LayoutNode.localWidgetSized(float_w.localWidget(), .{
+        .w = .{ .fixed = 10 },
+        .h = .{ .fixed = 3 },
+    });
+
+    const ov = LayoutNode{
+        .main_align = .center,
+        .cross_align = .center,
+        .content = .{ .overlay = .{
+            .base = &base_node,
+            .floating = &float_node,
+            .clear_floating = true,
+        } },
+    };
+
+    const res = try renderTreeWithPositions(&ov, .{ .x = 0, .y = 0, .w = 40, .h = 11 }, allocator);
+    defer allocator.free(res.commands);
+    defer allocator.free(res.widget_positions);
+
+    // Floating widget_position must come LAST so HitMap.hit() picks it first
+    try std.testing.expectEqual(@as(usize, 2), res.widget_positions.len);
+    try std.testing.expectEqual(@as(*anyopaque, @constCast(@ptrCast(&base_w))), res.widget_positions[0].widget_ptr);
+    try std.testing.expectEqual(@as(*anyopaque, @constCast(@ptrCast(&float_w))), res.widget_positions[1].widget_ptr);
+    try std.testing.expectEqual(Rect{ .x = 15, .y = 4, .w = 10, .h = 3 }, res.widget_positions[1].bounds);
+
+    // Verify order: BASE_CONTENT -> reset_attributes + 3 rows of 10 spaces -> MODAL
+    var base_idx: ?usize = null;
+    var clear_rows: usize = 0;
+    var modal_idx: ?usize = null;
+    for (res.commands, 0..) |cmd, i| {
+        switch (cmd) {
+            .draw_text => |t| {
+                if (std.mem.eql(u8, t.text, "BASE_CONTENT")) base_idx = i;
+                if (std.mem.eql(u8, t.text, "          ")) clear_rows += 1;
+                if (std.mem.eql(u8, t.text, "MODAL")) modal_idx = i;
+            },
+            else => {},
+        }
+    }
+    try std.testing.expect(base_idx != null);
+    try std.testing.expect(modal_idx != null);
+    try std.testing.expect(base_idx.? < modal_idx.?);
+    try std.testing.expectEqual(@as(usize, 3), clear_rows);
+
+    // Also verify clear_floating = false emits zero clearing rows
+    const ov_noclear = LayoutNode{
+        .main_align = .center,
+        .cross_align = .center,
+        .content = .{ .overlay = .{
+            .base = &base_node,
+            .floating = &float_node,
+            .clear_floating = false,
+        } },
+    };
+    const res2 = try renderTreeWithPositions(&ov_noclear, .{ .x = 0, .y = 0, .w = 40, .h = 11 }, allocator);
+    defer allocator.free(res2.commands);
+    defer allocator.free(res2.widget_positions);
+    var clear_rows2: usize = 0;
+    for (res2.commands) |cmd| {
+        if (cmd == .draw_text and std.mem.eql(u8, cmd.draw_text.text, "          ")) {
+            clear_rows2 += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), clear_rows2);
+}
+
+test "clip scissor-clips draw_text (UTF-8 safe), draw_box, draw_line, and LayoutNode.clip" {
+    const allocator = std.testing.allocator;
+
+    const bounds = Rect{ .x = 5, .y = 2, .w = 4, .h = 3 }; // x in [5, 9), y in [2, 5)
+    const raw = [_]DrawCommand{
+        // Outside vertically (y=1 < 2)
+        .{ .move_cursor = .{ .x = 5, .y = 1 } },
+        .{ .draw_text = .{ .text = "HIDDEN" } },
+        // Overflows left (x=3) and right (3+10=13 > 9) -> keeps chars at cols 2..6 ("2345")
+        .{ .move_cursor = .{ .x = 3, .y = 2 } },
+        .{ .draw_text = .{ .text = "0123456789" } },
+        // Multibyte UTF-8 overflowing left and right: starts at x=3, bounds.x=5 skips 2 ("αβ"), width 4 takes "γδεζ"
+        .{ .move_cursor = .{ .x = 3, .y = 3 } },
+        .{ .draw_text = .{ .text = "αβγδεζηθ" } },
+        // Box partially outside
+        .{ .draw_box = .{ .x = 3, .y = 1, .width = 5, .height = 5, .style = .single } },
+        // Horizontal line partially outside
+        .{ .draw_line = .{ .x = 2, .y = 4, .length = 10, .direction = .horizontal, .style = .single } },
+    };
+
+    const clipped = try clipCommands(&raw, bounds, allocator);
+    defer allocator.free(clipped);
+
+    var saw_ascii = false;
+    var saw_utf8 = false;
+    var saw_box = false;
+    var saw_line = false;
+    var last_x: u16 = 0;
+    var last_y: u16 = 0;
+
+    for (clipped) |cmd| {
+        switch (cmd) {
+            .move_cursor => |p| {
+                try std.testing.expect(p.x >= bounds.x and p.x < bounds.right());
+                try std.testing.expect(p.y >= bounds.y and p.y < bounds.bottom());
+                last_x = p.x;
+                last_y = p.y;
+            },
+            .draw_text => |t| {
+                try std.testing.expect(std.unicode.utf8ValidateSlice(t.text));
+                if (last_y == 2) {
+                    try std.testing.expectEqual(@as(u16, 5), last_x);
+                    try std.testing.expectEqualStrings("2345", t.text);
+                    saw_ascii = true;
+                } else if (last_y == 3) {
+                    try std.testing.expectEqual(@as(u16, 5), last_x);
+                    try std.testing.expectEqualStrings("γδεζ", t.text);
+                    saw_utf8 = true;
+                } else {
+                    return error.UnexpectedTextRow;
+                }
+            },
+            .draw_box => |b| {
+                try std.testing.expectEqual(@as(u16, 5), b.x);
+                try std.testing.expectEqual(@as(u16, 2), b.y);
+                try std.testing.expectEqual(@as(u16, 3), b.width);
+                try std.testing.expectEqual(@as(u16, 3), b.height);
+                saw_box = true;
+            },
+            .draw_line => |l| {
+                try std.testing.expectEqual(@as(u16, 5), l.x);
+                try std.testing.expectEqual(@as(u16, 4), l.y);
+                try std.testing.expectEqual(@as(u16, 4), l.length);
+                saw_line = true;
+            },
+            else => {},
+        }
+    }
+
+    try std.testing.expect(saw_ascii);
+    try std.testing.expect(saw_utf8);
+    try std.testing.expect(saw_box);
+    try std.testing.expect(saw_line);
+
+    // Also test LayoutNode.clip end-to-end with a misbehaving widget that draws outside its bounds
+    const OverflowWidget = struct {
+        fn viewFn(_: *anyopaque, _: Size, alloc: Allocator) ![]DrawCommand {
+            const cmds = try alloc.alloc(DrawCommand, 4);
+            cmds[0] = .{ .move_cursor = .{ .x = 0, .y = 0 } };
+            cmds[1] = .{ .draw_text = .{ .text = "ABCDEFGHIJ" } };
+            cmds[2] = .{ .move_cursor = .{ .x = 0, .y = 5 } };
+            cmds[3] = .{ .draw_text = .{ .text = "OUT_OF_BOUNDS" } };
+            return cmds;
+        }
+    };
+    var dummy: u8 = 0;
+    const child = LayoutNode.localWidget(.{ .ptr = &dummy, .viewFn = OverflowWidget.viewFn });
+    const clipped_node = LayoutNode.clip(&child);
+
+    const res = try renderTreeWithPositions(&clipped_node, .{ .x = 2, .y = 3, .w = 4, .h = 2 }, allocator);
+    defer allocator.free(res.commands);
+    defer allocator.free(res.widget_positions);
+
+    var text_count: usize = 0;
+    for (res.commands) |cmd| {
+        if (cmd == .draw_text) {
+            try std.testing.expectEqualStrings("ABCD", cmd.draw_text.text);
+            text_count += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), text_count);
+}
+
+test "degenerate 0x0, 1x1, and 3x3 clamping with zero leaks" {
+    const allocator = std.testing.allocator;
+
+    const w1 = LocalText.init("Hello World");
+    const w2 = LocalText.init("Floating Modal");
+
+    const base_children = [_]LayoutNode{
+        .{ .sizing = .{ .w = .{ .fixed = 50 }, .h = .{ .fixed = 10 } }, .content = .{ .local_widget = w1.localWidget() } },
+        .{ .sizing = .{ .w = .{ .percent = 75 }, .h = .{ .grow = .{ .weight = 2 } } }, .content = .{ .text = "Nested text" } },
+    };
+    const base_box = LayoutNode{
+        .direction = .vertical,
+        .padding = Padding.all(2),
+        .gap = 3,
+        .main_align = .center,
+        .cross_align = .end,
+        .content = .{ .children = &base_children },
+    };
+    const float_leaf = LayoutNode.localWidgetSized(w2.localWidget(), .{
+        .w = .{ .fixed = 20 },
+        .h = .{ .fixed = 8 },
+    });
+    const ov = LayoutNode{
+        .main_align = .center,
+        .cross_align = .center,
+        .content = .{ .overlay = .{ .base = &base_box, .floating = &float_leaf } },
+    };
+    const root = LayoutNode.clip(&ov);
+
+    const sizes = [_]Rect{
+        .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+        .{ .x = 0, .y = 0, .w = 1, .h = 1 },
+        .{ .x = 2, .y = 2, .w = 3, .h = 3 },
+    };
+
+    for (sizes) |b| {
+        const res = try renderTreeWithPositions(&root, b, allocator);
+        defer allocator.free(res.commands);
+        defer allocator.free(res.widget_positions);
+
+        for (res.widget_positions) |wp| {
+            try std.testing.expect(wp.bounds.x >= b.x);
+            try std.testing.expect(wp.bounds.y >= b.y);
+            try std.testing.expect(wp.bounds.right() <= b.right());
+            try std.testing.expect(wp.bounds.bottom() <= b.bottom());
+        }
+    }
 }
