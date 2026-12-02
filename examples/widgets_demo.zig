@@ -29,8 +29,34 @@ const Button = phosphor.Button;
 const List = phosphor.List;
 const ProgressBar = phosphor.ProgressBar;
 const Spinner = phosphor.Spinner;
+const SplitPane = phosphor.SplitPane;
+const KeyBinding = phosphor.KeyBinding;
+const Footer = phosphor.Footer;
+const Command = phosphor.Command;
+const CommandPalette = phosphor.CommandPalette;
 
 const tab_labels = [_][]const u8{ "Controls", "Themes", "Progress" };
+
+const key_bindings = [_]KeyBinding{
+    .{ .key = "Ctrl+P", .desc = "commands", .group = "General" },
+    .{ .key = "Tab", .desc = "focus", .group = "General" },
+    .{ .key = "1-3", .desc = "tabs", .group = "Navigation" },
+    .{ .key = "[ / ]", .desc = "split", .group = "Themes" },
+    .{ .key = "=/-", .desc = "charge", .group = "Controls" },
+    .{ .key = "?", .desc = "help", .group = "General" },
+    .{ .key = "q", .desc = "quit", .group = "General" },
+};
+
+const palette_commands = [_]Command{
+    .{ .id = "controls", .label = "Go to Controls Tab", .hint = "1" },
+    .{ .id = "themes", .label = "Go to Themes Tab", .hint = "2" },
+    .{ .id = "progress", .label = "Go to Progress Tab", .hint = "3" },
+    .{ .id = "next_theme", .label = "Next Theme", .hint = "↓" },
+    .{ .id = "boost", .label = "Boost Charge +10%", .hint = "=" },
+    .{ .id = "reset", .label = "Reset Demo State", .hint = "Reset" },
+    .{ .id = "toggle_help", .label = "Toggle Expanded Keybindings", .hint = "?" },
+    .{ .id = "quit", .label = "Quit Showcase", .hint = "q" },
+};
 
 const Theme = struct {
     name: []const u8,
@@ -248,185 +274,6 @@ fn appendRepeated(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, glyph: 
         try buf.appendSlice(allocator, glyph);
     }
 }
-
-/// Sleek single-line rounded SplitPane sharing ONE continuous vertical divider (`┬`/`│`/`┴`)
-/// between left and right panes. Bubbles up child `widget_positions` + registers the sizer
-/// hit region so mouse handling uses `phosphor.hitMap()` with zero hardcoded coordinates.
-const SplitPane = struct {
-    left: *const LayoutNode,
-    right: *const LayoutNode,
-    sizer_id: *const anyopaque,
-    left_title: []const u8,
-    right_title: []const u8,
-    split_col: u16,
-    border_style: Style,
-    title_style: Style,
-    divider_style: Style,
-
-    pub fn localWidget(self: *const SplitPane) LocalWidgetVTable {
-        return .{
-            .ptr = @constCast(@ptrCast(self)),
-            .getPreferredWidthFn = null,
-            .getPreferredHeightFn = null,
-            .viewFn = render,
-            .renderWithPositionsFn = renderWithPositions,
-        };
-    }
-
-    pub fn node(self: *const SplitPane) LayoutNode {
-        return .{
-            .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
-            .content = .{ .local_widget = self.localWidget() },
-        };
-    }
-
-    fn emitTopSegment(
-        cmds: *std.ArrayList(DrawCommand),
-        allocator: std.mem.Allocator,
-        start_x: u16,
-        span: usize,
-        title: []const u8,
-        border_style: Style,
-        title_style: Style,
-    ) !void {
-        if (span == 0) return;
-        try cmds.append(allocator, .{ .move_cursor = .{ .x = start_x, .y = 0 } });
-        if (title.len > 0 and span >= 4) {
-            const shown = sliceToCols(title, span - 3);
-            try cmds.append(allocator, .{ .set_style = border_style });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = "─ " } });
-            try cmds.append(allocator, .{ .set_style = title_style });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = shown.slice } });
-            var rem_buf: std.ArrayList(u8) = .empty;
-            try rem_buf.append(allocator, ' ');
-            const used = 2 + shown.cols + 1;
-            try appendRepeated(&rem_buf, allocator, "─", span -| used);
-            try cmds.append(allocator, .{ .set_style = border_style });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = try rem_buf.toOwnedSlice(allocator) } });
-        } else {
-            var seg: std.ArrayList(u8) = .empty;
-            try appendRepeated(&seg, allocator, "─", span);
-            try cmds.append(allocator, .{ .set_style = border_style });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = try seg.toOwnedSlice(allocator) } });
-        }
-        try cmds.append(allocator, .reset_attributes);
-    }
-
-    fn render(ptr: *anyopaque, size: LayoutSize, allocator: std.mem.Allocator) ![]DrawCommand {
-        const res = try renderWithPositions(ptr, size, allocator);
-        allocator.free(res.widget_positions);
-        return res.commands;
-    }
-
-    fn renderWithPositions(ptr: *anyopaque, size: LayoutSize, allocator: std.mem.Allocator) !RenderResult {
-        const self: *const SplitPane = @ptrCast(@alignCast(ptr));
-        var cmds: std.ArrayList(DrawCommand) = .empty;
-        errdefer cmds.deinit(allocator);
-        var positions: std.ArrayList(WidgetPosition) = .empty;
-        errdefer positions.deinit(allocator);
-
-        if (size.w < 10 or size.h < 3) {
-            return .{
-                .commands = try cmds.toOwnedSlice(allocator),
-                .widget_positions = try positions.toOwnedSlice(allocator),
-            };
-        }
-
-        const div_x: u16 = std.math.clamp(self.split_col, 4, size.w - 5);
-        const left_span: usize = div_x - 1;
-        const right_span: usize = (size.w - 1) - (div_x + 1);
-
-        // Register 3-column grab target centered on the shared divider for HitMap
-        try positions.append(allocator, .{
-            .widget_ptr = @constCast(self.sizer_id),
-            .bounds = .{ .x = div_x -| 1, .y = 0, .w = 3, .h = size.h },
-        });
-
-        // Top border: ╭─ left_title ───┬─ right_title ───╮
-        try cmds.append(allocator, .{ .move_cursor = .{ .x = 0, .y = 0 } });
-        try cmds.append(allocator, .{ .set_style = self.border_style });
-        try cmds.append(allocator, .{ .draw_text = .{ .text = "╭" } });
-        try emitTopSegment(&cmds, allocator, 1, left_span, self.left_title, self.border_style, self.title_style);
-
-        try cmds.append(allocator, .{ .move_cursor = .{ .x = div_x, .y = 0 } });
-        try cmds.append(allocator, .{ .set_style = self.divider_style });
-        try cmds.append(allocator, .{ .draw_text = .{ .text = "┬" } });
-
-        try emitTopSegment(&cmds, allocator, div_x + 1, right_span, self.right_title, self.border_style, self.title_style);
-
-        try cmds.append(allocator, .{ .move_cursor = .{ .x = size.w - 1, .y = 0 } });
-        try cmds.append(allocator, .{ .set_style = self.border_style });
-        try cmds.append(allocator, .{ .draw_text = .{ .text = "╮" } });
-
-        // Side borders & shared continuous vertical divider
-        var y: u16 = 1;
-        while (y < size.h - 1) : (y += 1) {
-            try cmds.append(allocator, .{ .set_style = self.border_style });
-            try cmds.append(allocator, .{ .move_cursor = .{ .x = 0, .y = y } });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = "│" } });
-            try cmds.append(allocator, .{ .move_cursor = .{ .x = size.w - 1, .y = y } });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = "│" } });
-
-            try cmds.append(allocator, .{ .set_style = self.divider_style });
-            try cmds.append(allocator, .{ .move_cursor = .{ .x = div_x, .y = y } });
-            try cmds.append(allocator, .{ .draw_text = .{ .text = "│" } });
-        }
-
-        // Bottom border: ╰───────────┴───────────────╯
-        try cmds.append(allocator, .{ .set_style = self.border_style });
-        try cmds.append(allocator, .{ .move_cursor = .{ .x = 0, .y = size.h - 1 } });
-        var bot_left: std.ArrayList(u8) = .empty;
-        try bot_left.appendSlice(allocator, "╰");
-        try appendRepeated(&bot_left, allocator, "─", left_span);
-        try cmds.append(allocator, .{ .draw_text = .{ .text = try bot_left.toOwnedSlice(allocator) } });
-
-        try cmds.append(allocator, .{ .set_style = self.divider_style });
-        try cmds.append(allocator, .{ .move_cursor = .{ .x = div_x, .y = size.h - 1 } });
-        try cmds.append(allocator, .{ .draw_text = .{ .text = "┴" } });
-
-        try cmds.append(allocator, .{ .set_style = self.border_style });
-        try cmds.append(allocator, .{ .move_cursor = .{ .x = div_x + 1, .y = size.h - 1 } });
-        var bot_right: std.ArrayList(u8) = .empty;
-        try appendRepeated(&bot_right, allocator, "─", right_span);
-        try bot_right.appendSlice(allocator, "╯");
-        try cmds.append(allocator, .{ .draw_text = .{ .text = try bot_right.toOwnedSlice(allocator) } });
-        try cmds.append(allocator, .reset_attributes);
-
-        const inner_h: u16 = size.h - 2;
-        if (left_span > 2 and inner_h > 0) {
-            const left_bounds = Rect{
-                .x = 2,
-                .y = 1,
-                .w = @intCast(left_span - 2),
-                .h = inner_h,
-            };
-            const left_res = try phosphor.renderTreeWithPositions(self.left, left_bounds, allocator);
-            defer allocator.free(left_res.commands);
-            defer allocator.free(left_res.widget_positions);
-            try cmds.appendSlice(allocator, left_res.commands);
-            try positions.appendSlice(allocator, left_res.widget_positions);
-        }
-
-        if (right_span > 2 and inner_h > 0) {
-            const right_bounds = Rect{
-                .x = div_x + 2,
-                .y = 1,
-                .w = @intCast(right_span - 2),
-                .h = inner_h,
-            };
-            const right_res = try phosphor.renderTreeWithPositions(self.right, right_bounds, allocator);
-            defer allocator.free(right_res.commands);
-            defer allocator.free(right_res.widget_positions);
-            try cmds.appendSlice(allocator, right_res.commands);
-            try positions.appendSlice(allocator, right_res.widget_positions);
-        }
-
-        return .{
-            .commands = try cmds.toOwnedSlice(allocator),
-            .widget_positions = try positions.toOwnedSlice(allocator),
-        };
-    }
-};
 
 /// Right-hand themed preview pane with dynamic word-wrapping & reflowing prose,
 /// multi-line wrapped table cells, breathing input box, and layout-registered button bounds.
@@ -799,6 +646,8 @@ pub const Model = struct {
     list: List,
     progress: ProgressBar,
     spinner: Spinner,
+    footer: Footer,
+    palette: CommandPalette,
     // Stable marker addresses for HitMap registration of SplitPane sizer & Preview buttons
     sizer_hit: u8 = 0,
     preview_primary_hit: u8 = 0,
@@ -842,12 +691,20 @@ pub const Model = struct {
                 .kind = .braille,
                 .label = "CRT electron beam active",
             }),
+            .footer = Footer.init(&key_bindings, .{}),
+            .palette = CommandPalette.init(allocator, &palette_commands, .{
+                .title = "Command Palette",
+                .placeholder = "Filter commands...",
+                .max_width = 54,
+                .max_height = 14,
+            }) catch @panic("palette init failed"),
         };
         m.applyTheme();
         return m;
     }
 
     pub fn deinit(self: *Model) void {
+        self.palette.deinit();
         self.input.deinit();
         self.last_submitted.deinit(self.allocator);
     }
@@ -921,14 +778,18 @@ pub const Model = struct {
         self.progress.label_style = .{ .fg = .{ .rgb = th.muted } };
         self.spinner.style = .{ .fg = .{ .rgb = th.accent } };
         self.spinner.label_style = .{ .fg = .{ .rgb = th.text } };
+        self.footer.key_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.footer.desc_style = .{ .fg = .{ .rgb = th.muted } };
+        self.footer.sep_style = .{ .fg = .{ .rgb = th.border } };
+        self.palette.border_style = .{ .fg = .{ .rgb = th.border } };
+        self.palette.title_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.palette.hint_style = .{ .fg = .{ .rgb = th.muted } };
+        self.palette.list.selected_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.palette.list.match_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
     }
 
     fn clampSplit(self: *Model, desired: u16) u16 {
-        const w: u16 = @intCast(@min(self.size.w, 65535));
-        const min_left: u16 = 16;
-        const max_left: u16 = w -| 22;
-        if (max_left <= min_left) return w / 2;
-        return std.math.clamp(desired, min_left, max_left);
+        return SplitPane.clampSplit(@intCast(@min(self.size.w, 65535)), desired, 16, 22);
     }
 
     fn splitInnerHeight(self: *const Model) usize {
@@ -1113,8 +974,50 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         .key => |key| {
             if (key == .ctrl_c) return .quit;
 
+            // Ctrl+P toggles the Command Palette overlay from anywhere
+            if (key == .ctrl_p) {
+                model.palette.toggle();
+                return .none;
+            }
+
+            // When Command Palette is open, it owns keyboard input
+            if (model.palette.is_open) {
+                const action = model.palette.handleKey(key) catch .none;
+                switch (action) {
+                    .none, .closed => return .none,
+                    .executed => |cmd_id| {
+                        if (std.mem.eql(u8, cmd_id, "controls")) {
+                            model.tabs.active = 0;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "themes")) {
+                            model.tabs.active = 1;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "progress")) {
+                            model.tabs.active = 2;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "next_theme")) {
+                            model.list.selected = (model.list.selected + 1) % themes.len;
+                            model.applyTheme();
+                        } else if (std.mem.eql(u8, cmd_id, "boost")) {
+                            return .{ .dispatch = .boost_progress };
+                        } else if (std.mem.eql(u8, cmd_id, "reset")) {
+                            return .{ .dispatch = .reset_progress };
+                        } else if (std.mem.eql(u8, cmd_id, "toggle_help")) {
+                            model.footer.expanded = !model.footer.expanded;
+                        } else if (std.mem.eql(u8, cmd_id, "quit")) {
+                            return .quit;
+                        }
+                        return .none;
+                    },
+                }
+            }
+
             if (key == .char and key.char == 'q' and !model.input.focused) {
                 return .quit;
+            }
+            if (key == .char and key.char == '?' and !model.input.focused) {
+                model.footer.expanded = !model.footer.expanded;
+                return .none;
             }
             if (key == .escape) {
                 if (model.input.focused) {
@@ -1242,7 +1145,7 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
             model.split_col,
         }) catch "";
 
-    return ui.vbox(.{
+    const base = ui.vbox(.{
         header,
         ui.separator(),
         ui.widget(&model.tabs),
@@ -1250,8 +1153,13 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         body,
         ui.separator(),
         ui.text(mouse_status),
-        ui.text("Tab: focus  ·  1-3/Arrows: tabs  ·  [/] or drag │: split  ·  =/+/-: charge  ·  q: quit"),
+        ui.widget(&model.footer),
     });
+
+    if (model.palette.is_open) {
+        return ui.overlay(base, model.palette.node());
+    }
+    return base;
 }
 
 fn buildControlsTab(model: *Model, ui: *Ui) LayoutNode {
@@ -1291,13 +1199,6 @@ fn buildControlsTab(model: *Model, ui: *Ui) LayoutNode {
     });
 }
 
-fn brightenRgb(rgb: u32, delta: u8) u32 {
-    const r: u32 = @min(((rgb >> 16) & 0xFF) + delta, 0xFF);
-    const g: u32 = @min(((rgb >> 8) & 0xFF) + delta, 0xFF);
-    const b: u32 = @min((rgb & 0xFF) + delta, 0xFF);
-    return (r << 16) | (g << 8) | b;
-}
-
 fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
     const split_x = model.clampSplit(model.split_col);
@@ -1322,9 +1223,9 @@ fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
     const preview_title = std.fmt.allocPrint(ui.ally, "Preview · {s}", .{th.name}) catch "Preview";
 
     const divider_style: Style = if (model.dragging_sizer)
-        .{ .fg = .{ .rgb = brightenRgb(th.border, 80) } }
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 80) } }
     else if (model.hover_sizer)
-        .{ .fg = .{ .rgb = brightenRgb(th.border, 38) } }
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 38) } }
     else
         .{ .fg = .{ .rgb = th.border } };
 
@@ -1336,6 +1237,8 @@ fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
         .left_title = "Themes",
         .right_title = preview_title,
         .split_col = split_x,
+        .min_left = 16,
+        .min_right = 22,
         .border_style = .{ .fg = .{ .rgb = th.border } },
         .title_style = .{ .fg = .{ .rgb = th.secondary } },
         .divider_style = divider_style,
@@ -1460,6 +1363,15 @@ test "widgets_demo: HitMap mouse routing, word-wrap reflow, sizer drag" {
     const frame_before = t.model.spinner.frame;
     try t.tick(0.15);
     try std.testing.expect(t.model.spinner.frame != frame_before);
+
+    // Open Command Palette with Ctrl+P, fuzzy-search "next", execute "Next Theme"
+    try t.sendKey(.ctrl_p);
+    try std.testing.expect(t.model.palette.is_open);
+    try std.testing.expect(t.containsText("Command Palette"));
+    try t.sendText("next");
+    try t.sendKey(.enter);
+    try std.testing.expect(!t.model.palette.is_open);
+    try std.testing.expectEqual(@as(usize, 2), t.model.list.selected);
 
     // Quit via 'q'
     try t.sendKey(.{ .char = 'q' });

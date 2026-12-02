@@ -7,6 +7,15 @@ pub const button = @import("button.zig");
 pub const list = @import("list.zig");
 pub const tabs = @import("tabs.zig");
 pub const progress = @import("progress.zig");
+pub const paragraph = @import("paragraph.zig");
+pub const table = @import("table.zig");
+pub const scrollbar = @import("scrollbar.zig");
+pub const scroll_view = @import("scroll_view.zig");
+pub const split_pane = @import("split_pane.zig");
+pub const modal = @import("modal.zig");
+pub const keymap = @import("keymap.zig");
+pub const fuzzy_list = @import("fuzzy_list.zig");
+pub const command_palette = @import("command_palette.zig");
 
 pub const Separator = separator.Separator;
 pub const Box = box.Box;
@@ -19,6 +28,23 @@ pub const Select = list.Select;
 pub const Tabs = tabs.Tabs;
 pub const ProgressBar = progress.ProgressBar;
 pub const Spinner = progress.Spinner;
+pub const Paragraph = paragraph.Paragraph;
+pub const Span = paragraph.Span;
+pub const Table = table.Table;
+pub const Column = table.Column;
+pub const ColumnWidth = table.ColumnWidth;
+pub const Scrollbar = scrollbar.Scrollbar;
+pub const ScrollView = scroll_view.ScrollView;
+pub const Viewport = scroll_view.Viewport;
+pub const SplitPane = split_pane.SplitPane;
+pub const Modal = modal.Modal;
+pub const KeyBinding = keymap.KeyBinding;
+pub const KeyMap = keymap.KeyMap;
+pub const Footer = keymap.Footer;
+pub const FuzzyList = fuzzy_list.FuzzyList;
+pub const fuzzyScore = fuzzy_list.fuzzyScore;
+pub const Command = command_palette.Command;
+pub const CommandPalette = command_palette.CommandPalette;
 
 test {
     _ = separator;
@@ -28,4 +54,13 @@ test {
     _ = list;
     _ = tabs;
     _ = progress;
+    _ = paragraph;
+    _ = table;
+    _ = scrollbar;
+    _ = scroll_view;
+    _ = split_pane;
+    _ = modal;
+    _ = keymap;
+    _ = fuzzy_list;
+    _ = command_palette;
 }
