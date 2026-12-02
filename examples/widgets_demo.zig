@@ -1914,6 +1914,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'I' => model.fractal.adjustIterations(-4),
                                 'o' => model.fractal.adjustIterations(32),
                                 'O' => model.fractal.adjustIterations(-32),
+                                't' => model.fractal.nextDither(),
+                                'T' => model.fractal.prevDither(),
+                                'k' => model.fractal.adjustDotScale(0.25),
+                                'K' => model.fractal.adjustDotScale(-0.25),
                                 'p' => model.fractal.toggleColorCycle(),
                                 'r' => model.fractal.reset(),
                                 'w' => model.fractal.panBy(0.0, -0.12),
@@ -1937,6 +1941,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'B' => model.three_d.adjustBrightness(-0.08),
                                 'v' => model.three_d.adjustContrast(0.15),
                                 'V' => model.three_d.adjustContrast(-0.15),
+                                't' => model.three_d.nextDither(),
+                                'T' => model.three_d.prevDither(),
+                                'k' => model.three_d.adjustDotScale(0.25),
+                                'K' => model.three_d.adjustDotScale(-0.25),
                                 'r' => model.three_d.reset(),
                                 else => {},
                             }
@@ -2442,11 +2450,12 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     const hud_line = if (is_fractal)
         std.fmt.allocPrint(
             ui.ally,
-            "[f] {s: <10} · [e] {s: <10} · [c] {s: <12} · [l] spot · [u/i/o] iter:{d: >4} · Zoom:{s} · [Space] {s: <6}",
+            "[f] {s: <10} · [e] {s: <10} · [c] {s: <12} · [t] {s: <13} · [u/i/o] iter:{d: >4} · Zoom:{s} · [Space] {s: <6}",
             .{
                 model.fractal.kind.name(),
                 model.fractal.encoder.name(),
                 model.fractal.palette.name(),
+                model.fractal.dither_mode.name(),
                 model.fractal.max_iter,
                 zoom_str,
                 if (model.fractal.auto_zoom) "auto" else "paused",
@@ -2455,16 +2464,15 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     else
         std.fmt.allocPrint(
             ui.ally,
-            "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [d] {s: <11} · [c] {s: <10} · [b/B] br:{d: >5.2} · [v/V] ct:{d:.2} · Zoom:{d:.2}x",
+            "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [t] {s: <13} · [d] {s: <11} · [c] {s: <10} · [k] dot:{d:.1}",
             .{
                 model.three_d.encoder.name(),
                 model.three_d.mesh.name(),
                 model.three_d.torusDetailLabel(),
+                model.three_d.dither_mode.name(),
                 model.three_d.shading.name(),
                 model.three_d.palette.name(),
-                model.three_d.brightness,
-                model.three_d.contrast,
-                model.three_d.zoom,
+                model.three_d.dot_scale,
             },
         ) catch "";
 
@@ -3163,6 +3171,25 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try std.testing.expect(!t.model.modal_open);
     try t.sendKey(.{ .char = 'M' });
     try std.testing.expectEqual(@as(u8, 1), t.model.three_d.torus_detail);
+
+    // Cycle dither modes ('t'/'T': Color -> Grayscale -> Bayer -> Fractal 1-Bit -> Fractal Color -> Fractal Wash -> Fractal Ink)
+    try std.testing.expectEqual(phosphor.DitherMode.none, t.model.three_d.dither_mode);
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expectEqual(phosphor.DitherMode.grayscale, t.model.three_d.dither_mode);
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expectEqual(phosphor.DitherMode.bayer, t.model.three_d.dither_mode);
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expectEqual(phosphor.DitherMode.fractal_mono, t.model.three_d.dither_mode);
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expectEqual(phosphor.DitherMode.fractal_color, t.model.three_d.dither_mode);
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expectEqual(phosphor.DitherMode.fractal_wash, t.model.three_d.dither_mode);
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expectEqual(phosphor.DitherMode.fractal_ink, t.model.three_d.dither_mode);
+    try t.sendKey(.{ .char = 'k' });
+    try std.testing.expect(t.model.three_d.dot_scale > 4.0);
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expectEqual(phosphor.DitherMode.none, t.model.three_d.dither_mode);
 
     try t.sendKey(.{ .char = 's' });
     try std.testing.expectEqual(phosphor.MeshKind.cube, t.model.three_d.mesh);

@@ -146,6 +146,7 @@ pub const Rgba = gfx.Rgba;
 pub const Surface = gfx.Surface;
 pub const DepthBuffer = gfx.DepthBuffer;
 pub const Encoder = gfx.Encoder;
+pub const DitherMode = gfx.DitherMode;
 pub const PixelView = gfx.PixelView;
 pub const FractalZoomer = gfx.FractalZoomer;
 pub const FractalKind = gfx.FractalKind;

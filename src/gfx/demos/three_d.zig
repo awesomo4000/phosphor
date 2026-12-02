@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 
 const surface_mod = @import("../surface.zig");
 const encoders_mod = @import("../encoders.zig");
+const dither_mod = @import("../dither.zig");
 const gradient_mod = @import("../../gradient.zig");
 const layout = @import("../../layout.zig");
 const render_commands = @import("../../render_commands.zig");
@@ -132,6 +133,7 @@ const Edge = [2]u16;
 
 const MeshData = struct {
     verts: []const Vec3,
+    uvs: []const dither_mod.UV,
     tris: []const Tri,
     edges: []const Edge,
     bound_radius: f32,
@@ -148,6 +150,11 @@ const CUBE_VERTS = [_]Vec3{
     .{ .x = CUBE_S, .y = -CUBE_S, .z = -CUBE_S }, // 5: back-bottom-right
     .{ .x = CUBE_S, .y = CUBE_S, .z = -CUBE_S }, // 6: back-top-right
     .{ .x = -CUBE_S, .y = CUBE_S, .z = -CUBE_S }, // 7: back-top-left
+};
+
+const CUBE_UVS = [_]dither_mod.UV{
+    .{ 0.0, 0.0 }, .{ 1.0, 0.0 }, .{ 1.0, 1.0 }, .{ 0.0, 1.0 },
+    .{ 1.0, 0.0 }, .{ 0.0, 0.0 }, .{ 0.0, 1.0 }, .{ 1.0, 1.0 },
 };
 
 const CUBE_TRIS = [_]Tri{
@@ -174,6 +181,11 @@ const OCTA_VERTS = [_]Vec3{
     .{ .x = 0.0, .y = 0.0, .z = OCTA_R }, // 3: +Z
     .{ .x = -OCTA_R, .y = 0.0, .z = 0.0 }, // 4: -X
     .{ .x = 0.0, .y = 0.0, .z = -OCTA_R }, // 5: -Z
+};
+
+const OCTA_UVS = [_]dither_mod.UV{
+    .{ 0.5, 1.0 }, .{ 0.5, 0.0 },
+    .{ 0.0, 0.5 }, .{ 0.5, 0.5 }, .{ 1.0, 0.5 }, .{ 0.5, 0.5 },
 };
 
 const OCTA_TRIS = [_]Tri{
@@ -259,8 +271,22 @@ fn TorusMesh(comptime major_segs: usize, comptime minor_segs: usize) type {
             break :blk out;
         };
 
+        const uvs: [vert_count]dither_mod.UV = blk: {
+            @setEvalBranchQuota(200_000);
+            var out: [vert_count]dither_mod.UV = undefined;
+            for (0..major_segs) |i| {
+                const u = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(major_segs)) * 2.5;
+                for (0..minor_segs) |j| {
+                    const v = @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(minor_segs));
+                    out[i * minor_segs + j] = .{ u, v };
+                }
+            }
+            break :blk out;
+        };
+
         const data = MeshData{
             .verts = &verts,
+            .uvs = &uvs,
             .tris = &tris,
             .edges = &edges,
             .bound_radius = TORUS_MAJOR_R + TORUS_MINOR_R,
@@ -290,12 +316,14 @@ fn meshData(kind: MeshKind, torus_detail: u8) MeshData {
     return switch (kind) {
         .cube => .{
             .verts = &CUBE_VERTS,
+            .uvs = &CUBE_UVS,
             .tris = &CUBE_TRIS,
             .edges = &CUBE_EDGES,
             .bound_radius = CUBE_S * 1.7320508,
         },
         .octahedron => .{
             .verts = &OCTA_VERTS,
+            .uvs = &OCTA_UVS,
             .tris = &OCTA_TRIS,
             .edges = &OCTA_EDGES,
             .bound_radius = OCTA_R,
@@ -357,6 +385,8 @@ const ProjectedVertex = struct {
     sx: f32,
     sy: f32,
     depth: f32,
+    uv: dither_mod.UV,
+    inv_w: f32,
 };
 
 const DepthEdge = struct {
@@ -393,11 +423,14 @@ pub const ThreeDRenderer = struct {
 
     surface: Surface,
     depth: DepthBuffer,
+    wash: dither_mod.WashBuffer,
     encoder: Encoder = .quadrant,
     mesh: MeshKind = .torus,
     torus_detail: u8 = 1,
     shading: ShadingMode = .solid,
     palette: Palette = .plasma,
+    dither_mode: dither_mod.DitherMode = .none,
+    dot_scale: f32 = 4.0,
     rot_x: f32 = DEFAULT_ROT_X,
     rot_y: f32 = DEFAULT_ROT_Y,
     rot_z: f32 = DEFAULT_ROT_Z,
@@ -413,10 +446,12 @@ pub const ThreeDRenderer = struct {
         return .{
             .surface = Surface.init(allocator),
             .depth = DepthBuffer.init(allocator),
+            .wash = dither_mod.WashBuffer.init(allocator),
         };
     }
 
     pub fn deinit(self: *ThreeDRenderer) void {
+        self.wash.deinit();
         self.surface.deinit();
         self.depth.deinit();
     }
@@ -489,6 +524,19 @@ pub const ThreeDRenderer = struct {
         self.palette = self.palette.prev();
     }
 
+    pub fn nextDither(self: *ThreeDRenderer) void {
+        self.dither_mode = self.dither_mode.next();
+    }
+
+    pub fn prevDither(self: *ThreeDRenderer) void {
+        self.dither_mode = self.dither_mode.prev();
+    }
+
+    pub fn adjustDotScale(self: *ThreeDRenderer, delta: f32) void {
+        if (!std.math.isFinite(delta)) return;
+        self.dot_scale = std.math.clamp(self.dot_scale + delta, 1.5, 6.5);
+    }
+
     pub fn toggleAutoRotate(self: *ThreeDRenderer) void {
         self.auto_rotate = !self.auto_rotate;
     }
@@ -538,6 +586,11 @@ pub const ThreeDRenderer = struct {
 
         self.surface.clear(Rgba.transparent);
         self.depth.clear(std.math.inf(f32));
+        const uses_wash = self.dither_mode.usesWash();
+        if (uses_wash) {
+            try self.wash.resize(px_w, px_h);
+            self.wash.clear();
+        }
 
         const data = meshData(self.mesh, self.torus_detail);
         const rot = RotMatrix.fromEuler(self.rot_x, self.rot_y, self.rot_z);
@@ -564,6 +617,8 @@ pub const ThreeDRenderer = struct {
                 .sx = half_w + world.x * persp * scale_x,
                 .sy = half_h - world.y * persp * scale_y,
                 .depth = z_cam,
+                .uv = data.uvs[idx],
+                .inv_w = 1.0 / z_cam,
             };
         }
 
@@ -601,20 +656,29 @@ pub const ThreeDRenderer = struct {
                     std.math.clamp(0.18 + 0.72 * diffuse + 0.10 * spec, 0.0, 1.0);
                 const intensity = std.math.clamp((raw_intensity - 0.5) * self.contrast + 0.5 + self.brightness, 0.0, 1.0);
 
-                const fill_color = rgbToRgba(grad.sample(intensity));
-                self.surface.fillTriangleZ(
-                    self.depth.values,
-                    p0.sx,
-                    p0.sy,
-                    p0.depth,
-                    p1.sx,
-                    p1.sy,
-                    p1.depth,
-                    p2.sx,
-                    p2.sy,
-                    p2.depth,
-                    fill_color,
-                );
+                const fill_rgb = grad.sample(intensity);
+                if (self.dither_mode == .none) {
+                    const fill_color = rgbToRgba(fill_rgb);
+                    self.surface.fillTriangleZ(
+                        self.depth.values,
+                        p0.sx,
+                        p0.sy,
+                        p0.depth,
+                        p1.sx,
+                        p1.sy,
+                        p1.depth,
+                        p2.sx,
+                        p2.sy,
+                        p2.depth,
+                        fill_color,
+                    );
+                } else {
+                    self.fillTriangleDithered(p0, p1, p2, fill_rgb, uses_wash);
+                }
+            }
+            if (uses_wash) {
+                const dark_ink: f32 = if (self.dither_mode == .fractal_ink) 0.16 else 0.0;
+                self.wash.applyToSurface(&self.surface, 0.35, dark_ink);
             }
         }
 
@@ -669,6 +733,81 @@ pub const ThreeDRenderer = struct {
                     );
                 }
             },
+        }
+    }
+
+    inline fn uvAt(a: ProjectedVertex, b: ProjectedVertex, c: ProjectedVertex, w1: f32, w2: f32) dither_mod.UV {
+        const w3 = 1.0 - w1 - w2;
+        const denom = @max(1e-12, w1 * a.inv_w + w2 * b.inv_w + w3 * c.inv_w);
+        const num = a.uv * @as(dither_mod.UV, @splat(w1 * a.inv_w)) +
+            b.uv * @as(dither_mod.UV, @splat(w2 * b.inv_w)) +
+            c.uv * @as(dither_mod.UV, @splat(w3 * c.inv_w));
+        return num / @as(dither_mod.UV, @splat(denom));
+    }
+
+    /// Perspective-correct UV + screen-space Jacobian triangle rasterizer for
+    /// surface-anchored fractal 3D halftone dithering, Bayer, and Wash/Ink modes.
+    fn fillTriangleDithered(
+        self: *ThreeDRenderer,
+        a: ProjectedVertex,
+        b: ProjectedVertex,
+        c: ProjectedVertex,
+        fill_rgb: Rgb,
+        uses_wash: bool,
+    ) void {
+        if (self.surface.width == 0 or self.surface.height == 0) return;
+        const den = (b.sy - c.sy) * (a.sx - c.sx) + (c.sx - b.sx) * (a.sy - c.sy);
+        if (@abs(den) < 0.01) return;
+        const inv_den = 1.0 / den;
+
+        const sw: i32 = self.surface.width;
+        const sh: i32 = self.surface.height;
+        const min_x: i32 = @intFromFloat(@max(@as(f32, 0.0), @floor(@min(a.sx, @min(b.sx, c.sx)))));
+        const max_x: i32 = @intFromFloat(@min(@as(f32, @floatFromInt(sw - 1)), @ceil(@max(a.sx, @max(b.sx, c.sx)))));
+        const min_y: i32 = @intFromFloat(@max(@as(f32, 0.0), @floor(@min(a.sy, @min(b.sy, c.sy)))));
+        const max_y: i32 = @intFromFloat(@min(@as(f32, @floatFromInt(sh - 1)), @ceil(@max(a.sy, @max(b.sy, c.sy)))));
+        if (min_x > max_x or min_y > max_y) return;
+
+        const dw1_dx = (b.sy - c.sy) * inv_den;
+        const dw2_dx = (c.sy - a.sy) * inv_den;
+        const dw1_dy = (c.sx - b.sx) * inv_den;
+        const dw2_dy = (a.sx - c.sx) * inv_den;
+        const stride: usize = self.surface.width;
+
+        var py: i32 = min_y;
+        while (py <= max_y) : (py += 1) {
+            const fy: f32 = @floatFromInt(py);
+            var px: i32 = min_x;
+            while (px <= max_x) : (px += 1) {
+                const fx: f32 = @floatFromInt(px);
+                const w1 = ((b.sy - c.sy) * (fx - c.sx) + (c.sx - b.sx) * (fy - c.sy)) * inv_den;
+                const w2 = ((c.sy - a.sy) * (fx - c.sx) + (a.sx - c.sx) * (fy - c.sy)) * inv_den;
+                const w3 = 1.0 - w1 - w2;
+                if (w1 >= 0.0 and w2 >= 0.0 and w3 >= 0.0) {
+                    const z = w1 * a.depth + w2 * b.depth + w3 * c.depth;
+                    const idx = @as(usize, @intCast(py)) * stride + @as(usize, @intCast(px));
+                    if (uses_wash) {
+                        self.wash.add(@intCast(px), @intCast(py), fill_rgb, CAMERA_DIST - z);
+                    }
+                    if (z < self.depth.values[idx]) {
+                        self.depth.values[idx] = z;
+                        const uv = uvAt(a, b, c, w1, w2);
+                        const d_uv_x = uvAt(a, b, c, w1 + dw1_dx, w2 + dw2_dx) - uv;
+                        const d_uv_y = uvAt(a, b, c, w1 + dw1_dy, w2 + dw2_dy) - uv;
+                        const toned = dither_mod.applyTone(
+                            self.dither_mode,
+                            fill_rgb,
+                            px,
+                            py,
+                            .{ @as(f64, uv[0]), @as(f64, uv[1]) },
+                            d_uv_x,
+                            d_uv_y,
+                            self.dot_scale,
+                        );
+                        self.surface.pixels[idx] = Rgba.rgb(toned.r, toned.g, toned.b);
+                    }
+                }
+            }
         }
     }
 

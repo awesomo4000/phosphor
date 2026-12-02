@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const surface_mod = @import("../surface.zig");
 const encoders_mod = @import("../encoders.zig");
+const dither_mod = @import("../dither.zig");
 const gradient_mod = @import("../../gradient.zig");
 const layout = @import("../../layout.zig");
 const render_commands = @import("../../render_commands.zig");
@@ -124,8 +125,11 @@ pub const FractalZoomer = struct {
     pub const DEFAULT_JULIA_IM: f64 = 0.156;
 
     surface: Surface,
+    wash: dither_mod.WashBuffer,
     encoder: Encoder = .half_block,
     palette: Palette = .inferno,
+    dither_mode: dither_mod.DitherMode = .none,
+    dot_scale: f32 = 4.0,
     kind: FractalKind = .mandelbrot,
     landmark: Landmark = .seahorse_valley,
     center_x: f64,
@@ -156,6 +160,7 @@ pub const FractalZoomer = struct {
         const center = start_landmark.defaultCenter();
         return .{
             .surface = Surface.init(allocator),
+            .wash = dither_mod.WashBuffer.init(allocator),
             .kind = if (start_landmark.isJulia()) .julia else .mandelbrot,
             .landmark = start_landmark,
             .center_x = center.x,
@@ -165,6 +170,7 @@ pub const FractalZoomer = struct {
     }
 
     pub fn deinit(self: *FractalZoomer) void {
+        self.wash.deinit();
         self.surface.deinit();
     }
 
@@ -329,6 +335,22 @@ pub const FractalZoomer = struct {
 
     pub fn prevPalette(self: *FractalZoomer) void {
         self.palette = self.palette.prev();
+        self.dirty = true;
+    }
+
+    pub fn nextDither(self: *FractalZoomer) void {
+        self.dither_mode = self.dither_mode.next();
+        self.dirty = true;
+    }
+
+    pub fn prevDither(self: *FractalZoomer) void {
+        self.dither_mode = self.dither_mode.prev();
+        self.dirty = true;
+    }
+
+    pub fn adjustDotScale(self: *FractalZoomer, delta: f32) void {
+        if (!std.math.isFinite(delta)) return;
+        self.dot_scale = std.math.clamp(self.dot_scale + delta, 1.5, 6.5);
         self.dirty = true;
     }
 
@@ -529,6 +551,49 @@ pub const FractalZoomer = struct {
                     const lut_pos: u32 = @intFromFloat(@mod(smooth * 5.76, 256.0));
                     self.surface.pixels[idx] = lut[lut_pos & 0xFF];
                 }
+            }
+        }
+
+        // Optional tone / surface-anchored fractal 3D halftone dithering pass
+        if (self.dither_mode != .none) {
+            const uses_wash = self.dither_mode.usesWash();
+            if (uses_wash) {
+                try self.wash.resize(surf_w, surf_h);
+                self.wash.clear();
+            }
+            const step_x_f32: f32 = @floatCast(dx);
+            const step_y_f32: f32 = @floatCast(dy);
+            const d_uv_x: dither_mod.UV = .{ step_x_f32, 0.0 };
+            const d_uv_y: dither_mod.UV = .{ 0.0, step_y_f32 };
+
+            for (0..surf_h) |py| {
+                const cy_f = y_min + (@as(f64, @floatFromInt(py)) + 0.5) * dy;
+                const row_off = py * @as(usize, surf_w);
+                for (0..surf_w) |px| {
+                    const idx = row_off + px;
+                    const src = self.surface.pixels[idx];
+                    const src_rgb = Rgb{ .r = src.r, .g = src.g, .b = src.b };
+                    const cx_f = x_min + (@as(f64, @floatFromInt(px)) + 0.5) * dx;
+                    if (uses_wash) {
+                        self.wash.add(@intCast(px), @intCast(py), src_rgb, 0.0);
+                    }
+                    const toned = dither_mod.applyTone(
+                        self.dither_mode,
+                        src_rgb,
+                        @intCast(px),
+                        @intCast(py),
+                        .{ cx_f, cy_f },
+                        d_uv_x,
+                        d_uv_y,
+                        self.dot_scale,
+                    );
+                    self.surface.pixels[idx] = Rgba.rgb(toned.r, toned.g, toned.b);
+                }
+            }
+
+            if (uses_wash) {
+                const dark_ink: f32 = if (self.dither_mode == .fractal_ink) 0.16 else 0.0;
+                self.wash.applyToSurface(&self.surface, 0.35, dark_ink);
             }
         }
     }
