@@ -154,6 +154,15 @@ pub const ThreeDRenderer = gfx.ThreeDRenderer;
 pub const MeshKind = gfx.MeshKind;
 pub const ShadingMode = gfx.ShadingMode;
 
+// Charting library (cell charts + sub-cell pixel plots)
+pub const chart = @import("chart/root.zig");
+pub const Sparkline = chart.Sparkline;
+pub const BarChart = chart.BarChart;
+pub const Histogram = chart.Histogram;
+pub const Heatmap = chart.Heatmap;
+pub const Candlestick = chart.Candlestick;
+pub const Plot = chart.Plot;
+
 // Terminal capabilities detection (re-exported from thermite)
 const thermite_mod = @import("thermite");
 pub const capabilities = thermite_mod.capabilities;
@@ -190,4 +199,5 @@ test {
     _ = anim;
     _ = gradient;
     _ = gfx;
+    _ = chart;
 }

@@ -44,20 +44,28 @@ const Command = phosphor.Command;
 const CommandPalette = phosphor.CommandPalette;
 const FractalZoomer = phosphor.FractalZoomer;
 const ThreeDRenderer = phosphor.ThreeDRenderer;
+const chart = phosphor.chart;
+const Sparkline = phosphor.Sparkline;
+const BarChart = phosphor.BarChart;
+const Histogram = phosphor.Histogram;
+const Heatmap = phosphor.Heatmap;
+const Candlestick = phosphor.Candlestick;
+const Plot = phosphor.Plot;
 
-const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics" };
+const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts" };
 const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer" };
+const chart_demo_names = [_][]const u8{ "Live Telemetry Plot", "Sparklines & Bars", "Heatmap & Candles" };
 
 const key_bindings = [_]KeyBinding{
     .{ .key = "Ctrl+P", .desc = "commands", .group = "General" },
-    .{ .key = "1-7", .desc = "tabs", .group = "Navigation" },
+    .{ .key = "1-8", .desc = "tabs", .group = "Navigation" },
     .{ .key = "Shift+Tab", .desc = "next tab", .group = "Navigation" },
     .{ .key = "Tab", .desc = "focus", .group = "Navigation" },
     .{ .key = "m", .desc = "modal", .group = "General" },
     .{ .key = "[ / ]", .desc = "split", .group = "Themes" },
     .{ .key = "a", .desc = "align", .group = "Reader" },
-    .{ .key = "e/c/s/l", .desc = "gfx mode", .group = "Graphics" },
-    .{ .key = "Space", .desc = "pause", .group = "Progress" },
+    .{ .key = "e/c/s/l", .desc = "gfx/chart", .group = "Graphics" },
+    .{ .key = "Space", .desc = "play/pause", .group = "Progress" },
     .{ .key = "?", .desc = "help", .group = "General" },
     .{ .key = "q", .desc = "quit", .group = "General" },
 };
@@ -70,6 +78,7 @@ const palette_commands = [_]Command{
     .{ .id = "finder", .label = "Go to Finder Tab (FuzzyList)", .hint = "5" },
     .{ .id = "progress", .label = "Go to Progress Tab (Spinners & Meters)", .hint = "6" },
     .{ .id = "graphics", .label = "Go to Graphics Tab (Fractal & 3D)", .hint = "7" },
+    .{ .id = "charts", .label = "Go to Charts Tab (Plots, Bars, Heatmap, Candles)", .hint = "8" },
     .{ .id = "open_modal", .label = "Open Modal Dialog", .hint = "m" },
     .{ .id = "cycle_align", .label = "Cycle Reader Paragraph Alignment", .hint = "a" },
     .{ .id = "next_theme", .label = "Next Theme", .hint = "↓" },
@@ -710,6 +719,26 @@ pub const Model = struct {
     gfx_list: List,
     fractal: FractalZoomer,
     three_d: ThreeDRenderer,
+    // Charts tab (8) state — POD buffers + reusable Plot widget
+    chart_list: List,
+    telemetry_plot: Plot,
+    chart_cpu: [120]f64 = undefined,
+    chart_mem: [120]f64 = undefined,
+    chart_net: [120]f64 = undefined,
+    chart_hist_samples: [96]f64 = undefined,
+    chart_heatmap: [8 * 24]f64 = undefined,
+    chart_candles: [24]chart.Candle = undefined,
+    chart_live: bool = false,
+    chart_phase: f64 = 0.0,
+    chart_bar_orient: chart.BarOrientation = .horizontal,
+    chart_hist_cum: bool = false,
+    chart_hm_mode: chart.HeatmapCellMode = .half_block,
+    chart_hm_palette: phosphor.Palette = .inferno,
+    chart_candle_block: bool = false,
+    chart_split_col: u16 = 23,
+    chart_sizer_hit: u8 = 0,
+    dragging_chart_sizer: bool = false,
+    hover_chart_sizer: bool = false,
     table: Table,
     reader_scroll: ScrollView,
     reader_align: ParagraphAlign = .left,
@@ -785,6 +814,19 @@ pub const Model = struct {
             }),
             .fractal = FractalZoomer.init(allocator),
             .three_d = ThreeDRenderer.init(allocator),
+            .chart_list = List.init(&chart_demo_names, .{
+                .page_size = 8,
+                .prefix_selected = "▸ ",
+                .prefix_normal = "  ",
+                .focused = false,
+            }),
+            .telemetry_plot = Plot.init(allocator, .{
+                .title = "System Telemetry (% Load)",
+                .encoder = .braille,
+                .y_domain = .{ 0.0, 100.0 },
+                .show_grid = true,
+                .show_legend = true,
+            }),
             .table = Table.init(&table_columns, &table_rows, .{
                 .page_size = 8,
                 .wrap_cells = true,
@@ -841,18 +883,88 @@ pub const Model = struct {
                 .max_height = 16,
             }) catch @panic("palette init failed"),
         };
+        m.seedChartData();
         m.applyTheme();
         m.syncFocus();
         return m;
     }
 
     pub fn deinit(self: *Model) void {
+        self.telemetry_plot.deinit();
         self.three_d.deinit();
         self.fractal.deinit();
         self.palette.deinit();
         self.finder.deinit();
         self.input.deinit();
         self.last_submitted.deinit(self.allocator);
+    }
+
+    fn seedChartData(self: *Model) void {
+        // 1. Live telemetry series (120 samples: CPU, Mem, Net)
+        for (0..self.chart_cpu.len) |i| {
+            const t = @as(f64, @floatFromInt(i)) * 0.14 + self.chart_phase;
+            self.chart_cpu[i] = std.math.clamp(46.0 + 26.0 * @sin(t) + 12.0 * @sin(t * 2.7) + 6.0 * @cos(t * 0.45), 4.0, 98.0);
+            self.chart_mem[i] = std.math.clamp(58.0 + 11.0 * @sin(t * 0.35 + 1.2) + 4.0 * @cos(t * 1.1), 15.0, 92.0);
+            self.chart_net[i] = std.math.clamp(22.0 + 18.0 * @abs(@sin(t * 0.8 + 0.6)) + 8.0 * @sin(t * 3.1), 2.0, 88.0);
+        }
+        // 2. Latency histogram samples (deterministic bimodal distribution in ms)
+        for (0..self.chart_hist_samples.len) |i| {
+            const u = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(self.chart_hist_samples.len));
+            const base = if (i % 4 == 0) 18.0 + 6.0 * @sin(u * 19.0) else 6.5 + 3.8 * @sin(u * 31.0) + 2.1 * @cos(u * 13.0);
+            self.chart_hist_samples[i] = @max(0.5, base);
+        }
+        // 3. 8x24 heatmap intensity matrix (core load wave)
+        for (0..8) |r| {
+            for (0..24) |c| {
+                const fr = @as(f64, @floatFromInt(r)) / 7.0;
+                const fc = @as(f64, @floatFromInt(c)) / 23.0;
+                const v = 0.5 + 0.35 * @sin(fc * 6.283 + fr * 2.4 + self.chart_phase) * @cos(fr * 3.1415 - fc * 1.7);
+                self.chart_heatmap[r * 24 + c] = std.math.clamp(v * 100.0, 0.0, 100.0);
+            }
+        }
+        // 4. 24 OHLC candlesticks (deterministic realistic price walk)
+        var price: f64 = 142.0;
+        for (0..self.chart_candles.len) |i| {
+            const fi = @as(f64, @floatFromInt(i));
+            const delta = 3.2 * @sin(fi * 0.65 + 0.4) + 1.9 * @cos(fi * 1.45);
+            const open = price;
+            const close = open + delta;
+            const wick_hi = 1.4 + 1.8 * @abs(@sin(fi * 1.9));
+            const wick_lo = 1.2 + 1.6 * @abs(@cos(fi * 1.3));
+            const high = @max(open, close) + wick_hi;
+            const low = @min(open, close) - wick_lo;
+            self.chart_candles[i] = .{
+                .open = open,
+                .high = high,
+                .low = low,
+                .close = close,
+            };
+            price = close;
+        }
+    }
+
+    fn advanceChartTelemetry(self: *Model, dt: f32) void {
+        if (!self.chart_live) return;
+        self.chart_phase += @as(f64, dt) * 2.2;
+        // Shift left by 1 and append fresh sample
+        const n = self.chart_cpu.len;
+        for (0..n - 1) |i| {
+            self.chart_cpu[i] = self.chart_cpu[i + 1];
+            self.chart_mem[i] = self.chart_mem[i + 1];
+            self.chart_net[i] = self.chart_net[i + 1];
+        }
+        const t = @as(f64, @floatFromInt(n - 1)) * 0.14 + self.chart_phase;
+        self.chart_cpu[n - 1] = std.math.clamp(46.0 + 26.0 * @sin(t) + 12.0 * @sin(t * 2.7) + 6.0 * @cos(t * 0.45), 4.0, 98.0);
+        self.chart_mem[n - 1] = std.math.clamp(58.0 + 11.0 * @sin(t * 0.35 + 1.2) + 4.0 * @cos(t * 1.1), 15.0, 92.0);
+        self.chart_net[n - 1] = std.math.clamp(22.0 + 18.0 * @abs(@sin(t * 0.8 + 0.6)) + 8.0 * @sin(t * 3.1), 2.0, 88.0);
+        for (0..8) |r| {
+            for (0..24) |c| {
+                const fr = @as(f64, @floatFromInt(r)) / 7.0;
+                const fc = @as(f64, @floatFromInt(c)) / 23.0;
+                const v = 0.5 + 0.35 * @sin(fc * 6.283 + fr * 2.4 + self.chart_phase) * @cos(fr * 3.1415 - fc * 1.7);
+                self.chart_heatmap[r * 24 + c] = std.math.clamp(v * 100.0, 0.0, 100.0);
+            }
+        }
     }
 
     pub fn currentTheme(self: *const Model) Theme {
@@ -876,6 +988,7 @@ pub const Model = struct {
                 (self.fractal.auto_zoom or self.fractal.color_cycle)
             else
                 self.three_d.auto_rotate,
+            7 => self.chart_live,
             else => false,
         };
     }
@@ -933,6 +1046,9 @@ pub const Model = struct {
         self.gfx_list.style = .{ .fg = .{ .rgb = th.muted } };
         self.gfx_list.hover_style = .{ .fg = .{ .rgb = th.text } };
         self.gfx_list.highlight_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.chart_list.style = .{ .fg = .{ .rgb = th.muted } };
+        self.chart_list.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.chart_list.highlight_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
         self.table.style = .{ .fg = .{ .rgb = th.text } };
         self.table.header_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
         self.table.border_style = .{ .fg = .{ .rgb = th.border } };
@@ -1010,6 +1126,7 @@ pub const Model = struct {
         self.reader_scroll.focused = (self.tabs.active == 3);
         self.finder.setFocused(self.tabs.active == 4);
         self.gfx_list.focused = (self.tabs.active == 6);
+        self.chart_list.focused = (self.tabs.active == 7);
     }
 
     /// Pure layout-driven hover detection via `phosphor.hitMap()` — zero hardcoded coordinates!
@@ -1081,6 +1198,28 @@ pub const Model = struct {
         } else {
             self.gfx_list.hovered = null;
         }
+
+        // Charts tab: sidebar list, sizer & interactive Plot crosshair HitMap hover
+        self.hover_chart_sizer = hits.contains(&self.chart_sizer_hit, x, y);
+        if (!self.hover_chart_sizer) {
+            if (hits.localPos(&self.chart_list, x, y)) |pos| {
+                const idx = self.chart_list.scroll_offset + pos.y;
+                self.chart_list.hovered = if (idx < self.chart_list.items.len) idx else null;
+            } else {
+                self.chart_list.hovered = null;
+            }
+        } else {
+            self.chart_list.hovered = null;
+        }
+        if (self.tabs.active == 7 and self.chart_list.selected == 0) {
+            if (hits.localPos(&self.telemetry_plot, x, y)) |pos| {
+                self.telemetry_plot.hover = self.telemetry_plot.hitTest(pos.x, pos.y);
+            } else {
+                self.telemetry_plot.hover = null;
+            }
+        } else {
+            self.telemetry_plot.hover = null;
+        }
     }
 };
 
@@ -1101,6 +1240,7 @@ pub const Snapshot = struct {
     reader_offset: usize = 0,
     finder_query: []const u8 = "",
     gfx_demo: usize = 0,
+    chart_demo: usize = 0,
 };
 
 pub fn saveSnapshot(model: *const Model) Snapshot {
@@ -1116,6 +1256,7 @@ pub fn saveSnapshot(model: *const Model) Snapshot {
         .reader_offset = model.reader_scroll.offset_y,
         .finder_query = model.finder.query(),
         .gfx_demo = model.gfx_list.selected,
+        .chart_demo = model.chart_list.selected,
     };
 }
 
@@ -1132,6 +1273,7 @@ pub fn loadSnapshot(model: *Model, snap: Snapshot) void {
     model.reader_scroll.offset_y = snap.reader_offset;
     model.finder.setQuery(snap.finder_query) catch {};
     model.gfx_list.selected = @min(snap.gfx_demo, gfx_demo_names.len - 1);
+    model.chart_list.selected = @min(snap.chart_demo, chart_demo_names.len - 1);
     model.applyTheme();
     model.syncFocus();
 }
@@ -1153,9 +1295,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             model.size = new_size;
             model.split_col = model.clampSplit(model.split_col);
             model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(new_size.w, 65535)), model.gfx_split_col, 16, 20);
+            model.chart_split_col = SplitPane.clampSplit(@intCast(@min(new_size.w, 65535)), model.chart_split_col, 16, 20);
             const inner_h: usize = @intCast(@max(new_size.h -| 9, 1));
             model.list.setViewportHeight(inner_h);
             model.gfx_list.setViewportHeight(inner_h);
+            model.chart_list.setViewportHeight(inner_h);
             const tbl_w: u16 = @intCast(@max(new_size.w -| 4, 1));
             const tbl_h: u16 = @intCast(@max(new_size.h -| 10, 1));
             model.table.setViewportSize(.{ .w = tbl_w, .h = tbl_h });
@@ -1176,6 +1320,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 } else {
                     model.three_d.tick(dt);
                 }
+            } else if (model.tabs.active == 7) {
+                model.advanceChartTelemetry(dt);
             }
             model.anim_accum += dt * model.meterSpeedMultiplier();
             var steps: u8 = 0;
@@ -1237,6 +1383,15 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.dragging_gfx_sizer = false;
                 } else if (ev.kind == .drag or ev.kind == .move) {
                     model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), ev.x, 16, 20);
+                }
+                model.updateHover(ev.x, ev.y);
+                return .none;
+            }
+            if (model.dragging_chart_sizer) {
+                if (ev.kind == .release) {
+                    model.dragging_chart_sizer = false;
+                } else if (ev.kind == .drag or ev.kind == .move) {
+                    model.chart_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), ev.x, 16, 20);
                 }
                 model.updateHover(ev.x, ev.y);
                 return .none;
@@ -1356,6 +1511,16 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.three_d.zoomBy(if (is_up) 1.12 else 0.89);
                         }
                     },
+                    7 => {
+                        if (model.chart_list.selected == 0) {
+                            // Natural scroll: flick down (wheel_up) zooms X in toward cursor, flick up zooms out
+                            const limit = [2]f64{ 0.0, @floatFromInt(model.chart_cpu.len - 1) };
+                            const cur = model.telemetry_plot.x_domain orelse limit;
+                            const around = if (model.telemetry_plot.hover) |hv| hv.data_x else (cur[0] + cur[1]) * 0.5;
+                            const factor: f64 = if (is_up) 0.78 else 1.28;
+                            model.telemetry_plot.x_domain = Plot.zoomX(cur, around, factor, limit);
+                        }
+                    },
                     else => {
                         const delta: f32 = if (is_up) -0.05 else 0.05;
                         model.progress.setRatio(model.progress.ratio + delta);
@@ -1391,10 +1556,17 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.dragging_sizer = true;
                 } else if (hits.contains(&model.gfx_sizer_hit, ev.x, ev.y)) {
                     model.dragging_gfx_sizer = true;
+                } else if (hits.contains(&model.chart_sizer_hit, ev.x, ev.y)) {
+                    model.dragging_chart_sizer = true;
                 } else if (hits.localPos(&model.gfx_list, ev.x, ev.y)) |pos| {
                     const idx = model.gfx_list.scroll_offset + pos.y;
                     if (idx < model.gfx_list.items.len) {
                         model.gfx_list.selected = idx;
+                    }
+                } else if (hits.localPos(&model.chart_list, ev.x, ev.y)) |pos| {
+                    const idx = model.chart_list.scroll_offset + pos.y;
+                    if (idx < model.chart_list.items.len) {
+                        model.chart_list.selected = idx;
                     }
                 } else if (hits.contains(&model.fractal, ev.x, ev.y)) {
                     model.fractal.dragging = true;
@@ -1471,6 +1643,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.syncFocus();
                         } else if (std.mem.eql(u8, cmd_id, "graphics")) {
                             model.tabs.active = 6;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "charts")) {
+                            model.tabs.active = 7;
                             model.syncFocus();
                         } else if (std.mem.eql(u8, cmd_id, "open_modal")) {
                             model.modal_open = true;
@@ -1578,6 +1753,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.syncFocus();
                             return .none;
                         },
+                        '8' => {
+                            model.tabs.active = 7;
+                            model.syncFocus();
+                            return .none;
+                        },
                         'm' => {
                             if (model.tabs.active == 6 and model.gfx_list.selected == 1) {
                                 model.three_d.nextTorusDetail();
@@ -1607,6 +1787,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                     model.three_d.toggleAutoRotate();
                                 }
                                 return .none;
+                            } else if (model.tabs.active == 7) {
+                                model.chart_live = !model.chart_live;
+                                return .none;
                             }
                         },
                         '/' => {
@@ -1627,6 +1810,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             } else if (model.tabs.active == 6) {
                                 model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.gfx_split_col -| 3, 16, 20);
                                 return .none;
+                            } else if (model.tabs.active == 7) {
+                                model.chart_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.chart_split_col -| 3, 16, 20);
+                                return .none;
                             }
                         },
                         ']' => {
@@ -1635,6 +1821,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 return .none;
                             } else if (model.tabs.active == 6) {
                                 model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.gfx_split_col +| 3, 16, 20);
+                                return .none;
+                            } else if (model.tabs.active == 7) {
+                                model.chart_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.chart_split_col +| 3, 16, 20);
                                 return .none;
                             }
                         },
@@ -1754,6 +1943,46 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         }
                     }
                 },
+                7 => {
+                    if (key == .up or key == .down) {
+                        _ = model.chart_list.handleKey(key);
+                    } else if (key == .char) {
+                        switch (model.chart_list.selected) {
+                            0 => switch (key.char) {
+                                'e' => model.telemetry_plot.nextEncoder(),
+                                'E' => model.telemetry_plot.prevEncoder(),
+                                'g' => model.telemetry_plot.show_grid = !model.telemetry_plot.show_grid,
+                                'r', '0' => {
+                                    model.telemetry_plot.x_domain = null;
+                                    model.telemetry_plot.hover = null;
+                                },
+                                else => {},
+                            },
+                            1 => switch (key.char) {
+                                'o' => {
+                                    model.chart_bar_orient = if (model.chart_bar_orient == .horizontal) .vertical else .horizontal;
+                                },
+                                'u' => {
+                                    model.chart_hist_cum = !model.chart_hist_cum;
+                                },
+                                else => {},
+                            },
+                            else => switch (key.char) {
+                                'e' => {
+                                    model.chart_hm_mode = switch (model.chart_hm_mode) {
+                                        .half_block => .full,
+                                        .full => .shade,
+                                        .shade => .half_block,
+                                    };
+                                },
+                                'c' => model.chart_hm_palette = model.chart_hm_palette.next(),
+                                'C' => model.chart_hm_palette = model.chart_hm_palette.prev(),
+                                'b' => model.chart_candle_block = !model.chart_candle_block,
+                                else => {},
+                            },
+                        }
+                    }
+                },
                 else => {},
             }
         },
@@ -1782,7 +2011,8 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         3 => buildReaderTab(model, ui),
         4 => buildFinderTab(model, ui),
         5 => buildProgressTab(model, ui),
-        else => buildGraphicsTab(model, ui),
+        6 => buildGraphicsTab(model, ui),
+        else => buildChartsTab(model, ui),
     };
 
     const mouse_status = if (model.last_mouse) |m|
@@ -2269,6 +2499,264 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     return split.node();
 }
 
+fn buildChartsTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+    const split_x = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.chart_split_col, 16, 20);
+
+    const left_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    left_node.* = ui.widgetGrow(&model.chart_list);
+
+    const right_title: []const u8 = switch (model.chart_list.selected) {
+        0 => std.fmt.allocPrint(ui.ally, "Live Telemetry Plot ({s})", .{model.telemetry_plot.encoder.name()}) catch "Live Telemetry Plot",
+        1 => "Cell Charts · Sparkline, BarChart & Histogram",
+        else => std.fmt.allocPrint(ui.ally, "Heatmap ({s}) & OHLC Candlesticks", .{@tagName(model.chart_hm_mode)}) catch "Heatmap & Candles",
+    };
+
+    const right_content: LayoutNode = switch (model.chart_list.selected) {
+        0 => blk: {
+            const layers = ui.ally.alloc(chart.PlotLayer, 4) catch @panic("OOM");
+            layers[0] = .{ .area = .{
+                .series = .{
+                    .name = "CPU",
+                    .ys = &model.chart_cpu,
+                    .color = phosphor.Rgb.fromHex(th.accent),
+                },
+                .fill_alpha = 0.30,
+            } };
+            layers[1] = .{ .line = .{
+                .series = .{
+                    .name = "Mem",
+                    .ys = &model.chart_mem,
+                    .color = phosphor.Rgb.fromHex(th.secondary),
+                },
+            } };
+            layers[2] = .{ .line = .{
+                .series = .{
+                    .name = "Net",
+                    .ys = &model.chart_net,
+                    .color = phosphor.Rgb.fromHex(0x55CCFF),
+                },
+            } };
+            layers[3] = .{ .rule_y = .{
+                .value = 85.0,
+                .color = phosphor.Rgb.fromHex(0xFF5566),
+                .label = "limit",
+            } };
+            model.telemetry_plot.layers = layers;
+            model.telemetry_plot.axis_style = .{ .fg = .{ .rgb = th.border } };
+            model.telemetry_plot.label_style = .{ .fg = .{ .rgb = th.muted } };
+            model.telemetry_plot.title_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+            model.telemetry_plot.grid_style = .{ .fg = .{ .rgb = th.border }, .dim = true };
+
+            const hud = std.fmt.allocPrint(
+                ui.ally,
+                "[e] {s: <10} · [g] grid:{s: <3} · [wheel] zoom X · [hover] crosshair · [r] reset · [Space] {s: <6}",
+                .{
+                    model.telemetry_plot.encoder.name(),
+                    if (model.telemetry_plot.show_grid) "on" else "off",
+                    if (model.chart_live) "live" else "paused",
+                },
+            ) catch "";
+
+            break :blk ui.vbox(.{
+                model.telemetry_plot.node(),
+                ui.text(hud),
+            });
+        },
+        1 => blk: {
+            const spark_blocks = ui.ally.create(Sparkline) catch @panic("OOM");
+            spark_blocks.* = Sparkline.init(.{
+                .values = &model.chart_cpu,
+                .style = .blocks,
+                .min = 0.0,
+                .max = 100.0,
+                .palette = .inferno,
+            });
+            const spark_braille = ui.ally.create(Sparkline) catch @panic("OOM");
+            spark_braille.* = Sparkline.init(.{
+                .values = &model.chart_mem,
+                .style = .braille,
+                .min = 0.0,
+                .max = 100.0,
+                .color = .{ .rgb = th.accent },
+            });
+
+            const bar_items = ui.ally.alloc(chart.BarItem, 5) catch @panic("OOM");
+            bar_items[0] = .{ .label = "SIMD Fractal", .value = 94.0, .color = .{ .rgb = th.accent } };
+            bar_items[1] = .{ .label = "3D Torus", .value = 82.0, .color = .{ .rgb = th.secondary } };
+            bar_items[2] = .{ .label = "Clay Layout", .value = 98.0, .color = .{ .rgb = 0x55CCFF } };
+            bar_items[3] = .{ .label = "Thermite", .value = 91.0, .color = .{ .rgb = 0xFFCC44 } };
+            bar_items[4] = .{ .label = "Hot Reload", .value = 87.0, .color = .{ .rgb = 0xBB88FF } };
+
+            const bar_chart = ui.ally.create(BarChart) catch @panic("OOM");
+            bar_chart.* = BarChart.init(.{
+                .bars = bar_items,
+                .orientation = model.chart_bar_orient,
+                .bar_width = 6,
+                .gap = 2,
+                .show_values = true,
+                .max = 100.0,
+                .default_color = .{ .rgb = th.accent },
+                .label_style = .{ .fg = .{ .rgb = th.text } },
+                .value_style = .{ .fg = .{ .rgb = th.muted } },
+            });
+
+            const hist = ui.ally.create(Histogram) catch @panic("OOM");
+            hist.* = Histogram.init(.{
+                .values = &model.chart_hist_samples,
+                .bins = .auto,
+                .cumulative = model.chart_hist_cum,
+                .show_axis = true,
+                .palette = .plasma,
+                .axis_style = .{ .fg = .{ .rgb = th.muted } },
+            });
+
+            const hud = std.fmt.allocPrint(
+                ui.ally,
+                "[o] bars:{s: <10} · [u] hist:{s: <10} · [Space] {s: <6}",
+                .{
+                    @tagName(model.chart_bar_orient),
+                    if (model.chart_hist_cum) "cumulative" else "density",
+                    if (model.chart_live) "live" else "paused",
+                },
+            ) catch "";
+
+            break :blk ui.vbox(.{
+                ui.boxSized(
+                    ui.vbox(.{
+                        ui.hbox(.{
+                            ui.text("CPU (blocks)  "),
+                            spark_blocks.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 2 } }),
+                        }),
+                        ui.hbox(.{
+                            ui.text("Mem (braille) "),
+                            spark_braille.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 2 } }),
+                        }),
+                    }),
+                    .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 6 } },
+                    .{
+                        .border = .rounded,
+                        .title = "Sparklines (Eighth-Blocks & Braille)",
+                        .style = .{ .fg = .{ .rgb = th.border } },
+                        .title_style = .{ .fg = .{ .rgb = th.accent } },
+                    },
+                ),
+                ui.hbox(.{
+                    ui.boxSized(
+                        bar_chart.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } }),
+                        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+                        .{
+                            .border = .rounded,
+                            .title = "BarChart",
+                            .style = .{ .fg = .{ .rgb = th.border } },
+                            .title_style = .{ .fg = .{ .rgb = th.secondary } },
+                        },
+                    ),
+                    ui.boxSized(
+                        hist.node(),
+                        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+                        .{
+                            .border = .rounded,
+                            .title = "Latency Histogram (ms)",
+                            .style = .{ .fg = .{ .rgb = th.border } },
+                            .title_style = .{ .fg = .{ .rgb = th.accent } },
+                        },
+                    ),
+                }),
+                ui.text(hud),
+            });
+        },
+        else => blk: {
+            const hm_rows = [_][]const u8{ "C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7" };
+            const hm = ui.ally.create(Heatmap) catch @panic("OOM");
+            hm.* = Heatmap.init(.{
+                .values = &model.chart_heatmap,
+                .rows = 8,
+                .cols = 24,
+                .row_labels = &hm_rows,
+                .min = 0.0,
+                .max = 100.0,
+                .palette = model.chart_hm_palette,
+                .cell_mode = model.chart_hm_mode,
+                .label_style = .{ .fg = .{ .rgb = th.muted } },
+            });
+
+            const candles = ui.ally.create(Candlestick) catch @panic("OOM");
+            candles.* = Candlestick.init(.{
+                .candles = &model.chart_candles,
+                .up_color = .{ .rgb = 0x33FF88 },
+                .down_color = .{ .rgb = 0xFF5566 },
+                .body_style = if (model.chart_candle_block) .block else .heavy_line,
+                .show_y_axis = true,
+                .show_x_labels = false,
+                .label_style = .{ .fg = .{ .rgb = th.muted } },
+            });
+
+            const hud = std.fmt.allocPrint(
+                ui.ally,
+                "[e] heatmap:{s: <10} · [c] {s: <12} · [b] candle:{s: <10} · [Space] {s: <6}",
+                .{
+                    @tagName(model.chart_hm_mode),
+                    model.chart_hm_palette.name(),
+                    if (model.chart_candle_block) "block" else "heavy_line",
+                    if (model.chart_live) "live" else "paused",
+                },
+            ) catch "";
+
+            break :blk ui.vbox(.{
+                ui.boxSized(
+                    hm.node(),
+                    .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 8 } },
+                    .{
+                        .border = .rounded,
+                        .title = "Core Load Heatmap (8×24)",
+                        .style = .{ .fg = .{ .rgb = th.border } },
+                        .title_style = .{ .fg = .{ .rgb = th.accent } },
+                    },
+                ),
+                ui.boxSized(
+                    candles.node(),
+                    .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+                    .{
+                        .border = .rounded,
+                        .title = "PHOS / USD · OHLC Candlesticks",
+                        .style = .{ .fg = .{ .rgb = th.border } },
+                        .title_style = .{ .fg = .{ .rgb = th.secondary } },
+                    },
+                ),
+                ui.text(hud),
+            });
+        },
+    };
+
+    const right_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    right_node.* = right_content;
+
+    const divider_style: Style = if (model.dragging_chart_sizer)
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 80) } }
+    else if (model.hover_chart_sizer)
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 38) } }
+    else
+        .{ .fg = .{ .rgb = th.border } };
+
+    const split = ui.ally.create(SplitPane) catch @panic("OOM");
+    split.* = .{
+        .left = left_node,
+        .right = right_node,
+        .sizer_id = &model.chart_sizer_hit,
+        .left_title = "Charts",
+        .right_title = right_title,
+        .split_col = split_x,
+        .min_left = 16,
+        .min_right = 20,
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        .divider_style = divider_style,
+    };
+
+    return split.node();
+}
+
 pub fn subs(model: *Model) Subs(Msg) {
     return .{
         .keyboard = phosphor.wrap(Msg, .key),
@@ -2699,6 +3187,71 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try t.sendMouse(.{ .x = tb3.x + 12, .y = tb3.y + 7, .button = .left, .kind = .drag });
     try t.sendMouse(.{ .x = tb3.x + 12, .y = tb3.y + 7, .button = .left, .kind = .release });
     try std.testing.expect(t.model.three_d.rot_y != orbit_before);
+}
+
+test "widgets_demo: Charts tab (Live Telemetry Plot, Sparklines & Bars, Heatmap & Candles)" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
+        .width = 104,
+        .height = 30,
+    });
+    defer t.deinit();
+
+    // Switch to Charts tab ('8', index 7) -> Live Telemetry Plot active, paused by default
+    try t.sendKey(.{ .char = '8' });
+    try std.testing.expectEqual(@as(usize, 7), t.model.tabs.active);
+    try std.testing.expect(!t.model.chart_live);
+    try std.testing.expect(t.containsText("Live Telemetry Plot"));
+    try std.testing.expect(t.containsText("Sparklines & Bars"));
+    try std.testing.expect(t.containsText("Heatmap & Candles"));
+
+    // Cycle Plot encoders, toggle grid, hover crosshair, and wheel zoom X via HitMap
+    try std.testing.expectEqual(phosphor.Encoder.braille, t.model.telemetry_plot.encoder);
+    try t.sendKey(.{ .char = 'e' });
+    try std.testing.expectEqual(phosphor.Encoder.shade, t.model.telemetry_plot.encoder);
+    try t.sendKey(.{ .char = 'E' });
+    try std.testing.expectEqual(phosphor.Encoder.braille, t.model.telemetry_plot.encoder);
+    try t.sendKey(.{ .char = 'g' });
+    try std.testing.expect(!t.model.telemetry_plot.show_grid);
+    try t.sendKey(.{ .char = 'g' });
+
+    const pb = t.widgetBounds(&t.model.telemetry_plot).?;
+    try t.sendMouse(.{ .x = pb.x + pb.w / 2, .y = pb.y + pb.h / 2, .button = .none, .kind = .move });
+    try std.testing.expect(t.model.telemetry_plot.hover != null);
+
+    try t.sendMouse(.{ .x = pb.x + pb.w / 2, .y = pb.y + pb.h / 2, .button = .wheel_up, .kind = .scroll });
+    try std.testing.expect(t.model.telemetry_plot.x_domain != null);
+    try t.sendKey(.{ .char = 'r' });
+    try std.testing.expectEqual(@as(?[2]f64, null), t.model.telemetry_plot.x_domain);
+
+    // Space toggles live streaming telemetry
+    const cpu_before = t.model.chart_cpu[t.model.chart_cpu.len - 1];
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(t.model.chart_live);
+    try t.tick(0.20);
+    try std.testing.expect(t.model.chart_cpu[t.model.chart_cpu.len - 1] != cpu_before);
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(!t.model.chart_live);
+
+    // Click "Sparklines & Bars" in sidebar via HitMap -> toggle bar orientation & cumulative histogram
+    const clb = t.widgetBounds(&t.model.chart_list).?;
+    try t.sendMouse(.{ .x = clb.x + 2, .y = clb.y + 1, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(usize, 1), t.model.chart_list.selected);
+    try std.testing.expect(t.containsText("BarChart"));
+    try std.testing.expect(t.containsText("Latency Histogram"));
+    try t.sendKey(.{ .char = 'o' });
+    try std.testing.expectEqual(chart.BarOrientation.vertical, t.model.chart_bar_orient);
+    try t.sendKey(.{ .char = 'u' });
+    try std.testing.expect(t.model.chart_hist_cum);
+
+    // Click "Heatmap & Candles" in sidebar via HitMap -> cycle cell mode, palette, candle style
+    try t.sendMouse(.{ .x = clb.x + 2, .y = clb.y + 2, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(usize, 2), t.model.chart_list.selected);
+    try std.testing.expect(t.containsText("Core Load Heatmap"));
+    try std.testing.expect(t.containsText("OHLC Candlesticks"));
+    try t.sendKey(.{ .char = 'e' });
+    try std.testing.expectEqual(chart.HeatmapCellMode.full, t.model.chart_hm_mode);
+    try t.sendKey(.{ .char = 'b' });
+    try std.testing.expect(t.model.chart_candle_block);
 }
 
 test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arrow, charge clamp" {
