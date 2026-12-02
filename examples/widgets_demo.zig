@@ -42,17 +42,21 @@ const KeyBinding = phosphor.KeyBinding;
 const Footer = phosphor.Footer;
 const Command = phosphor.Command;
 const CommandPalette = phosphor.CommandPalette;
+const FractalZoomer = phosphor.FractalZoomer;
+const ThreeDRenderer = phosphor.ThreeDRenderer;
 
-const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress" };
+const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics" };
+const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer" };
 
 const key_bindings = [_]KeyBinding{
     .{ .key = "Ctrl+P", .desc = "commands", .group = "General" },
-    .{ .key = "1-6", .desc = "tabs", .group = "Navigation" },
+    .{ .key = "1-7", .desc = "tabs", .group = "Navigation" },
     .{ .key = "Shift+Tab", .desc = "next tab", .group = "Navigation" },
     .{ .key = "Tab", .desc = "focus", .group = "Navigation" },
     .{ .key = "m", .desc = "modal", .group = "General" },
     .{ .key = "[ / ]", .desc = "split", .group = "Themes" },
     .{ .key = "a", .desc = "align", .group = "Reader" },
+    .{ .key = "e/c/s/l", .desc = "gfx mode", .group = "Graphics" },
     .{ .key = "Space", .desc = "pause", .group = "Progress" },
     .{ .key = "?", .desc = "help", .group = "General" },
     .{ .key = "q", .desc = "quit", .group = "General" },
@@ -65,6 +69,7 @@ const palette_commands = [_]Command{
     .{ .id = "reader", .label = "Go to Reader Tab (Paragraph + ScrollView)", .hint = "4" },
     .{ .id = "finder", .label = "Go to Finder Tab (FuzzyList)", .hint = "5" },
     .{ .id = "progress", .label = "Go to Progress Tab (Spinners & Meters)", .hint = "6" },
+    .{ .id = "graphics", .label = "Go to Graphics Tab (Fractal & 3D)", .hint = "7" },
     .{ .id = "open_modal", .label = "Open Modal Dialog", .hint = "m" },
     .{ .id = "cycle_align", .label = "Cycle Reader Paragraph Alignment", .hint = "a" },
     .{ .id = "next_theme", .label = "Next Theme", .hint = "↓" },
@@ -702,6 +707,9 @@ pub const Model = struct {
     modal_boost_btn: Button,
     modal_close_btn: Button,
     list: List,
+    gfx_list: List,
+    fractal: FractalZoomer,
+    three_d: ThreeDRenderer,
     table: Table,
     reader_scroll: ScrollView,
     reader_align: ParagraphAlign = .left,
@@ -723,6 +731,7 @@ pub const Model = struct {
     palette: CommandPalette,
     // Stable marker addresses for HitMap registration of SplitPane sizer & Preview buttons
     sizer_hit: u8 = 0,
+    gfx_sizer_hit: u8 = 0,
     preview_primary_hit: u8 = 0,
     preview_secondary_hit: u8 = 0,
     focus: FocusTarget = .boost_btn,
@@ -730,8 +739,11 @@ pub const Model = struct {
     anim_accum: f32 = 0.0,
     click_count: u32 = 0,
     split_col: u16 = 24,
+    gfx_split_col: u16 = 22,
     dragging_sizer: bool = false,
+    dragging_gfx_sizer: bool = false,
     hover_sizer: bool = false,
+    hover_gfx_sizer: bool = false,
     hover_preview_primary: bool = false,
     hover_preview_secondary: bool = false,
     last_submitted: std.ArrayList(u8) = .empty,
@@ -764,6 +776,14 @@ pub const Model = struct {
                 .prefix_selected = "▸ ",
                 .prefix_normal = "  ",
             }),
+            .gfx_list = List.init(&gfx_demo_names, .{
+                .page_size = 8,
+                .prefix_selected = "▸ ",
+                .prefix_normal = "  ",
+                .focused = false,
+            }),
+            .fractal = FractalZoomer.init(allocator),
+            .three_d = ThreeDRenderer.init(allocator),
             .table = Table.init(&table_columns, &table_rows, .{
                 .page_size = 8,
                 .wrap_cells = true,
@@ -826,6 +846,8 @@ pub const Model = struct {
     }
 
     pub fn deinit(self: *Model) void {
+        self.three_d.deinit();
+        self.fractal.deinit();
         self.palette.deinit();
         self.finder.deinit();
         self.input.deinit();
@@ -894,6 +916,9 @@ pub const Model = struct {
         self.list.style = .{ .fg = .{ .rgb = th.muted } };
         self.list.hover_style = .{ .fg = .{ .rgb = th.text } };
         self.list.highlight_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.gfx_list.style = .{ .fg = .{ .rgb = th.muted } };
+        self.gfx_list.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.gfx_list.highlight_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
         self.table.style = .{ .fg = .{ .rgb = th.text } };
         self.table.header_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
         self.table.border_style = .{ .fg = .{ .rgb = th.border } };
@@ -970,6 +995,7 @@ pub const Model = struct {
         self.table.focused = (self.tabs.active == 2);
         self.reader_scroll.focused = (self.tabs.active == 3);
         self.finder.setFocused(self.tabs.active == 4);
+        self.gfx_list.focused = (self.tabs.active == 6);
     }
 
     /// Pure layout-driven hover detection via `phosphor.hitMap()` — zero hardcoded coordinates!
@@ -1028,6 +1054,19 @@ pub const Model = struct {
         } else {
             self.finder.hovered = null;
         }
+
+        // Graphics tab: sidebar list & sizer HitMap hover
+        self.hover_gfx_sizer = hits.contains(&self.gfx_sizer_hit, x, y);
+        if (!self.hover_gfx_sizer) {
+            if (hits.localPos(&self.gfx_list, x, y)) |pos| {
+                const idx = self.gfx_list.scroll_offset + pos.y;
+                self.gfx_list.hovered = if (idx < self.gfx_list.items.len) idx else null;
+            } else {
+                self.gfx_list.hovered = null;
+            }
+        } else {
+            self.gfx_list.hovered = null;
+        }
     }
 };
 
@@ -1047,6 +1086,7 @@ pub const Snapshot = struct {
     table_selected: usize = 0,
     reader_offset: usize = 0,
     finder_query: []const u8 = "",
+    gfx_demo: usize = 0,
 };
 
 pub fn saveSnapshot(model: *const Model) Snapshot {
@@ -1061,6 +1101,7 @@ pub fn saveSnapshot(model: *const Model) Snapshot {
         .table_selected = model.table.selected,
         .reader_offset = model.reader_scroll.offset_y,
         .finder_query = model.finder.query(),
+        .gfx_demo = model.gfx_list.selected,
     };
 }
 
@@ -1076,6 +1117,7 @@ pub fn loadSnapshot(model: *Model, snap: Snapshot) void {
     model.table.selected = @min(snap.table_selected, table_rows.len - 1);
     model.reader_scroll.offset_y = snap.reader_offset;
     model.finder.setQuery(snap.finder_query) catch {};
+    model.gfx_list.selected = @min(snap.gfx_demo, gfx_demo_names.len - 1);
     model.applyTheme();
     model.syncFocus();
 }
@@ -1096,8 +1138,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         .resize => |new_size| {
             model.size = new_size;
             model.split_col = model.clampSplit(model.split_col);
+            model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(new_size.w, 65535)), model.gfx_split_col, 16, 20);
             const inner_h: usize = @intCast(@max(new_size.h -| 9, 1));
             model.list.setViewportHeight(inner_h);
+            model.gfx_list.setViewportHeight(inner_h);
             const tbl_w: u16 = @intCast(@max(new_size.w -| 4, 1));
             const tbl_h: u16 = @intCast(@max(new_size.h -| 10, 1));
             model.table.setViewportSize(.{ .w = tbl_w, .h = tbl_h });
@@ -1107,6 +1151,13 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         .tick => |dt| {
             if (model.scroll_cooldown > 0.0) {
                 model.scroll_cooldown = @max(0.0, model.scroll_cooldown - dt);
+            }
+            if (model.tabs.active == 6) {
+                if (model.gfx_list.selected == 0) {
+                    model.fractal.tick(dt);
+                } else {
+                    model.three_d.tick(dt);
+                }
             }
             model.anim_accum += dt * model.meterSpeedMultiplier();
             var steps: u8 = 0;
@@ -1161,6 +1212,27 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.split_col = model.clampSplit(ev.x);
                 }
                 model.updateHover(ev.x, ev.y);
+                return .none;
+            }
+            if (model.dragging_gfx_sizer) {
+                if (ev.kind == .release) {
+                    model.dragging_gfx_sizer = false;
+                } else if (ev.kind == .drag or ev.kind == .move) {
+                    model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), ev.x, 16, 20);
+                }
+                model.updateHover(ev.x, ev.y);
+                return .none;
+            }
+            if (model.three_d.dragging) {
+                if (ev.kind == .release) {
+                    model.three_d.dragging = false;
+                } else if (ev.kind == .drag or ev.kind == .move) {
+                    const dx: f32 = @as(f32, @floatFromInt(@as(i32, ev.x) - @as(i32, model.three_d.last_drag_x)));
+                    const dy: f32 = @as(f32, @floatFromInt(@as(i32, ev.y) - @as(i32, model.three_d.last_drag_y)));
+                    model.three_d.orbitBy(dx * 0.08, dy * 0.12);
+                    model.three_d.last_drag_x = ev.x;
+                    model.three_d.last_drag_y = ev.y;
+                }
                 return .none;
             }
 
@@ -1219,6 +1291,13 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     4 => {
                         _ = model.finder.handleKey(if (is_up) .down else .up) catch .none;
                     },
+                    6 => {
+                        if (model.gfx_list.selected == 0) {
+                            model.fractal.zoomBy(if (is_up) 0.8 else 1.25);
+                        } else {
+                            model.three_d.orbitBy(if (is_up) -0.18 else 0.18, 0.0);
+                        }
+                    },
                     else => {
                         const delta: f32 = if (is_up) -0.05 else 0.05;
                         model.progress.setRatio(model.progress.ratio + delta);
@@ -1252,6 +1331,21 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.syncFocus();
                 } else if (hits.contains(&model.sizer_hit, ev.x, ev.y)) {
                     model.dragging_sizer = true;
+                } else if (hits.contains(&model.gfx_sizer_hit, ev.x, ev.y)) {
+                    model.dragging_gfx_sizer = true;
+                } else if (hits.localPos(&model.gfx_list, ev.x, ev.y)) |pos| {
+                    const idx = model.gfx_list.scroll_offset + pos.y;
+                    if (idx < model.gfx_list.items.len) {
+                        model.gfx_list.selected = idx;
+                    }
+                } else if (hits.boundsOf(&model.fractal)) |fb| {
+                    if (hits.localPos(&model.fractal, ev.x, ev.y)) |pos| {
+                        model.fractal.zoomAtCell(pos.x, pos.y, fb.w, fb.h, 1.8);
+                    }
+                } else if (hits.contains(&model.three_d, ev.x, ev.y)) {
+                    model.three_d.dragging = true;
+                    model.three_d.last_drag_x = ev.x;
+                    model.three_d.last_drag_y = ev.y;
                 } else if (hits.localPos(&model.list, ev.x, ev.y)) |pos| {
                     const idx = model.list.scroll_offset + pos.y;
                     if (idx < model.list.items.len) {
@@ -1315,6 +1409,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.syncFocus();
                         } else if (std.mem.eql(u8, cmd_id, "progress")) {
                             model.tabs.active = 5;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "graphics")) {
+                            model.tabs.active = 6;
                             model.syncFocus();
                         } else if (std.mem.eql(u8, cmd_id, "open_modal")) {
                             model.modal_open = true;
@@ -1417,6 +1514,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.syncFocus();
                             return .none;
                         },
+                        '7' => {
+                            model.tabs.active = 6;
+                            model.syncFocus();
+                            return .none;
+                        },
                         'm' => {
                             model.modal_open = true;
                             return .none;
@@ -1435,6 +1537,13 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             if (model.tabs.active == 5) {
                                 model.meters_paused = !model.meters_paused;
                                 return .none;
+                            } else if (model.tabs.active == 6) {
+                                if (model.gfx_list.selected == 0) {
+                                    model.fractal.toggleAutoZoom();
+                                } else {
+                                    model.three_d.toggleAutoRotate();
+                                }
+                                return .none;
                             }
                         },
                         '/' => {
@@ -1452,11 +1561,17 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             if (model.tabs.active == 1) {
                                 model.split_col = model.clampSplit(model.split_col -| 3);
                                 return .none;
+                            } else if (model.tabs.active == 6) {
+                                model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.gfx_split_col -| 3, 16, 20);
+                                return .none;
                             }
                         },
                         ']' => {
                             if (model.tabs.active == 1) {
                                 model.split_col = model.clampSplit(model.split_col +| 3);
+                                return .none;
+                            } else if (model.tabs.active == 6) {
+                                model.gfx_split_col = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.gfx_split_col +| 3, 16, 20);
                                 return .none;
                             }
                         },
@@ -1528,6 +1643,40 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     if (key == .up) model.progress.setRatio(model.progress.ratio + 0.05);
                     if (key == .down) model.progress.setRatio(model.progress.ratio - 0.05);
                 },
+                6 => {
+                    if (key == .up or key == .down) {
+                        _ = model.gfx_list.handleKey(key);
+                    } else if (key == .char) {
+                        if (model.gfx_list.selected == 0) {
+                            switch (key.char) {
+                                'e' => model.fractal.nextEncoder(),
+                                'E' => model.fractal.prevEncoder(),
+                                'c' => model.fractal.nextPalette(),
+                                'C' => model.fractal.prevPalette(),
+                                'l' => model.fractal.nextLandmark(),
+                                'L' => model.fractal.prevLandmark(),
+                                'r' => model.fractal.reset(),
+                                'w' => model.fractal.panBy(0.0, -0.12),
+                                's' => model.fractal.panBy(0.0, 0.12),
+                                'a' => model.fractal.panBy(-0.12, 0.0),
+                                'd' => model.fractal.panBy(0.12, 0.0),
+                                else => {},
+                            }
+                        } else {
+                            switch (key.char) {
+                                'e' => model.three_d.nextEncoder(),
+                                'E' => model.three_d.prevEncoder(),
+                                'c' => model.three_d.nextPalette(),
+                                'C' => model.three_d.prevPalette(),
+                                's' => model.three_d.nextMesh(),
+                                'S' => model.three_d.prevMesh(),
+                                'd' => model.three_d.nextShading(),
+                                'r' => model.three_d.reset(),
+                                else => {},
+                            }
+                        }
+                    }
+                },
                 else => {},
             }
         },
@@ -1550,7 +1699,8 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         2 => buildTableTab(model, ui),
         3 => buildReaderTab(model, ui),
         4 => buildFinderTab(model, ui),
-        else => buildProgressTab(model, ui),
+        5 => buildProgressTab(model, ui),
+        else => buildGraphicsTab(model, ui),
     };
 
     const mouse_status = if (model.last_mouse) |m|
@@ -1952,6 +2102,80 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
     });
 }
 
+fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+    const split_x = SplitPane.clampSplit(@intCast(@min(model.size.w, 65535)), model.gfx_split_col, 16, 20);
+
+    const left_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    left_node.* = ui.widgetGrow(&model.gfx_list);
+
+    const is_fractal = model.gfx_list.selected == 0;
+    const right_title = if (is_fractal)
+        std.fmt.allocPrint(ui.ally, "Fractal · {s} ({s})", .{
+            model.fractal.landmark.name(),
+            model.fractal.encoder.name(),
+        }) catch "Fractal Zoomer"
+    else
+        std.fmt.allocPrint(ui.ally, "3D · {s} ({s})", .{
+            model.three_d.mesh.name(),
+            model.three_d.encoder.name(),
+        }) catch "3D Multi-Renderer";
+
+    const hud_line = if (is_fractal)
+        std.fmt.allocPrint(
+            ui.ally,
+            "[e] {s: <10} · [c] {s: <10} · [l] spot · Zoom: {d: >7.1}x · [Space] {s: <6} · Click/Wheel zoom · [r] reset",
+            .{
+                model.fractal.encoder.name(),
+                model.fractal.palette.name(),
+                model.fractal.zoom,
+                if (model.fractal.auto_zoom) "auto" else "paused",
+            },
+        ) catch ""
+    else
+        std.fmt.allocPrint(
+            ui.ally,
+            "[e] {s: <10} · [s] {s: <10} · [d] {s: <13} · [c] {s: <10} · [Space] {s: <6} · Drag to orbit",
+            .{
+                model.three_d.encoder.name(),
+                model.three_d.mesh.name(),
+                model.three_d.shading.name(),
+                model.three_d.palette.name(),
+                if (model.three_d.auto_rotate) "spin" else "paused",
+            },
+        ) catch "";
+
+    const right_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    right_node.* = ui.vbox(.{
+        if (is_fractal) model.fractal.node() else model.three_d.node(),
+        ui.text(hud_line),
+    });
+
+    const divider_style: Style = if (model.dragging_gfx_sizer)
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 80) } }
+    else if (model.hover_gfx_sizer)
+        .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.border, 38) } }
+    else
+        .{ .fg = .{ .rgb = th.border } };
+
+    const split = ui.ally.create(SplitPane) catch @panic("OOM");
+    split.* = .{
+        .left = left_node,
+        .right = right_node,
+        .sizer_id = &model.gfx_sizer_hit,
+        .left_title = "Graphics",
+        .right_title = right_title,
+        .split_col = split_x,
+        .min_left = 16,
+        .min_right = 20,
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        .divider_style = divider_style,
+    };
+
+    return split.node();
+}
+
 pub fn subs(_: *Model) Subs(Msg) {
     return .{
         .keyboard = phosphor.wrap(Msg, .key),
@@ -2243,6 +2467,67 @@ test "widgets_demo: Table, Reader (Paragraph+ScrollView), Finder (FuzzyList), Mo
     try t.sendKey(.escape);
     try std.testing.expect(!t.model.footer.expanded);
     try std.testing.expect(!t.hasQuit());
+}
+
+test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappable encoders)" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
+        .width = 96,
+        .height = 28,
+    });
+    defer t.deinit();
+
+    // Switch to Graphics tab ('7', index 6) -> Fractal Zoomer active by default
+    try t.sendKey(.{ .char = '7' });
+    try std.testing.expectEqual(@as(usize, 6), t.model.tabs.active);
+    try std.testing.expect(t.containsText("Fractal Zoomer"));
+    try std.testing.expect(t.containsText("3D Multi-Renderer"));
+    try std.testing.expect(t.containsText("Half-Block"));
+
+    // Tick Fractal auto-zoom, cycle encoder, palette, and landmark
+    const zoom_before = t.model.fractal.zoom;
+    try t.tick(0.25);
+    try std.testing.expect(t.model.fractal.zoom > zoom_before);
+
+    try t.sendKey(.{ .char = 'e' });
+    try std.testing.expectEqual(phosphor.Encoder.quadrant, t.model.fractal.encoder);
+    try t.sendKey(.{ .char = 'c' });
+    try std.testing.expectEqual(phosphor.Palette.inferno, t.model.fractal.palette);
+    try t.sendKey(.{ .char = 'l' });
+    try std.testing.expectEqual(phosphor.FractalLandmark.elephant_valley, t.model.fractal.landmark);
+
+    // Click inside Fractal viewport via HitMap -> zooms in
+    const fb = t.widgetBounds(&t.model.fractal).?;
+    const z_click_before = t.model.fractal.zoom;
+    try t.sendMouse(.{ .x = fb.x + fb.w / 2, .y = fb.y + fb.h / 2, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.fractal.zoom > z_click_before);
+
+    // Click "3D Multi-Renderer" in sidebar via HitMap
+    const glb = t.widgetBounds(&t.model.gfx_list).?;
+    try t.sendMouse(.{ .x = glb.x + 2, .y = glb.y + 1, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(usize, 1), t.model.gfx_list.selected);
+    try std.testing.expect(t.containsText("Torus"));
+
+    // Tick 3D rotation, cycle mesh, shading, and all encoders
+    const rot_before = t.model.three_d.rot_y;
+    try t.tick(0.20);
+    try std.testing.expect(t.model.three_d.rot_y != rot_before);
+
+    try t.sendKey(.{ .char = 's' });
+    try std.testing.expectEqual(phosphor.MeshKind.cube, t.model.three_d.mesh);
+    try t.sendKey(.{ .char = 'd' });
+    try std.testing.expectEqual(phosphor.ShadingMode.solid, t.model.three_d.shading);
+    try t.sendKey(.{ .char = 'e' });
+    try std.testing.expectEqual(phosphor.Encoder.quadrant, t.model.three_d.encoder);
+    try t.sendKey(.{ .char = 'e' });
+    try std.testing.expectEqual(phosphor.Encoder.braille, t.model.three_d.encoder);
+
+    // Drag inside 3D viewport via HitMap -> orbits cleanly
+    const tb3 = t.widgetBounds(&t.model.three_d).?;
+    const orbit_before = t.model.three_d.rot_y;
+    try t.sendMouse(.{ .x = tb3.x + 5, .y = tb3.y + 5, .button = .left, .kind = .press });
+    try t.sendMouse(.{ .x = tb3.x + 12, .y = tb3.y + 7, .button = .left, .kind = .drag });
+    try t.sendMouse(.{ .x = tb3.x + 12, .y = tb3.y + 7, .button = .left, .kind = .release });
+    try std.testing.expect(t.model.three_d.rot_y != orbit_before);
 }
 
 test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arrow, charge clamp" {

@@ -135,6 +135,24 @@ pub const fuzzyScore = widgets.fuzzyScore;
 pub const Command = widgets.Command;
 pub const CommandPalette = widgets.CommandPalette;
 
+// Pure Elm-style animation, RGB gradients, and embedded pixel graphics
+pub const anim = @import("anim.zig");
+pub const gradient = @import("gradient.zig");
+pub const Rgb = gradient.Rgb;
+pub const Gradient = gradient.Gradient;
+pub const Palette = gradient.Palette;
+pub const gfx = @import("gfx/root.zig");
+pub const Rgba = gfx.Rgba;
+pub const Surface = gfx.Surface;
+pub const DepthBuffer = gfx.DepthBuffer;
+pub const Encoder = gfx.Encoder;
+pub const PixelView = gfx.PixelView;
+pub const FractalZoomer = gfx.FractalZoomer;
+pub const FractalLandmark = gfx.FractalLandmark;
+pub const ThreeDRenderer = gfx.ThreeDRenderer;
+pub const MeshKind = gfx.MeshKind;
+pub const ShadingMode = gfx.ShadingMode;
+
 // Terminal capabilities detection (re-exported from thermite)
 const thermite_mod = @import("thermite");
 pub const capabilities = thermite_mod.capabilities;
@@ -168,4 +186,7 @@ test {
     _ = hot_reload;
     _ = render_commands;
     _ = widgets;
+    _ = anim;
+    _ = gradient;
+    _ = gfx;
 }

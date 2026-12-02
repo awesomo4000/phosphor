@@ -2,6 +2,10 @@ const std = @import("std");
 
 pub const surface = @import("surface.zig");
 pub const encoders = @import("encoders.zig");
+pub const demos = struct {
+    pub const fractal = @import("demos/fractal.zig");
+    pub const three_d = @import("demos/three_d.zig");
+};
 
 pub const Rgba = surface.Rgba;
 pub const Surface = surface.Surface;
@@ -9,7 +13,13 @@ pub const DepthBuffer = surface.DepthBuffer;
 pub const Encoder = encoders.Encoder;
 pub const PixelView = encoders.PixelView;
 pub const encodeToCommands = encoders.encodeToCommands;
+pub const FractalZoomer = demos.fractal.FractalZoomer;
+pub const FractalLandmark = demos.fractal.Landmark;
+pub const ThreeDRenderer = demos.three_d.ThreeDRenderer;
+pub const MeshKind = demos.three_d.MeshKind;
+pub const ShadingMode = demos.three_d.ShadingMode;
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(demos);
 }
