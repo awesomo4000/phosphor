@@ -109,11 +109,16 @@ pub const FractalZoomer = struct {
     center_y: f64,
     zoom: f64 = 1.0,
     auto_zoom: bool = true,
+    color_cycle: bool = false,
     color_phase: f32 = 0.0,
     max_iter: u32 = 96,
 
-    // Animation & viewport state
+    // Animation, drag-pan & viewport state
     auto_zoom_dir: f64 = 1.0,
+    dragging: bool = false,
+    drag_moved: bool = false,
+    last_drag_x: u16 = 0,
+    last_drag_y: u16 = 0,
     julia_c_re: f64 = DEFAULT_JULIA_RE,
     julia_c_im: f64 = DEFAULT_JULIA_IM,
     julia_phase: f64 = 0.0,
@@ -135,12 +140,14 @@ pub const FractalZoomer = struct {
         self.surface.deinit();
     }
 
-    /// Smoothly advance auto-zoom, color cycling, and Julia `c` drift.
+    /// Smoothly advance auto-zoom, optional color cycling, and Julia `c` drift.
     pub fn tick(self: *FractalZoomer, dt: f32) void {
         if (!std.math.isFinite(dt) or dt <= 0.0) return;
 
-        // Gentle continuous color phase shift in [0, 2) for seamless ping-pong cycling
-        self.color_phase = @mod(self.color_phase + dt * 0.12, 2.0);
+        // Optional gentle color phase shift in [0, 2) (off by default for calm visuals)
+        if (self.color_cycle) {
+            self.color_phase = @mod(self.color_phase + dt * 0.12, 2.0);
+        }
 
         if (self.landmark.isJulia()) {
             self.julia_phase += @as(f64, dt) * 0.45;
@@ -254,6 +261,10 @@ pub const FractalZoomer = struct {
         self.auto_zoom = !self.auto_zoom;
     }
 
+    pub fn toggleColorCycle(self: *FractalZoomer) void {
+        self.color_cycle = !self.color_cycle;
+    }
+
     /// Render the current fractal view into `self.surface` sized for `cell_w x cell_h`
     /// cells under `self.encoder`. Performs zero reallocation when dimensions are unchanged.
     pub fn renderToSurface(self: *FractalZoomer, cell_w: u16, cell_h: u16) !void {
@@ -294,15 +305,120 @@ pub const FractalZoomer = struct {
 
         const bailout_sq: f64 = 256.0; // R = 16 for artifact-free smooth log2(log2(|z|))
 
+        // Precompute 256-entry seamless ping-pong RGB palette LUT once per frame
+        var lut: [256]Rgba = undefined;
+        for (0..256) |i| {
+            const raw = (@as(f32, @floatFromInt(i)) / 256.0) * 2.0 + phase;
+            const wrapped = @mod(raw, 2.0);
+            const t = if (wrapped <= 1.0) wrapped else 2.0 - wrapped;
+            const rgb = grad.sample(t);
+            lut[i] = Rgba.rgb(rgb.r, rgb.g, rgb.b);
+        }
+
+        const Vec4 = @Vector(4, f64);
+        const Vec4u = @Vector(4, u32);
+        const Vec4b = @Vector(4, bool);
+        const v_zero: Vec4 = @splat(0.0);
+        const v_half: Vec4 = @splat(0.5);
+        const v_quarter: Vec4 = @splat(0.25);
+        const v_one: Vec4 = @splat(1.0);
+        const v_two: Vec4 = @splat(2.0);
+        const v_bulb: Vec4 = @splat(0.0625);
+        const v_bail: Vec4 = @splat(bailout_sq);
+        const v_dx: Vec4 = @splat(dx);
+        const v_xmin: Vec4 = @splat(x_min);
+        const v_jre: Vec4 = @splat(julia_re);
+        const v_jim: Vec4 = @splat(julia_im);
+        const v_max_iter: Vec4u = @splat(max_iter);
+        const v_u0: Vec4u = @splat(0);
+        const v_true: Vec4b = @splat(true);
+        const v_false: Vec4b = @splat(false);
+
         for (0..surf_h) |py| {
             const y0 = y_min + (@as(f64, @floatFromInt(py)) + 0.5) * dy;
             const row_start = py * @as(usize, surf_w);
+            const y_vec: Vec4 = @splat(y0);
+            const y0_sq_vec = y_vec * y_vec;
 
-            for (0..surf_w) |px| {
+            var px: usize = 0;
+
+            // 4-wide SIMD scanline loop (NEON / AVX2)
+            while (px + 4 <= surf_w) : (px += 4) {
+                const lane_idx = Vec4{
+                    @floatFromInt(px),
+                    @floatFromInt(px + 1),
+                    @floatFromInt(px + 2),
+                    @floatFromInt(px + 3),
+                };
+                const x_vec = v_xmin + (lane_idx + v_half) * v_dx;
+
+                var in_interior: Vec4b = v_false;
+                if (!is_julia) {
+                    const xm = x_vec - v_quarter;
+                    const q = xm * xm + y0_sq_vec;
+                    const in_cardioid: Vec4b = (q * (q + xm)) <= (v_quarter * y0_sq_vec);
+                    const xp = x_vec + v_one;
+                    const in_p2: Vec4b = (xp * xp + y0_sq_vec) <= v_bulb;
+                    in_interior = @select(bool, in_cardioid, v_true, in_p2);
+                    if (@reduce(.And, in_interior)) {
+                        self.surface.pixels[row_start + px] = INTERIOR_COLOR;
+                        self.surface.pixels[row_start + px + 1] = INTERIOR_COLOR;
+                        self.surface.pixels[row_start + px + 2] = INTERIOR_COLOR;
+                        self.surface.pixels[row_start + px + 3] = INTERIOR_COLOR;
+                        continue;
+                    }
+                }
+
+                var zx: Vec4 = if (is_julia) x_vec else v_zero;
+                var zy: Vec4 = if (is_julia) y_vec else v_zero;
+                const cx: Vec4 = if (is_julia) v_jre else x_vec;
+                const cy: Vec4 = if (is_julia) v_jim else y_vec;
+
+                var zx2 = zx * zx;
+                var zy2 = zy * zy;
+                var active: Vec4b = @select(bool, in_interior, v_false, v_true);
+                var esc_iter: Vec4u = v_max_iter;
+                var esc_mag2: Vec4 = v_zero;
+
+                var iter: u32 = 0;
+                while (iter < max_iter) : (iter += 1) {
+                    const mag2 = zx2 + zy2;
+                    const escaped: Vec4b = @select(bool, active, mag2 > v_bail, v_false);
+                    if (@reduce(.Or, escaped)) {
+                        esc_mag2 = @select(f64, escaped, mag2, esc_mag2);
+                        esc_iter = @select(u32, escaped, @as(Vec4u, @splat(iter)), esc_iter);
+                        active = @select(bool, escaped, v_false, active);
+                        if (!@reduce(.Or, active)) break;
+                    }
+                    const next_zy = v_two * zx * zy + cy;
+                    const next_zx = zx2 - zy2 + cx;
+                    zx = @select(f64, active, next_zx, zx);
+                    zy = @select(f64, active, next_zy, zy);
+                    zx2 = zx * zx;
+                    zy2 = zy * zy;
+                }
+
+                _ = v_u0;
+                inline for (0..4) |lane| {
+                    const idx = row_start + px + lane;
+                    const it = esc_iter[lane];
+                    if (it >= max_iter) {
+                        self.surface.pixels[idx] = INTERIOR_COLOR;
+                    } else {
+                        const log_zn = 0.5 * @log2(esc_mag2[lane]);
+                        const nu = if (log_zn > 1.0) @log2(log_zn) else 0.0;
+                        const smooth = @max(@as(f64, @floatFromInt(it)) + 1.0 - nu, 0.0);
+                        const lut_pos: u32 = @intFromFloat(@mod(smooth * 5.76, 256.0));
+                        self.surface.pixels[idx] = lut[lut_pos & 0xFF];
+                    }
+                }
+            }
+
+            // Scalar tail for remaining 0..3 pixels
+            while (px < surf_w) : (px += 1) {
                 const x0 = x_min + (@as(f64, @floatFromInt(px)) + 0.5) * dx;
                 const idx = row_start + px;
 
-                // Fast main-cardioid & period-2 bulb interior rejection for Mandelbrot
                 if (!is_julia) {
                     const y0_sq = y0 * y0;
                     const xm = x0 - 0.25;
@@ -338,18 +454,11 @@ pub const FractalZoomer = struct {
                     self.surface.pixels[idx] = INTERIOR_COLOR;
                 } else {
                     const mag2 = zx2 + zy2;
-                    // Smooth escape count: iter + 1 - log2(log2(|z|))
                     const log_zn = 0.5 * @log2(mag2);
                     const nu = if (log_zn > 1.0) @log2(log_zn) else 0.0;
                     const smooth = @max(@as(f64, @floatFromInt(iter)) + 1.0 - nu, 0.0);
-
-                    // Continuous triangle-wave palette wrap (no harsh seam at wrap boundary)
-                    const raw = @as(f32, @floatCast(smooth * 0.045)) + phase;
-                    const wrapped = @mod(raw, 2.0);
-                    const t = if (wrapped <= 1.0) wrapped else 2.0 - wrapped;
-
-                    const rgb = grad.sample(t);
-                    self.surface.pixels[idx] = Rgba.rgb(rgb.r, rgb.g, rgb.b);
+                    const lut_pos: u32 = @intFromFloat(@mod(smooth * 5.76, 256.0));
+                    self.surface.pixels[idx] = lut[lut_pos & 0xFF];
                 }
             }
         }
@@ -491,12 +600,13 @@ test "FractalZoomer state transitions: tick, zoomBy, zoomAtCell, panBy, reset, c
     try std.testing.expectEqual(Palette.phosphor, fz.palette);
     try std.testing.expect(fz.auto_zoom);
 
-    // tick advances zoom and color_phase
+    // tick advances zoom; color_cycle is off by default so color_phase stays stable
+    try std.testing.expect(!fz.color_cycle);
     const initial_zoom = fz.zoom;
     const initial_phase = fz.color_phase;
     fz.tick(0.5);
     try std.testing.expect(fz.zoom > initial_zoom);
-    try std.testing.expect(fz.color_phase != initial_phase);
+    try std.testing.expectEqual(initial_phase, fz.color_phase);
 
     // Invalid dt values are safely ignored
     const z_before_bad_dt = fz.zoom;
@@ -515,9 +625,11 @@ test "FractalZoomer state transitions: tick, zoomBy, zoomAtCell, panBy, reset, c
     fz.tick(0.5);
     try std.testing.expect(fz.zoom < FractalZoomer.AUTO_ZOOM_MAX_MANDELBROT);
 
-    // Toggling auto_zoom freezes zoom during tick while still cycling color_phase
+    // Toggling auto_zoom freezes zoom; enabling color_cycle advances color_phase
     fz.toggleAutoZoom();
+    fz.toggleColorCycle();
     try std.testing.expect(!fz.auto_zoom);
+    try std.testing.expect(fz.color_cycle);
     const frozen_zoom = fz.zoom;
     const phase_before = fz.color_phase;
     fz.tick(0.25);

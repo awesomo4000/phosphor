@@ -753,6 +753,7 @@ pub const Model = struct {
     scroll_cooldown: f32 = 0.0,
     last_scroll_x: u16 = 0,
     last_scroll_y: u16 = 0,
+    fps_ema: f32 = 60.0,
 
     pub fn initModel(allocator: std.mem.Allocator) Model {
         var m = Model{
@@ -1149,6 +1150,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             model.finder.setViewportHeight(@max(inner_h -| 3, 1));
         },
         .tick => |dt| {
+            if (dt > 0.0001) {
+                const inst_fps = @min(1.0 / dt, 999.0);
+                model.fps_ema = model.fps_ema * 0.85 + inst_fps * 0.15;
+            }
             if (model.scroll_cooldown > 0.0) {
                 model.scroll_cooldown = @max(0.0, model.scroll_cooldown - dt);
             }
@@ -1235,6 +1240,35 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 }
                 return .none;
             }
+            if (model.fractal.dragging) {
+                if (ev.kind == .release) {
+                    model.fractal.dragging = false;
+                    if (!model.fractal.drag_moved) {
+                        if (hits.boundsOf(&model.fractal)) |fb| {
+                            if (hits.localPos(&model.fractal, ev.x, ev.y)) |pos| {
+                                model.fractal.zoomAtCell(pos.x, pos.y, fb.w, fb.h, 1.8);
+                            }
+                        }
+                    }
+                } else if (ev.kind == .drag or ev.kind == .move) {
+                    const dx_i: i32 = @as(i32, ev.x) - @as(i32, model.fractal.last_drag_x);
+                    const dy_i: i32 = @as(i32, ev.y) - @as(i32, model.fractal.last_drag_y);
+                    if (dx_i != 0 or dy_i != 0) {
+                        model.fractal.drag_moved = true;
+                        model.fractal.auto_zoom = false;
+                        if (hits.boundsOf(&model.fractal)) |fb| {
+                            if (fb.w > 0 and fb.h > 0) {
+                                const dx_frac = -@as(f64, @floatFromInt(dx_i)) / @as(f64, @floatFromInt(fb.w));
+                                const dy_frac = -@as(f64, @floatFromInt(dy_i)) / @as(f64, @floatFromInt(fb.h));
+                                model.fractal.panBy(dx_frac, dy_frac);
+                            }
+                        }
+                        model.fractal.last_drag_x = ev.x;
+                        model.fractal.last_drag_y = ev.y;
+                    }
+                }
+                return .none;
+            }
 
             // Suppress hover flicker during 2-finger trackpad scroll & micro-move jitter
             if (ev.kind == .scroll) {
@@ -1293,7 +1327,17 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     },
                     6 => {
                         if (model.gfx_list.selected == 0) {
-                            model.fractal.zoomBy(if (is_up) 0.8 else 1.25);
+                            // Scroll down = zoom in, scroll up = zoom out, locked toward cursor
+                            const factor: f64 = if (is_up) 0.80 else 1.25;
+                            if (hits.boundsOf(&model.fractal)) |fb| {
+                                if (hits.localPos(&model.fractal, ev.x, ev.y)) |pos| {
+                                    model.fractal.zoomAtCell(pos.x, pos.y, fb.w, fb.h, factor);
+                                } else {
+                                    model.fractal.zoomBy(factor);
+                                }
+                            } else {
+                                model.fractal.zoomBy(factor);
+                            }
                         } else {
                             model.three_d.orbitBy(if (is_up) -0.18 else 0.18, 0.0);
                         }
@@ -1338,10 +1382,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     if (idx < model.gfx_list.items.len) {
                         model.gfx_list.selected = idx;
                     }
-                } else if (hits.boundsOf(&model.fractal)) |fb| {
-                    if (hits.localPos(&model.fractal, ev.x, ev.y)) |pos| {
-                        model.fractal.zoomAtCell(pos.x, pos.y, fb.w, fb.h, 1.8);
-                    }
+                } else if (hits.contains(&model.fractal, ev.x, ev.y)) {
+                    model.fractal.dragging = true;
+                    model.fractal.drag_moved = false;
+                    model.fractal.last_drag_x = ev.x;
+                    model.fractal.last_drag_y = ev.y;
                 } else if (hits.contains(&model.three_d, ev.x, ev.y)) {
                     model.three_d.dragging = true;
                     model.three_d.last_drag_x = ev.x;
@@ -1655,6 +1700,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'C' => model.fractal.prevPalette(),
                                 'l' => model.fractal.nextLandmark(),
                                 'L' => model.fractal.prevLandmark(),
+                                'p' => model.fractal.toggleColorCycle(),
                                 'r' => model.fractal.reset(),
                                 'w' => model.fractal.panBy(0.0, -0.12),
                                 's' => model.fractal.panBy(0.0, 0.12),
@@ -1686,10 +1732,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
 
 pub fn view(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
+    const fps_int: u16 = @intFromFloat(@round(std.math.clamp(model.fps_ema, 0.0, 999.0)));
     const right_hdr = if (model.last_mouse) |m|
-        std.fmt.allocPrint(ui.ally, "{s}  ·  {d: >3},{d: >3}  ·  {d: >3}x{d: >3}", .{ th.short_name, m.x, m.y, model.size.w, model.size.h }) catch "??x??"
+        std.fmt.allocPrint(ui.ally, "{s}  ·  {d: >3} fps  ·  {d: >3},{d: >3}  ·  {d: >3}x{d: >3}", .{ th.short_name, fps_int, m.x, m.y, model.size.w, model.size.h }) catch "??x??"
     else
-        std.fmt.allocPrint(ui.ally, "{s}  ·   --,--   ·  {d: >3}x{d: >3}", .{ th.short_name, model.size.w, model.size.h }) catch "??x??";
+        std.fmt.allocPrint(ui.ally, "{s}  ·  {d: >3} fps  ·   --,--   ·  {d: >3}x{d: >3}", .{ th.short_name, fps_int, model.size.w, model.size.h }) catch "??x??";
 
     const header = ui.justified("Phosphor Widgets Showcase", right_hdr);
 
@@ -2124,7 +2171,7 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     const hud_line = if (is_fractal)
         std.fmt.allocPrint(
             ui.ally,
-            "[e] {s: <10} · [c] {s: <10} · [l] spot · Zoom: {d: >7.1}x · [Space] {s: <6} · Click/Wheel zoom · [r] reset",
+            "[e] {s: <10} · [c] {s: <10} · [l] spot · Zoom: {d: >7.1}x · [Space] {s: <6} · Drag pan · Wheel zoom · [r] reset",
             .{
                 model.fractal.encoder.name(),
                 model.fractal.palette.name(),
@@ -2495,11 +2542,31 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try t.sendKey(.{ .char = 'l' });
     try std.testing.expectEqual(phosphor.FractalLandmark.elephant_valley, t.model.fractal.landmark);
 
-    // Click inside Fractal viewport via HitMap -> zooms in
+    // Clean click inside Fractal viewport via HitMap -> zooms in; drag -> pans!
     const fb = t.widgetBounds(&t.model.fractal).?;
     const z_click_before = t.model.fractal.zoom;
     try t.sendMouse(.{ .x = fb.x + fb.w / 2, .y = fb.y + fb.h / 2, .button = .left, .kind = .press });
+    try t.sendMouse(.{ .x = fb.x + fb.w / 2, .y = fb.y + fb.h / 2, .button = .left, .kind = .release });
     try std.testing.expect(t.model.fractal.zoom > z_click_before);
+
+    // Wheel down = zoom in toward cursor; wheel up = zoom out
+    const z_wheel_before = t.model.fractal.zoom;
+    const cx_before = t.model.fractal.center_x;
+    try t.sendMouse(.{ .x = fb.x + 2, .y = fb.y + 2, .button = .wheel_down, .kind = .scroll });
+    try std.testing.expect(t.model.fractal.zoom > z_wheel_before);
+    try std.testing.expect(t.model.fractal.center_x != cx_before);
+    const z_after_in = t.model.fractal.zoom;
+    try t.sendMouse(.{ .x = fb.x + 2, .y = fb.y + 2, .button = .wheel_up, .kind = .scroll });
+    try std.testing.expect(t.model.fractal.zoom < z_after_in);
+
+    // Drag inside Fractal viewport -> pans center and pauses auto_zoom
+    const pan_cx_before = t.model.fractal.center_x;
+    try t.sendMouse(.{ .x = fb.x + 10, .y = fb.y + 5, .button = .left, .kind = .press });
+    try t.sendMouse(.{ .x = fb.x + 18, .y = fb.y + 8, .button = .left, .kind = .drag });
+    try t.sendMouse(.{ .x = fb.x + 18, .y = fb.y + 8, .button = .left, .kind = .release });
+    try std.testing.expect(t.model.fractal.center_x != pan_cx_before);
+    try std.testing.expect(!t.model.fractal.auto_zoom);
+    try std.testing.expect(t.containsText("fps"));
 
     // Click "3D Multi-Renderer" in sidebar via HitMap
     const glb = t.widgetBounds(&t.model.gfx_list).?;

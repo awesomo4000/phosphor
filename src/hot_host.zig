@@ -119,6 +119,7 @@ const WatchCtx = struct {
     gpa: Allocator,
     env: *const std.process.Environ.Map,
     build_step: []const u8,
+    optimize_flag: ?[]const u8 = null,
     watch_dirs: []const []const u8,
     running: *std.atomic.Value(bool),
     pending_reload: *std.atomic.Value(bool),
@@ -141,10 +142,27 @@ fn watcherThreadFn(ctx: WatchCtx) void {
         last_fp = scanZigFiles(ctx.io, ctx.gpa, ctx.watch_dirs);
 
         ctx.building.store(true, .release);
-        const argv: []const []const u8 = if (ctx.build_step.len > 0)
-            &.{ "mise", "exec", "--", "zig", "build", ctx.build_step }
-        else
-            &.{ "mise", "exec", "--", "zig", "build" };
+        var argv_buf: [8][]const u8 = undefined;
+        var argc: usize = 0;
+        argv_buf[argc] = "mise";
+        argc += 1;
+        argv_buf[argc] = "exec";
+        argc += 1;
+        argv_buf[argc] = "--";
+        argc += 1;
+        argv_buf[argc] = "zig";
+        argc += 1;
+        argv_buf[argc] = "build";
+        argc += 1;
+        if (ctx.build_step.len > 0) {
+            argv_buf[argc] = ctx.build_step;
+            argc += 1;
+        }
+        if (ctx.optimize_flag) |opt| {
+            argv_buf[argc] = opt;
+            argc += 1;
+        }
+        const argv: []const []const u8 = argv_buf[0..argc];
 
         const ok = blk: {
             const result = std.process.run(ctx.gpa, ctx.io, .{
@@ -253,6 +271,7 @@ pub fn main(init: std.process.Init) !void {
 
     var dylib_path: ?[]const u8 = null;
     var build_step: []const u8 = "widgets-hot";
+    var optimize_flag: ?[]const u8 = null;
     var watch_dirs: std.ArrayList([]const u8) = .empty;
     defer watch_dirs.deinit(gpa);
 
@@ -265,13 +284,18 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--watch") and i + 1 < args.len) {
             i += 1;
             try watch_dirs.append(gpa, args[i]);
+        } else if (std.mem.eql(u8, arg, "--release")) {
+            optimize_flag = "-Doptimize=ReleaseFast";
+        } else if (std.mem.eql(u8, arg, "--optimize") and i + 1 < args.len) {
+            i += 1;
+            optimize_flag = try std.fmt.allocPrint(init.arena.allocator(), "-Doptimize={s}", .{args[i]});
         } else if (dylib_path == null) {
             dylib_path = arg;
         }
     }
 
     const lib_path = dylib_path orelse {
-        const msg = "Usage: phosphor-hot <dylib-path> [--step <build-step>] [--watch <dir>]...\n";
+        const msg = "Usage: phosphor-hot <dylib-path> [--step <build-step>] [--release | --optimize <mode>] [--watch <dir>]...\n";
         Io.File.stderr().writeStreamingAll(io, msg) catch {};
         return;
     };
@@ -315,6 +339,7 @@ pub fn main(init: std.process.Init) !void {
         .gpa = gpa,
         .env = init.environ_map,
         .build_step = build_step,
+        .optimize_flag = optimize_flag,
         .watch_dirs = watch_dirs.items,
         .running = &running,
         .pending_reload = &pending_reload,
