@@ -748,6 +748,9 @@ pub const Model = struct {
     last_table_selected: ?usize = null,
     last_finder_picked: ?usize = null,
     last_mouse: ?MouseEvent = null,
+    scroll_cooldown: f32 = 0.0,
+    last_scroll_x: u16 = 0,
+    last_scroll_y: u16 = 0,
 
     pub fn initModel(allocator: std.mem.Allocator) Model {
         var m = Model{
@@ -844,9 +847,11 @@ pub const Model = struct {
         return themes[idx];
     }
 
-    /// Maps `progress.ratio` (0.0..1.0) to a live animation speed multiplier (0.2x..4.0x).
+    /// Maps `progress.ratio` (0.0..1.0) to a live animation speed multiplier (0.0x paused at 0%, 0.2x..4.0x otherwise).
     pub fn meterSpeedMultiplier(self: *const Model) f32 {
-        return 0.2 + self.progress.clampedRatio() * 3.8;
+        const r = self.progress.clampedRatio();
+        if (r <= 0.001) return 0.0;
+        return 0.2 + r * 3.8;
     }
 
     fn applyTheme(self: *Model) void {
@@ -1110,6 +1115,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             model.finder.setViewportHeight(@max(inner_h -| 3, 1));
         },
         .tick => |dt| {
+            if (model.scroll_cooldown > 0.0) {
+                model.scroll_cooldown = @max(0.0, model.scroll_cooldown - dt);
+            }
             model.anim_accum += dt * model.meterSpeedMultiplier();
             var steps: u8 = 0;
             while (model.anim_accum >= 0.10 and steps < 4) : (steps += 1) {
@@ -1166,7 +1174,25 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 return .none;
             }
 
-            model.updateHover(ev.x, ev.y);
+            // Suppress hover flicker during 2-finger trackpad scroll & micro-move jitter
+            if (ev.kind == .scroll) {
+                model.scroll_cooldown = 0.15;
+                model.last_scroll_x = ev.x;
+                model.last_scroll_y = ev.y;
+                model.list.hovered = null;
+                model.table.hovered = null;
+                model.finder.hovered = null;
+            } else if (ev.kind == .move and model.scroll_cooldown > 0.0) {
+                const dx: u16 = if (ev.x >= model.last_scroll_x) ev.x - model.last_scroll_x else model.last_scroll_x - ev.x;
+                const dy: u16 = if (ev.y >= model.last_scroll_y) ev.y - model.last_scroll_y else model.last_scroll_y - ev.y;
+                if (dx + dy >= 2) {
+                    model.scroll_cooldown = 0.0;
+                    model.updateHover(ev.x, ev.y);
+                }
+            } else {
+                model.scroll_cooldown = 0.0;
+                model.updateHover(ev.x, ev.y);
+            }
 
             // When Modal overlay is open, route clicks only to modal buttons
             if (model.modal_open) {
@@ -1181,27 +1207,30 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             }
 
             if (ev.kind == .scroll) {
+                if (ev.button != .wheel_up and ev.button != .wheel_down) return .none;
+                const is_up = ev.button == .wheel_up;
                 switch (model.tabs.active) {
                     1 => {
                         model.list.setViewportHeight(model.splitInnerHeight());
-                        _ = model.list.handleKey(if (ev.button == .wheel_up) .down else .up);
+                        _ = model.list.handleKey(if (is_up) .down else .up);
                         model.applyTheme();
                     },
                     2 => {
                         if (hits.boundsOf(&model.table)) |tb| {
-                            model.table.setViewportSize(.{ .w = tb.w, .h = tb.h });
+                            model.table.viewport_width = tb.w;
+                            model.table.page_size = @max(@as(usize, tb.h -| model.table.headerHeight()), 1);
                         }
-                        _ = model.table.handleKey(if (ev.button == .wheel_up) .down else .up);
+                        _ = model.table.scrollBy(if (is_up) 1 else -1);
                     },
                     3 => {
-                        const delta: i32 = if (ev.button == .wheel_up) 2 else -2;
+                        const delta: i32 = if (is_up) -1 else 1;
                         _ = model.reader_scroll.scrollBy(delta);
                     },
                     4 => {
-                        _ = model.finder.handleKey(if (ev.button == .wheel_up) .down else .up) catch .none;
+                        _ = model.finder.handleKey(if (is_up) .down else .up) catch .none;
                     },
                     else => {
-                        const delta: f32 = if (ev.button == .wheel_up) -0.05 else 0.05;
+                        const delta: f32 = if (is_up) -0.05 else 0.05;
                         model.progress.setRatio(model.progress.ratio + delta);
                     },
                 }
@@ -1343,6 +1372,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             const typing = model.isTextInputFocused();
 
             if (key == .char and key.char == 'q' and !typing) {
+                if (model.footer.expanded) {
+                    model.footer.expanded = false;
+                    return .none;
+                }
                 return .quit;
             }
             if (key == .char and key.char == '?' and !typing) {
@@ -1350,7 +1383,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 return .none;
             }
             if (key == .escape) {
-                if (model.input.focused) {
+                if (model.footer.expanded) {
+                    model.footer.expanded = false;
+                } else if (model.input.focused) {
                     model.focus = .boost_btn;
                     model.syncFocus();
                 } else if (model.tabs.active == 4 and model.finder.focused) {
@@ -1646,27 +1681,51 @@ fn buildTableTab(model: *Model, ui: *Ui) LayoutNode {
 fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
 
-    const spans = ui.ally.create([19]Span) catch @panic("OOM");
+    const spans = ui.ally.create([34]Span) catch @panic("OOM");
     spans.* = .{
-        .{ .text = "Phosphor Architecture & Clay 2-Pass Layout\n\n", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
-        .{ .text = "Phosphor is built on ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "Phosphor Architecture & Field Guide\n\n", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
+        .{ .text = "Phosphor is a Zig 0.17 TUI library built on ", .style = .{ .fg = .{ .rgb = th.text } } },
         .{ .text = "The Elm Architecture (TEA)", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
         .{ .text = ": pure state transitions in ", .style = .{ .fg = .{ .rgb = th.text } } },
         .{ .text = "update(model, msg)", .style = .{ .fg = .{ .rgb = th.accent } } },
         .{ .text = " paired with declarative ", .style = .{ .fg = .{ .rgb = th.text } } },
         .{ .text = "view(model, ui)", .style = .{ .fg = .{ .rgb = th.accent } } },
-        .{ .text = " trees.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
-        .{ .text = "1. Clay-Style 2-Pass Layout\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
-        .{ .text = "Pass 1 resolves widths across fixed, fit, weighted grow, and percent constraints. Pass 2 measures wrapped text and widget heights against those final widths, so paragraphs and wrapped table cells reflow automatically whenever the terminal or SplitPane divider moves.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
-        .{ .text = "2. Layout-Driven HitMap Mouse Tracking\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
-        .{ .text = "Every rendered widget registers its screen-space Rect in the frame HitMap, and containers like Box, SplitPane, ScrollView, and Modal bubble child bounds automatically — zero hardcoded mouse coordinates anywhere.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
-        .{ .text = "3. Thermite Differential Renderer & Live Reload\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
-        .{ .text = "Thermite emits atomic cursor-hidden differential updates with 24-bit TrueColor, SGR 1006 mouse tracking, SIGWINCH coalescing, and Handmade-Hero style ", .style = .{ .fg = .{ .rgb = th.text } } },
-        .{ .text = ".dylib hot-reload + F7/F8/F9 time-travel debugging", .style = .{ .fg = .{ .rgb = th.accent }, .italic = true } },
+        .{ .text = " trees and explicit ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "Subs(Msg)", .style = .{ .fg = .{ .rgb = th.accent } } },
+        .{ .text = " + ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "Effect(Msg)", .style = .{ .fg = .{ .rgb = th.accent } } },
+        .{ .text = " boundaries. Widgets are pure data structures with zero hidden terminal I/O.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "1. Clay-Style 2-Pass Layout Engine\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Pass 1 resolves widths across fixed, fit, weighted grow, and percent constraints. Pass 2 measures wrapped text and widget heights against those final widths, so styled paragraphs and multi-line table cells reflow automatically whenever the terminal or SplitPane divider moves. Pass 3 applies main/cross Alignment, scissor Clip rects, and Overlay backdrop clearing.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "2. Layout-Driven HitMap & SGR 1006 Mouse Tracking\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Every rendered widget registers its screen-space Rect in the frame HitMap, and containers like Box, SplitPane, ScrollView, and Modal bubble child bounds automatically — zero hardcoded mouse coordinates anywhere. Horizontal 2-finger trackpad drift (wheel_left / wheel_right) is decoded separately from vertical scroll, and burst coalescing keeps trackpad gestures smooth and predictable.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "3. Thermite Differential Renderer & Terminal Hygiene\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Thermite diffs front and back cell planes and emits atomic cursor-hidden differential updates with 24-bit TrueColor, DEC 2026 synchronized output, DECAWM wrap suppression, SIGWINCH coalescing via ioctl(TIOCGWINSZ), and signal-safe cleanup on SIGINT, SIGTERM, SIGHUP, and SIGABRT so your terminal cursor and mouse mode are always restored cleanly.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "4. Live Reload & Time-Travel Debugging\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Phosphor ships three stages of live iteration: Stage 1 saves and restores ZON state snapshots across SIGUSR1 rebuilds; Stage 2 loads your app as a ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = ".dylib hot-reload module", .style = .{ .fg = .{ .rgb = th.accent }, .italic = true } },
+        .{ .text = " inside phosphor-hot with zero terminal flicker; Stage 3 records an event ring buffer so you can scrub backward and forward through frames with ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "F7 / F8 / F9", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
         .{ .text = ".\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
-        .{ .text = "4. ScrollView + Scrollbar\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
-        .{ .text = "This pane wraps a styled Paragraph inside a ScrollView with automatic scissor clipping and a proportional vertical Scrollbar on the right edge.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
-        .{ .text = "Tip: Press 'a' to cycle left/center/right alignment, or scroll with Up/Down, PageUp/PageDown, Home/End, and Mouse Wheel.", .style = .{ .fg = .{ .rgb = th.muted }, .italic = true } },
+
+        .{ .text = "5. Deterministic TestApp & Visual Headed Testing\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Every widget and showcase app runs headlessly in memory under std.testing.allocator with zero leaks, scripted keyboard/mouse/resize events, and rapid 1x1..200x60 resize fuzzers. Set PHOSPHOR_VISUAL_TEST=1 (or run zig build test-visual) to watch the exact same deterministic test suite play out live in your terminal or tmux pane.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "6. Minimalist Visual Aesthetic\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Phosphor respects your terminal's native background by default — no harsh inverse video blocks or noisy underlines. Only text inputs use a subtle neutral charcoal surface (#1A1A1A) that quantizes cleanly even on 256-color tmux palettes, while dividers stay crisp non-bold single-line Unicode with subtle same-hue brightness lift on hover and drag.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "7. Tier 1 & Tier 2 Widget Suite\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Out of the box: Box, SplitPane, Table (fixed/percent/grow/min columns + wrapped cells), Paragraph (inline Spans + alignment), ScrollView + Scrollbar, Modal, TextInput (horizontal scroll + UTF-8 + paste), Button, List, Tabs, ProgressBar, Spinner (8 styles), FuzzyList (subsequence matcher), CommandPalette (Ctrl+P), and KeyMap / Footer.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "8. Next Up: Pixel Graphics, Gradients & Charts\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Coming next: Elm-style time-as-data animations (phosphor.anim timelines, springs, and easing), swappable pixel scene encoders (half-block, quadrant, octant, braille, kitty graphics in phosphor.gfx), RGB gradients & cell shaders (phosphor.fx), and Ratatui-style Sparkline, BarChart, and line/scatter Chart widgets.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+
+        .{ .text = "Scroll Controls & Alignment\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "You made it to the bottom of the Reader! Use Up/Down, PageUp/PageDown, Home/End, or 2-finger trackpad scrolling to glide smoothly through this document, and press 'a' anytime to cycle left, center, and right paragraph alignment.\n", .style = .{ .fg = .{ .rgb = th.muted }, .italic = true } },
     };
 
     const para = ui.ally.create(Paragraph) catch @panic("OOM");
@@ -1708,7 +1767,7 @@ fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
 
     const status = std.fmt.allocPrint(
         ui.ally,
-        "Scroll: {d: >2}/{d: >2}  ·  Align: {s: <6} (press 'a')  ·  Up/Down/PgUp/PgDn/Wheel",
+        "Scroll: {d: >3}/{d: >3}  ·  Align: {s: <6} (press 'a')  ·  Up/Down/PgUp/PgDn/Wheel",
         .{ model.reader_scroll.offset_y, model.reader_scroll.maxOffset(), @tagName(model.reader_align) },
     ) catch "";
 
@@ -1886,16 +1945,17 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
     });
 
     const speed = model.meterSpeedMultiplier();
+    const is_paused = model.meters_paused or speed == 0.0;
     const meters_title = std.fmt.allocPrint(
         ui.ally,
         "Progress Meters ({s} · {d:.1}x)",
-        .{ if (model.meters_paused) "Paused" else "Live", speed },
+        .{ if (is_paused) "Paused" else "Live", speed },
     ) catch "Progress Meters";
 
-    const pause_label = if (model.meters_paused)
-        "Space: resume live meters  ·  =/+/- or Up/Down or Wheel: adjust Meter Speed (0.2x..4.0x)"
+    const pause_label = if (is_paused)
+        "Space: resume live meters  ·  =/+/- or Up/Down or Wheel: adjust Meter Speed (0% pauses)"
     else
-        "Space: pause live meters   ·  =/+/- or Up/Down or Wheel: adjust Meter Speed (0.2x..4.0x)";
+        "Space: pause live meters   ·  =/+/- or Up/Down or Wheel: adjust Meter Speed (0% pauses)";
 
     const meters_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
     meters_inner.* = ui.vbox(.{
@@ -1935,7 +1995,7 @@ pub fn subs(_: *Model) Subs(Msg) {
 pub fn main(proc: std.process.Init) !void {
     try App(@This()).run(proc, .{
         .backend = .thermite_threaded,
-        .target_fps = 30,
+        .target_fps = 60,
     });
 }
 
@@ -2026,12 +2086,12 @@ test "widgets_demo: HitMap mouse routing, word-wrap reflow, sizer drag" {
     try std.testing.expect(t.containsText("Progress Meters"));
     try std.testing.expect(t.containsText("Meter Speed"));
 
-    // Slow speed (0%) vs turbo speed (100%) visibly scales meter advance per tick
+    // 0% speed pauses completely; 100% turbo speed advances rapidly
     t.model.progress.setRatio(0.0);
     t.model.anim_accum = 0.0;
-    const beam_slow_start = t.model.meter_beam.ratio;
-    try t.tick(0.10);
-    const slow_delta = t.model.meter_beam.ratio - beam_slow_start;
+    const beam_zero_start = t.model.meter_beam.ratio;
+    try t.tick(0.25);
+    try std.testing.expectApproxEqAbs(beam_zero_start, t.model.meter_beam.ratio, 0.0001);
 
     t.model.progress.setRatio(1.0);
     t.model.anim_accum = 0.0;
@@ -2040,7 +2100,7 @@ test "widgets_demo: HitMap mouse routing, word-wrap reflow, sizer drag" {
     try t.tick(0.10);
     const fast_delta = t.model.meter_beam.ratio - beam_fast_start;
     try std.testing.expect(t.model.spinner.frame != frame_before);
-    try std.testing.expect(fast_delta > slow_delta);
+    try std.testing.expect(fast_delta > 0.0);
 
     try t.sendKey(.{ .char = ' ' });
     try std.testing.expect(t.model.meters_paused);
@@ -2140,9 +2200,14 @@ test "widgets_demo: Table, Reader (Paragraph+ScrollView), Finder (FuzzyList), Mo
     try std.testing.expectEqual(@as(?usize, null), t.model.table.hovered);
     try std.testing.expectEqual(@as(usize, 1), t.model.table.selected);
 
-    // Mouse wheel scrolls table selection
-    try t.sendMouse(.{ .x = tbl_bounds.x + 3, .y = tbl_bounds.y + 3, .button = .wheel_up, .kind = .scroll });
-    try std.testing.expectEqual(@as(usize, 2), t.model.table.selected);
+    // Mouse wheel scrolls table viewport smoothly (without jumping selection)
+    try t.sendResize(80, 20);
+    const tbl_b2 = t.widgetBounds(&t.model.table).?;
+    const offset_before = t.model.table.scroll_offset;
+    try t.sendMouse(.{ .x = tbl_b2.x + 3, .y = tbl_b2.y + 3, .button = .wheel_up, .kind = .scroll });
+    try std.testing.expectEqual(offset_before + 1, t.model.table.scroll_offset);
+    try std.testing.expectEqual(@as(usize, 1), t.model.table.selected);
+    try t.sendResize(96, 28);
 
     // 3. Reader tab ('4'): styled Paragraph + ScrollView + Scrollbar + alignment toggle
     try t.sendKey(.{ .char = '4' });
@@ -2156,9 +2221,9 @@ test "widgets_demo: Table, Reader (Paragraph+ScrollView), Finder (FuzzyList), Mo
     try t.sendKey(.down);
     try std.testing.expectEqual(@as(usize, 2), t.model.reader_scroll.offset_y);
 
-    // Mouse wheel scrolls Reader down further
+    // Mouse wheel scrolls Reader down further (natural scroll: wheel_down moves content up / offset down)
     const sv_bounds = t.widgetBounds(&t.model.reader_scroll).?;
-    try t.sendMouse(.{ .x = sv_bounds.x + 4, .y = sv_bounds.y + 2, .button = .wheel_up, .kind = .scroll });
+    try t.sendMouse(.{ .x = sv_bounds.x + 4, .y = sv_bounds.y + 2, .button = .wheel_down, .kind = .scroll });
     try std.testing.expect(t.model.reader_scroll.offset_y >= 3);
 
     // Home returns to top; 'a' cycles alignment left -> center -> right -> left
@@ -2194,14 +2259,21 @@ test "widgets_demo: Table, Reader (Paragraph+ScrollView), Finder (FuzzyList), Mo
     try t.sendMouse(.{ .x = fl_bounds.x + 4, .y = fl_bounds.y + 1, .button = .left, .kind = .press });
     try std.testing.expectEqual(@as(?usize, 1), t.model.last_finder_picked);
 
-    // Esc unfocuses Finder input so '?' toggles expanded Footer help
+    // Esc unfocuses Finder input so '?' toggles expanded Footer help;
+    // when help is up, q / Esc / ? closes help BEFORE quitting the app.
     try t.sendKey(.escape);
     try std.testing.expect(!t.model.finder.focused);
     try std.testing.expect(!t.model.footer.expanded);
     try t.sendKey(.{ .char = '?' });
     try std.testing.expect(t.model.footer.expanded);
-    try t.sendKey(.{ .char = '?' });
+    try t.sendKey(.{ .char = 'q' });
     try std.testing.expect(!t.model.footer.expanded);
+    try std.testing.expect(!t.hasQuit());
+    try t.sendKey(.{ .char = '?' });
+    try std.testing.expect(t.model.footer.expanded);
+    try t.sendKey(.escape);
+    try std.testing.expect(!t.model.footer.expanded);
+    try std.testing.expect(!t.hasQuit());
 }
 
 test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arrow, charge clamp" {

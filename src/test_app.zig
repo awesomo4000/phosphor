@@ -137,6 +137,7 @@ pub fn TestApp(comptime Module: type) type {
         backend: MemoryBackend,
         time_ms: i64,
         last_positions: []WidgetPosition,
+        saved_positions: std.ArrayList(WidgetPosition),
         frame_count: u64,
         quit_requested: bool,
         pending_after_paint: std.ArrayList(Effect(Msg).AfterPaint),
@@ -162,6 +163,7 @@ pub fn TestApp(comptime Module: type) type {
                 .backend = mem,
                 .time_ms = opts.initial_time_ms,
                 .last_positions = &.{},
+                .saved_positions = .empty,
                 .frame_count = 0,
                 .quit_requested = false,
                 .pending_after_paint = .empty,
@@ -182,6 +184,8 @@ pub fn TestApp(comptime Module: type) type {
 
         pub fn deinit(self: *Self) void {
             visualCleanupIfEnabled();
+            hit_test.setCurrentPositions(&.{});
+            self.saved_positions.deinit(self.allocator);
             self.pending_after_paint.deinit(self.allocator);
             self.frame_arena.deinit();
             self.backend.deinit();
@@ -310,9 +314,12 @@ pub fn TestApp(comptime Module: type) type {
                 };
                 const result = try layout.renderTreeWithPositions(node, bounds, arena);
                 self.backend.execute(result.commands);
-                self.last_positions = result.widget_positions;
-                hit_test.setCurrentPositions(result.widget_positions);
+                self.saved_positions.clearRetainingCapacity();
+                try self.saved_positions.appendSlice(self.allocator, result.widget_positions);
+                self.last_positions = self.saved_positions.items;
+                hit_test.setCurrentPositions(self.saved_positions.items);
             } else {
+                self.saved_positions.clearRetainingCapacity();
                 self.last_positions = &.{};
                 hit_test.setCurrentPositions(&.{});
             }

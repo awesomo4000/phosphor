@@ -114,6 +114,68 @@ pub const Table = struct {
         self.scroll_offset = self.resolveScrollStart(self.viewport_width, visible_rows);
     }
 
+    /// Scroll the viewport directly by `delta` data rows (positive = down, negative = up),
+    /// clamping strictly to `[0..maxScrollStart]` without moving `selected`.
+    /// Ideal for smooth mouse-wheel scrolling without dead zones or selection jumping.
+    pub fn scrollBy(self: *Table, delta: i32) bool {
+        if (delta == 0 or self.rows.len == 0) return false;
+        const max_start = self.maxScrollStart(self.viewport_width, self.page_size);
+        const prev = self.scroll_offset;
+        if (delta > 0) {
+            const step: usize = @intCast(delta);
+            self.scroll_offset = @min(self.scroll_offset +| step, max_start);
+        } else {
+            const step: usize = @intCast(-@as(i64, delta));
+            self.scroll_offset = @min(self.scroll_offset -| step, max_start);
+        }
+        self.hovered = null;
+        return self.scroll_offset != prev;
+    }
+
+    /// Earliest row index from which all remaining rows fit within `body_h` visual lines.
+    pub fn maxScrollStart(self: *const Table, width: u16, body_h: usize) usize {
+        if (self.rows.len == 0 or body_h == 0) return 0;
+
+        const use_wrap = self.wrap_cells and width > 0 and self.columns.len > 0;
+        var stack_widths: [64]u16 = undefined;
+        var heap_widths: ?[]u16 = null;
+        defer if (heap_widths) |hw| std.heap.page_allocator.free(hw);
+
+        var col_widths: []u16 = &.{};
+        if (use_wrap) {
+            col_widths = if (self.columns.len <= stack_widths.len)
+                stack_widths[0..self.columns.len]
+            else blk: {
+                heap_widths = std.heap.page_allocator.alloc(u16, self.columns.len) catch null;
+                break :blk if (heap_widths) |hw| hw else &.{};
+            };
+            if (col_widths.len == self.columns.len) {
+                computeColumnWidthsInto(self.columns, width, col_widths);
+            }
+        }
+
+        var max_start: usize = self.rows.len - 1;
+        var tail_h: usize = 0;
+        var i: usize = self.rows.len;
+        while (i > 0) {
+            i -= 1;
+            const rh: usize = if (col_widths.len == 0) 1 else rowWrappedHeight(self.rows[i], col_widths);
+            if (tail_h + rh <= body_h) {
+                tail_h += rh;
+                max_start = i;
+            } else {
+                break;
+            }
+        }
+        return max_start;
+    }
+
+    /// Clamped viewport start row (respects wheel-scrolled `scroll_offset` without snapping to `selected`).
+    fn clampedScrollStart(self: *const Table, width: u16, body_h: usize) usize {
+        if (self.rows.len == 0 or body_h == 0) return 0;
+        return @min(self.scroll_offset, self.maxScrollStart(width, body_h));
+    }
+
     /// Compute the exact first visible data row index for a viewport of `width` cols
     /// and `body_h` visual body lines, ensuring `self.selected` is visible and
     /// clamping at the bottom so trailing rows fill the viewport cleanly.
@@ -145,22 +207,7 @@ pub const Table = struct {
             }
         }.rowH;
 
-        // 1. Compute max_start: earliest row from which all remaining rows fit in body_h
-        var max_start: usize = self.rows.len - 1;
-        var tail_h: usize = 0;
-        var i: usize = self.rows.len;
-        while (i > 0) {
-            i -= 1;
-            const rh = measure(self.rows, i, col_widths);
-            if (tail_h + rh <= body_h) {
-                tail_h += rh;
-                max_start = i;
-            } else {
-                break;
-            }
-        }
-
-        // 2. Clamp scroll_offset to [0..max_start] and ensure selected is visible
+        const max_start = self.maxScrollStart(width, body_h);
         const sel = @min(self.selected, self.rows.len - 1);
         var start = @min(self.scroll_offset, max_start);
         if (sel < start) {
@@ -271,7 +318,7 @@ pub const Table = struct {
         if (y < hdr) return null;
 
         const body_y: usize = y - hdr;
-        const start = self.resolveScrollStart(width, self.page_size);
+        const start = self.clampedScrollStart(width, self.page_size);
 
         if (width == 0 or !self.wrap_cells) {
             const idx = start + body_y;
@@ -688,7 +735,7 @@ pub const Table = struct {
 
         // 2. Data rows with per-cell word wrapping and continuous │ column dividers
         const body_h: usize = size.h - cur_y;
-        const start = self.resolveScrollStart(size.w, body_h);
+        const start = self.clampedScrollStart(size.w, body_h);
 
         // Reusable slice of wrapped lines per column for each row
         const wrapped_cols = try allocator.alloc([]const []const u8, self.columns.len);

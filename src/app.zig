@@ -567,6 +567,12 @@ pub fn App(comptime Module: type) type {
             // Effects list - reused each frame
             var effects: std.ArrayList(Effect(Msg)) = .empty;
             defer effects.deinit(allocator);
+            // Persistent widget positions buffer (survives frame_arena.reset() so hitMap() is safe inside view())
+            var saved_positions: std.ArrayList(layout_mod.WidgetPosition) = .empty;
+            defer {
+                hit_test.setCurrentPositions(&.{});
+                saved_positions.deinit(allocator);
+            }
 
             const initial_subs: Subs(Msg) = Module.subs(model);
             if (initial_subs.resize) |wrap_resize| {
@@ -690,7 +696,9 @@ pub fn App(comptime Module: type) type {
                     // Use renderTreeWithPositions to track widget locations
                     // This enables Effect.after.set_cursor to resolve absolute positions
                     const render_result = try renderTreeWithPositions(&root, bounds, frame_arena.allocator());
-                    hit_test.setCurrentPositions(render_result.widget_positions);
+                    saved_positions.clearRetainingCapacity();
+                    saved_positions.appendSlice(allocator, render_result.widget_positions) catch {};
+                    hit_test.setCurrentPositions(saved_positions.items);
                     executeDrawCommands(renderer, render_result.commands);
 
                     // Skip output if terminal size changed during layout/drawing
@@ -773,6 +781,12 @@ pub fn App(comptime Module: type) type {
             // Effects list - reused each frame
             var effects: std.ArrayList(Effect(Msg)) = .empty;
             defer effects.deinit(allocator);
+            // Persistent widget positions buffer (survives frame_arena.reset() so hitMap() is safe inside view())
+            var saved_positions: std.ArrayList(layout_mod.WidgetPosition) = .empty;
+            defer {
+                hit_test.setCurrentPositions(&.{});
+                saved_positions.deinit(allocator);
+            }
 
             // Send initial resize if subscribed
             var after_paint: ?Effect(Msg).AfterPaint = null;
@@ -791,6 +805,8 @@ pub fn App(comptime Module: type) type {
 
             // Input buffer for draining queue
             var input_buf: [64]thermite.InputEvent = undefined;
+            var last_scroll_ms: i64 = 0;
+            const SCROLL_MIN_INTERVAL_MS: i64 = 75;
 
             // Event loop
             while (running.load(.acquire)) {
@@ -811,8 +827,32 @@ pub fn App(comptime Module: type) type {
                 }
 
                 // 1. Collect effects from queued keyboard & mouse events
+                // Coalesce consecutive mouse move/drag events AND trackpad scroll bursts
+                // so 2-finger trackpad gestures feel smooth instead of twitchy/jumpy.
                 const events = queue.drain(&input_buf);
-                for (events) |ev| {
+                var scroll_net: i32 = 0;
+                var last_scroll_ev: ?thermite.MouseEvent = null;
+
+                for (events, 0..) |ev, ev_idx| {
+                    if (ev == .mouse) {
+                        if (ev.mouse.kind == .move or ev.mouse.kind == .drag) {
+                            if (ev_idx + 1 < events.len) {
+                                const next_ev = events[ev_idx + 1];
+                                if (next_ev == .mouse and next_ev.mouse.kind == ev.mouse.kind) {
+                                    continue;
+                                }
+                            }
+                        } else if (ev.mouse.kind == .scroll) {
+                            if (ev.mouse.button == .wheel_up) {
+                                scroll_net += 1;
+                                last_scroll_ev = ev.mouse;
+                            } else if (ev.mouse.button == .wheel_down) {
+                                scroll_net -= 1;
+                                last_scroll_ev = ev.mouse;
+                            }
+                            continue;
+                        }
+                    }
                     switch (ev) {
                         .key => |key| {
                             if (subs.keyboard) |wrap_key| {
@@ -824,6 +864,21 @@ pub fn App(comptime Module: type) type {
                                 effects.append(allocator, Module.update(model, wrap_mouse(mouse_ev), allocator)) catch {};
                             }
                         },
+                    }
+                }
+
+                // Emit at most one net-direction scroll step per cadence window (~45ms)
+                if (scroll_net != 0) {
+                    if (last_scroll_ev) |base_ev| {
+                        const scroll_now = milliTimestamp(io);
+                        if (scroll_now - last_scroll_ms >= SCROLL_MIN_INTERVAL_MS) {
+                            last_scroll_ms = scroll_now;
+                            var coalesced = base_ev;
+                            coalesced.button = if (scroll_net > 0) .wheel_up else .wheel_down;
+                            if (subs.mouse) |wrap_mouse| {
+                                effects.append(allocator, Module.update(model, wrap_mouse(coalesced), allocator)) catch {};
+                            }
+                        }
                     }
                 }
 
@@ -904,7 +959,9 @@ pub fn App(comptime Module: type) type {
                     };
 
                     const render_result = try renderTreeWithPositions(&root, bounds, frame_arena.allocator());
-                    hit_test.setCurrentPositions(render_result.widget_positions);
+                    saved_positions.clearRetainingCapacity();
+                    saved_positions.appendSlice(allocator, render_result.widget_positions) catch {};
+                    hit_test.setCurrentPositions(saved_positions.items);
                     executeDrawCommands(renderer, render_result.commands);
 
                     // Skip output if terminal size changed during layout/drawing

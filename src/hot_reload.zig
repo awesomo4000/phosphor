@@ -272,11 +272,19 @@ pub const HostEvent = extern struct {
     }
 
     pub fn toMouse(self: HostEvent) thermite.MouseEvent {
+        const btn: thermite.MouseButton = if (self.mouse_button < @typeInfo(thermite.MouseButton).@"enum".field_names.len)
+            @enumFromInt(self.mouse_button)
+        else
+            .none;
+        const knd: thermite.MouseKind = if (self.mouse_kind < @typeInfo(thermite.MouseKind).@"enum".field_names.len)
+            @enumFromInt(self.mouse_kind)
+        else
+            .move;
         return .{
             .x = self.mouse_x,
             .y = self.mouse_y,
-            .button = @enumFromInt(self.mouse_button),
-            .kind = @enumFromInt(self.mouse_kind),
+            .button = btn,
+            .kind = knd,
             .mods = @bitCast(self.mouse_mods),
         };
     }
@@ -354,6 +362,7 @@ pub fn HotApp(comptime Module: type) type {
         frame_arena: std.heap.ArenaAllocator,
         model: Model,
         effects: std.ArrayList(effect_mod.Effect(Msg)),
+        saved_positions: std.ArrayList(layout_mod.WidgetPosition) = .empty,
         after_paint: ?effect_mod.Effect(Msg).AfterPaint = null,
     };
 
@@ -407,6 +416,8 @@ pub fn HotApp(comptime Module: type) type {
                     st.model.deinit();
                 }
             }
+            hit_test.setCurrentPositions(&.{});
+            st.saved_positions.deinit(st.gpa);
             st.effects.deinit(st.gpa);
             st.frame_arena.deinit();
             st.gpa.destroy(st);
@@ -485,7 +496,9 @@ pub fn HotApp(comptime Module: type) type {
             };
 
             const result = layout_mod.renderTreeWithPositions(&root, bounds, arena) catch return;
-            hit_test.setCurrentPositions(result.widget_positions);
+            st.saved_positions.clearRetainingCapacity();
+            st.saved_positions.appendSlice(st.gpa, result.widget_positions) catch {};
+            hit_test.setCurrentPositions(st.saved_positions.items);
             executeDrawCommandsToFrame(frame, result.commands);
 
             // Resolve after_paint cursor override if present

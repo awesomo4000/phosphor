@@ -351,8 +351,8 @@ pub const Key = union(enum) {
     unknown: u8, // Stores the first byte of unrecognized input
 };
 
-/// Mouse button identifier for SGR 1006 mouse events
-pub const MouseButton = enum { left, middle, right, wheel_up, wheel_down, none };
+/// Mouse button identifier for SGR 1006 mouse events (append-only for HotApp C-ABI stability)
+pub const MouseButton = enum(u8) { left = 0, middle = 1, right = 2, wheel_up = 3, wheel_down = 4, none = 5, wheel_left = 6, wheel_right = 7 };
 
 /// Mouse event kind
 pub const MouseKind = enum { press, release, drag, move, scroll };
@@ -528,6 +528,8 @@ pub fn parseMouseSgr(bytes: []const u8) ?MouseParseResult {
         button = switch (low_bits) {
             0 => .wheel_up,
             1 => .wheel_down,
+            2 => .wheel_left,
+            3 => .wheel_right,
             else => .none,
         };
         kind = .scroll;
@@ -1228,4 +1230,12 @@ test "parseKeyFromBytes: Ctrl+P and Shift+Tab" {
     const st = parseKeyFromBytes("\x1b[Z").?;
     try testing.expectEqual(Key.shift_tab, st.key);
     try testing.expectEqual(@as(usize, 3), st.bytes_consumed);
+
+    // SGR 1006 horizontal scroll (Cb=66 left, Cb=67 right) must not masquerade as vertical scroll
+    const wl = parseMouseSgr("\x1b[<66;10;5M").?;
+    try testing.expectEqual(MouseButton.wheel_left, wl.mouse.button);
+    try testing.expectEqual(MouseKind.scroll, wl.mouse.kind);
+    const wr = parseMouseSgr("\x1b[<67;10;5M").?;
+    try testing.expectEqual(MouseButton.wheel_right, wr.mouse.button);
+    try testing.expectEqual(MouseKind.scroll, wr.mouse.kind);
 }
