@@ -35,81 +35,9 @@ pub const Options = struct {
     initial_time_ms: i64 = 0,
 };
 
-/// Lightweight declarative UI builder compatible with `LayoutNode`-based TEA apps.
-/// Matches the unified `Ui` interface (`ally: Allocator`, layout helpers returning `LayoutNode`).
-pub const Ui = struct {
-    ally: Allocator,
-
-    pub fn vbox(self: *Ui, children: anytype) LayoutNode {
-        return self.boxImpl(.vertical, children);
-    }
-
-    pub fn hbox(self: *Ui, children: anytype) LayoutNode {
-        return self.boxImpl(.horizontal, children);
-    }
-
-    fn boxImpl(self: *Ui, direction: layout.Direction, children: anytype) LayoutNode {
-        const ChildType = @TypeOf(children);
-        const child_info = @typeInfo(ChildType);
-
-        if (child_info == .@"struct" and child_info.@"struct".is_tuple) {
-            const field_names = child_info.@"struct".field_names;
-            const nodes = self.ally.alloc(LayoutNode, field_names.len) catch @panic("OOM");
-            inline for (field_names, 0..) |name, i| {
-                nodes[i] = @field(children, name);
-            }
-            return .{ .direction = direction, .content = .{ .children = nodes } };
-        } else {
-            const nodes = self.ally.dupe(LayoutNode, children) catch @panic("OOM");
-            return .{ .direction = direction, .content = .{ .children = nodes } };
-        }
-    }
-
-    pub fn text(_: *Ui, str: []const u8) LayoutNode {
-        return LayoutNode.text(str);
-    }
-
-    pub fn textFmt(self: *Ui, comptime fmt: []const u8, args: anytype) LayoutNode {
-        const str = std.fmt.allocPrint(self.ally, fmt, args) catch @panic("OOM");
-        return LayoutNode.text(str);
-    }
-
-    pub fn spacer(_: *Ui) LayoutNode {
-        return layout.Spacer.node();
-    }
-
-    pub fn separator(_: *Ui) LayoutNode {
-        return Separator.node();
-    }
-
-    pub fn justified(self: *Ui, left: []const u8, right: []const u8) LayoutNode {
-        const row = self.ally.create(layout.JustifiedRow) catch @panic("OOM");
-        row.* = layout.JustifiedRow.init(left, right);
-        return row.node();
-    }
-
-    pub fn widget(_: *Ui, w: anytype) LayoutNode {
-        var node = LayoutNode.localWidget(w.localWidget());
-        node.sizing.h = .{ .fit = .{} };
-        return node;
-    }
-
-    pub fn widgetSized(_: *Ui, w: anytype, sizing: layout.Sizing) LayoutNode {
-        return LayoutNode.localWidgetSized(w.localWidget(), sizing);
-    }
-
-    pub fn widgetGrow(_: *Ui, w: anytype) LayoutNode {
-        var node = LayoutNode.localWidget(w.localWidget());
-        node.sizing.h = .{ .grow = .{} };
-        return node;
-    }
-
-    pub fn widgetFixed(_: *Ui, w: anytype, height: u16) LayoutNode {
-        var node = LayoutNode.localWidget(w.localWidget());
-        node.sizing.h = .{ .fixed = height };
-        return node;
-    }
-};
+/// Reuse the canonical declarative `Ui` builder from `app.zig` so `TestApp`
+/// and live `App` never drift out of sync.
+pub const Ui = @import("app.zig").Ui;
 
 /// Deterministic headless test harness for TEA (The Elm Architecture) apps.
 /// Runs with zero terminal I/O and zero background threads.

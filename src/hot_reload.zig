@@ -390,7 +390,7 @@ pub fn HotApp(comptime Module: type) type {
         }
 
         fn initImpl() callconv(.c) ?*anyopaque {
-            const gpa = std.heap.page_allocator;
+            const gpa = std.heap.smp_allocator;
             const st = gpa.create(State) catch return null;
             const model = if (init_takes_allocator)
                 Module.init(gpa)

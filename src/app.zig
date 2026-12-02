@@ -11,6 +11,11 @@ const subs_mod = @import("subs.zig");
 const render_commands = @import("render_commands.zig");
 const runtime_mod = @import("runtime/root.zig");
 const Separator = @import("widgets/separator.zig").Separator;
+const BoxWidget = @import("widgets/box.zig").Box;
+const ModalWidget = @import("widgets/modal.zig").Modal;
+const ParagraphWidget = @import("widgets/paragraph.zig").Paragraph;
+const SpanWidget = @import("widgets/paragraph.zig").Span;
+const ScrollViewWidget = @import("widgets/scroll_view.zig").ScrollView;
 
 // Runtime queue for threaded input
 const Queue = runtime_mod.Queue;
@@ -372,6 +377,49 @@ pub const Ui = struct {
         const child_ptr = self.ally.create(LayoutNode) catch @panic("OOM");
         child_ptr.* = child;
         return LayoutNode.clip(child_ptr);
+    }
+
+    /// Wrap `child` in a bordered `Box` (allocates both in the frame arena — zero boilerplate).
+    pub fn box(self: *Ui, child: LayoutNode, opts: BoxWidget.Options) LayoutNode {
+        const inner = self.ally.create(LayoutNode) catch @panic("OOM");
+        inner.* = child;
+        const b = self.ally.create(BoxWidget) catch @panic("OOM");
+        b.* = BoxWidget.init(inner, opts);
+        return b.node();
+    }
+
+    /// Wrap `child` in a bordered `Box` with explicit `Sizing`.
+    pub fn boxSized(self: *Ui, child: LayoutNode, sizing: Sizing, opts: BoxWidget.Options) LayoutNode {
+        const inner = self.ally.create(LayoutNode) catch @panic("OOM");
+        inner.* = child;
+        const b = self.ally.create(BoxWidget) catch @panic("OOM");
+        b.* = BoxWidget.init(inner, opts);
+        return b.nodeSized(sizing);
+    }
+
+    /// Wrap `child` in a centered `Modal` overlay dialog (use with `ui.overlay(base, ui.modal(...))`).
+    pub fn modal(self: *Ui, child: LayoutNode, opts: ModalWidget.Options) LayoutNode {
+        const inner = self.ally.create(LayoutNode) catch @panic("OOM");
+        inner.* = child;
+        const m = self.ally.create(ModalWidget) catch @panic("OOM");
+        m.* = ModalWidget.init(inner, opts);
+        return m.node();
+    }
+
+    /// Render a styled `Paragraph` from `spans` (duped into the frame arena so stack slices are safe).
+    pub fn paragraph(self: *Ui, spans: []const SpanWidget, opts: ParagraphWidget.Options) LayoutNode {
+        const owned_spans = self.ally.dupe(SpanWidget, spans) catch @panic("OOM");
+        const p = self.ally.create(ParagraphWidget) catch @panic("OOM");
+        p.* = ParagraphWidget.init(owned_spans, opts);
+        return p.node();
+    }
+
+    /// Bind `child` into a persistent `ScrollView` and return its `LayoutNode`.
+    pub fn scrollView(self: *Ui, sv: *ScrollViewWidget, child: LayoutNode) LayoutNode {
+        const inner = self.ally.create(LayoutNode) catch @panic("OOM");
+        inner.* = child;
+        sv.child = inner;
+        return sv.node();
     }
 
     /// Create a pixel canvas layout node
@@ -1599,4 +1647,28 @@ test "Ui builders: overlay, center, clip, widgetWeight, widgetPercent" {
     // Base is full 40x20, floating centered 50%x50% is (10, 5, 20, 10) and comes LAST
     try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 40, .h = 20 }, ov_res.widget_positions[0].bounds);
     try std.testing.expectEqual(Rect{ .x = 10, .y = 5, .w = 20, .h = 10 }, ov_res.widget_positions[1].bounds);
+}
+
+test "Ui container builders (box, modal, paragraph, scrollView) and TestApp.Ui identity" {
+    try std.testing.expect(Ui == @import("test_app.zig").Ui);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var ui = Ui{ .ally = arena.allocator() };
+    const lbl = layout_mod.LocalText.init("Inner");
+
+    const boxed = ui.box(ui.widget(&lbl), .{ .title = "Demo", .border = .rounded });
+    const box_res = try renderTreeWithPositions(&boxed, .{ .x = 0, .y = 0, .w = 20, .h = 6 }, arena.allocator());
+    try std.testing.expect(box_res.commands.len > 0);
+    try std.testing.expect(box_res.widget_positions.len >= 1);
+
+    const spans = [_]SpanWidget{
+        .{ .text = "Hello " },
+        .{ .text = "Phosphor", .style = .{ .bold = true } },
+    };
+    const para_node = ui.paragraph(&spans, .{ .wrap = true });
+    const modal_node = ui.modal(para_node, .{ .title = "Notice", .max_width = 30, .max_height = 8 });
+    const m_res = try renderTreeWithPositions(&modal_node, .{ .x = 0, .y = 0, .w = 40, .h = 14 }, arena.allocator());
+    try std.testing.expect(m_res.commands.len > 0);
 }

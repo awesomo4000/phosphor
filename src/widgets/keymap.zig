@@ -72,17 +72,7 @@ fn countCodepoints(str: []const u8) usize {
     return count;
 }
 
-fn sliceToCols(str: []const u8, max_cols: usize) struct { slice: []const u8, cols: usize } {
-    var bytes: usize = 0;
-    var cols: usize = 0;
-    while (bytes < str.len and cols < max_cols) {
-        const cp_len = std.unicode.utf8ByteSequenceLength(str[bytes]) catch 1;
-        if (bytes + cp_len > str.len) break;
-        bytes += cp_len;
-        cols += 1;
-    }
-    return .{ .slice = str[0..bytes], .cols = cols };
-}
+const sliceToCols = layout.sliceToCols;
 
 /// Minimalist keybinding help bar supporting a compact 1-row footer and an
 /// expanded multi-row grouped cheatsheet.

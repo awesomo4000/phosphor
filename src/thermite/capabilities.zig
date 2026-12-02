@@ -286,9 +286,14 @@ fn probeOuterTerminalViaTmux(io: Io) bool {
 
     // Enable passthrough if needed
     if (!was_enabled) {
-        _ = std.process.run(std.heap.page_allocator, io, .{
+        if (std.process.run(std.heap.page_allocator, io, .{
             .argv = &.{ "tmux", "set", "-p", "allow-passthrough", "on" },
-        }) catch return true; // If we can't enable, assume modern
+        })) |res| {
+            std.heap.page_allocator.free(res.stdout);
+            std.heap.page_allocator.free(res.stderr);
+        } else |_| {
+            return true; // If we can't enable, assume modern
+        }
 
         // Verify it changed
         const verify_result = std.process.run(std.heap.page_allocator, io, .{
@@ -310,9 +315,12 @@ fn probeOuterTerminalViaTmux(io: Io) bool {
 
     // Restore passthrough state if we changed it
     if (!was_enabled) {
-        _ = std.process.run(std.heap.page_allocator, io, .{
+        if (std.process.run(std.heap.page_allocator, io, .{
             .argv = &.{ "tmux", "set", "-p", "allow-passthrough", "off" },
-        }) catch {};
+        })) |res| {
+            std.heap.page_allocator.free(res.stdout);
+            std.heap.page_allocator.free(res.stderr);
+        } else |_| {}
     }
 
     return is_modern;

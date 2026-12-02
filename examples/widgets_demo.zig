@@ -33,7 +33,7 @@ const SplitPane = phosphor.SplitPane;
 const Table = phosphor.Table;
 const Column = phosphor.Column;
 const Paragraph = phosphor.Paragraph;
-const ParagraphAlign = phosphor.widgets.paragraph.Align;
+const ParagraphAlign = phosphor.ParagraphAlign;
 const Span = phosphor.Span;
 const ScrollView = phosphor.ScrollView;
 const Modal = phosphor.Modal;
@@ -321,17 +321,7 @@ const theme_names = blk: {
     break :blk names;
 };
 
-fn sliceToCols(str: []const u8, max_cols: usize) struct { slice: []const u8, cols: usize } {
-    var bytes: usize = 0;
-    var cols: usize = 0;
-    while (bytes < str.len and cols < max_cols) {
-        const cp_len = std.unicode.utf8ByteSequenceLength(str[bytes]) catch 1;
-        if (bytes + cp_len > str.len) break;
-        bytes += cp_len;
-        cols += 1;
-    }
-    return .{ .slice = str[0..bytes], .cols = cols };
-}
+const sliceToCols = phosphor.sliceToCols;
 
 fn appendRepeated(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, glyph: []const u8, count: usize) !void {
     for (0..count) |_| {
@@ -1612,17 +1602,17 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
     });
     btn_row.sizing.h = .{ .fixed = 1 };
 
-    const input_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
-    input_inner.* = ui.widget(&model.input);
-
-    const input_box = ui.ally.create(Box) catch @panic("OOM");
-    input_box.* = Box.init(input_inner, .{
-        .border = .rounded,
-        .title = if (model.input.focused) "TextInput (Editing · Esc to exit, Shift+Tab for next tab)" else "TextInput (Click or Tab to edit · Horizontal Scroll & Paste)",
-        .padding = Padding.xy(1, 1),
-        .style = .{ .fg = .{ .rgb = if (model.input.focused) th.accent else th.border } },
-        .title_style = .{ .fg = .{ .rgb = th.accent } },
-    });
+    const input_node = ui.boxSized(
+        ui.widget(&model.input),
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 5 } },
+        .{
+            .border = .rounded,
+            .title = if (model.input.focused) "TextInput (Editing · Esc to exit, Shift+Tab for next tab)" else "TextInput (Click or Tab to edit · Horizontal Scroll & Paste)",
+            .padding = Padding.xy(1, 1),
+            .style = .{ .fg = .{ .rgb = if (model.input.focused) th.accent else th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.accent } },
+        },
+    );
 
     const submitted_line = if (model.last_submitted.items.len > 0)
         std.fmt.allocPrint(ui.ally, "Last submitted: \"{s}\"", .{model.last_submitted.items}) catch ""
@@ -1639,7 +1629,7 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
         ui.text(""),
         btn_row,
         ui.text(""),
-        input_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 5 } }),
+        input_node,
         ui.text(submitted_line),
         ui.text(hint_line),
         ui.spacer(),
@@ -1648,11 +1638,7 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
 
 fn buildTableTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
-    const tbl_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
-    tbl_inner.* = ui.widgetGrow(&model.table);
-
-    const tbl_box = ui.ally.create(Box) catch @panic("OOM");
-    tbl_box.* = Box.init(tbl_inner, .{
+    const tbl_node = ui.box(ui.widgetGrow(&model.table), .{
         .border = .rounded,
         .title = "Table · Clay Column Sizing & Per-Cell Word Wrap",
         .padding = Padding.xy(1, 0),
@@ -1673,7 +1659,7 @@ fn buildTableTab(model: *Model, ui: *Ui) LayoutNode {
     } else "No rows";
 
     return ui.vbox(.{
-        tbl_box.node(),
+        tbl_node,
         ui.text(detail_line),
     });
 }
@@ -1779,11 +1765,7 @@ fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
 
 fn buildFinderTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
-    const fl_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
-    fl_inner.* = ui.widgetGrow(&model.finder);
-
-    const fl_box = ui.ally.create(Box) catch @panic("OOM");
-    fl_box.* = Box.init(fl_inner, .{
+    const fl_node = ui.box(ui.widgetGrow(&model.finder), .{
         .border = .rounded,
         .title = "Finder · FuzzyList Subsequence Matcher",
         .padding = Padding.xy(1, 0),
@@ -1804,7 +1786,7 @@ fn buildFinderTab(model: *Model, ui: *Ui) LayoutNode {
         }) catch "";
 
     return ui.vbox(.{
-        fl_box.node(),
+        fl_node,
         ui.text(picked_line),
     });
 }
@@ -1812,8 +1794,7 @@ fn buildFinderTab(model: *Model, ui: *Ui) LayoutNode {
 fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
 
-    const modal_spans = ui.ally.create([5]Span) catch @panic("OOM");
-    modal_spans.* = .{
+    const modal_spans = [_]Span{
         .{ .text = "This centered ", .style = .{ .fg = .{ .rgb = th.text } } },
         .{ .text = "Modal", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
         .{ .text = " renders via ", .style = .{ .fg = .{ .rgb = th.text } } },
@@ -1821,14 +1802,8 @@ fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
         .{ .text = " with backdrop clearing and HitMap button bubbling. Click a button below or press Esc to dismiss.", .style = .{ .fg = .{ .rgb = th.text } } },
     };
 
-    const modal_para = ui.ally.create(Paragraph) catch @panic("OOM");
-    modal_para.* = Paragraph.init(modal_spans, .{
-        .wrap = true,
-        .style = .{ .fg = .{ .rgb = th.text } },
-    });
-
     const charge_pct: u8 = @intFromFloat(@round(std.math.clamp(model.progress.ratio, 0.0, 1.0) * 100.0));
-    const info_line = std.fmt.allocPrint(ui.ally, "Current theme: {s}  ·  Charge: {d}%", .{
+    const info_line = std.fmt.allocPrint(ui.ally, "Current theme: {s}  ·  Speed: {d}%", .{
         th.name,
         charge_pct,
     }) catch "";
@@ -1840,17 +1815,13 @@ fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
     });
     btn_row.sizing.h = .{ .fixed = 1 };
 
-    const modal_body = ui.ally.create(LayoutNode) catch @panic("OOM");
-    modal_body.* = ui.vbox(.{
-        modal_para.node(),
+    return ui.modal(ui.vbox(.{
+        ui.paragraph(&modal_spans, .{ .wrap = true, .style = .{ .fg = .{ .rgb = th.text } } }),
         ui.text(""),
         ui.text(info_line),
         ui.text(""),
         btn_row,
-    });
-
-    const modal = ui.ally.create(Modal) catch @panic("OOM");
-    modal.* = Modal.init(modal_body, .{
+    }), .{
         .title = "Phosphor Modal Dialog",
         .max_width = 56,
         .max_height = 14,
@@ -1859,8 +1830,6 @@ fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
         .border_style = .{ .fg = .{ .rgb = th.accent } },
         .title_style = .{ .fg = .{ .rgb = th.accent }, .bold = true },
     });
-
-    return modal.node();
 }
 
 fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
@@ -1928,21 +1897,21 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
         ui.widget(&model.spinner_line),
     });
 
-    const spinners_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
-    spinners_inner.* = ui.hbox(.{
-        spin_left,
-        ui.text("   "),
-        spin_right,
-    });
-
-    const spinners_box = ui.ally.create(Box) catch @panic("OOM");
-    spinners_box.* = Box.init(spinners_inner, .{
-        .border = .rounded,
-        .title = "Spinners Gallery (8 Styles)",
-        .padding = Padding.xy(1, 1),
-        .style = .{ .fg = .{ .rgb = th.border } },
-        .title_style = .{ .fg = .{ .rgb = th.accent } },
-    });
+    const spinners_node = ui.boxSized(
+        ui.hbox(.{
+            spin_left,
+            ui.text("   "),
+            spin_right,
+        }),
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 8 } },
+        .{
+            .border = .rounded,
+            .title = "Spinners Gallery (8 Styles)",
+            .padding = Padding.xy(1, 1),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.accent } },
+        },
+    );
 
     const speed = model.meterSpeedMultiplier();
     const is_paused = model.meters_paused or speed == 0.0;
@@ -1957,28 +1926,28 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
     else
         "Space: pause live meters   ·  =/+/- or Up/Down or Wheel: adjust Meter Speed (0% pauses)";
 
-    const meters_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
-    meters_inner.* = ui.vbox(.{
-        ui.widget(&model.progress),
-        ui.widget(&model.meter_beam),
-        ui.widget(&model.meter_shader),
-        ui.widget(&model.meter_pool),
-        ui.text(""),
-        ui.text(pause_label),
-    });
-
-    const meters_box = ui.ally.create(Box) catch @panic("OOM");
-    meters_box.* = Box.init(meters_inner, .{
-        .border = .rounded,
-        .title = meters_title,
-        .padding = Padding.xy(1, 1),
-        .style = .{ .fg = .{ .rgb = th.border } },
-        .title_style = .{ .fg = .{ .rgb = th.secondary } },
-    });
+    const meters_node = ui.boxSized(
+        ui.vbox(.{
+            ui.widget(&model.progress),
+            ui.widget(&model.meter_beam),
+            ui.widget(&model.meter_shader),
+            ui.widget(&model.meter_pool),
+            ui.text(""),
+            ui.text(pause_label),
+        }),
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 10 } },
+        .{
+            .border = .rounded,
+            .title = meters_title,
+            .padding = Padding.xy(1, 1),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        },
+    );
 
     return ui.vbox(.{
-        spinners_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 8 } }),
-        meters_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 10 } }),
+        spinners_node,
+        meters_node,
         ui.spacer(),
     });
 }

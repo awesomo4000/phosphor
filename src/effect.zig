@@ -45,23 +45,50 @@ pub fn Effect(comptime Msg: type) type {
             // copy_to_clipboard: []const u8,
         };
 
-        /// Transform the message type using a mapping function
-        /// Used for child-to-parent message wrapping
-        pub fn mapMsg(self: Self, comptime NewMsg: type, comptime f: *const fn (Msg) NewMsg) Effect(NewMsg) {
+        /// Transform the message type using a mapping function.
+        /// Used for child-to-parent message wrapping.
+        /// For `.batch` effects, allocates the mapped slice from `allocator`
+        /// (prefer passing a frame arena, or free with `deinitMapped`).
+        pub fn mapMsg(
+            self: Self,
+            allocator: std.mem.Allocator,
+            comptime NewMsg: type,
+            comptime f: *const fn (Msg) NewMsg,
+        ) std.mem.Allocator.Error!Effect(NewMsg) {
             return switch (self) {
                 .none => .none,
                 .quit => .quit,
                 .dispatch => |msg| .{ .dispatch = f(msg) },
                 .batch => |effects| blk: {
-                    // Note: This allocates - caller should use frame allocator
-                    var mapped = std.heap.page_allocator.alloc(Effect(NewMsg), effects.len) catch return .none;
+                    const mapped = try allocator.alloc(Effect(NewMsg), effects.len);
+                    var mapped_count: usize = 0;
+                    errdefer {
+                        for (mapped[0..mapped_count]) |child| {
+                            child.deinitMapped(allocator);
+                        }
+                        allocator.free(mapped);
+                    }
                     for (effects, 0..) |e, i| {
-                        mapped[i] = e.mapMsg(NewMsg, f);
+                        mapped[i] = try e.mapMsg(allocator, NewMsg, f);
+                        mapped_count = i + 1;
                     }
                     break :blk .{ .batch = mapped };
                 },
                 .after => |ap| .{ .after = ap },
             };
+        }
+
+        /// Recursively free batch slices allocated by `mapMsg` when not using an arena.
+        pub fn deinitMapped(self: Self, allocator: std.mem.Allocator) void {
+            switch (self) {
+                .batch => |effects| {
+                    for (effects) |child| {
+                        child.deinitMapped(allocator);
+                    }
+                    allocator.free(effects);
+                },
+                else => {},
+            }
         }
 
         /// Convenience for creating cursor effect
@@ -118,4 +145,37 @@ test "effect after set_cursor" {
         },
         else => try std.testing.expect(false),
     }
+}
+
+test "effect mapMsg nested batch has zero leaks with explicit allocator and arena" {
+    const ChildMsg = enum { a, b };
+    const ParentMsg = union(enum) { child: ChildMsg };
+    const wrapChild = struct {
+        fn f(m: ChildMsg) ParentMsg {
+            return .{ .child = m };
+        }
+    }.f;
+
+    const inner = [_]Effect(ChildMsg){
+        .{ .dispatch = .a },
+        .quit,
+    };
+    const outer = [_]Effect(ChildMsg){
+        .{ .batch = &inner },
+        .{ .dispatch = .b },
+    };
+    const root: Effect(ChildMsg) = .{ .batch = &outer };
+
+    // 1. Direct std.testing.allocator + deinitMapped (zero leaks)
+    const mapped = try root.mapMsg(std.testing.allocator, ParentMsg, wrapChild);
+    defer mapped.deinitMapped(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), mapped.batch.len);
+    try std.testing.expectEqual(ParentMsg{ .child = .a }, mapped.batch[0].batch[0].dispatch);
+    try std.testing.expectEqual(ParentMsg{ .child = .b }, mapped.batch[1].dispatch);
+
+    // 2. ArenaAllocator pattern (single arena.deinit frees everything)
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const arena_mapped = try root.mapMsg(arena.allocator(), ParentMsg, wrapChild);
+    try std.testing.expectEqual(ParentMsg{ .child = .a }, arena_mapped.batch[0].batch[0].dispatch);
 }

@@ -132,26 +132,7 @@ pub const Modal = struct {
         return self.max_height;
     }
 
-    fn translateCommands(commands: []DrawCommand, offset_x: u16, offset_y: u16) void {
-        if (offset_x == 0 and offset_y == 0) return;
-        for (commands) |*cmd| {
-            switch (cmd.*) {
-                .move_cursor => |*pos| {
-                    pos.x += offset_x;
-                    pos.y += offset_y;
-                },
-                .draw_box => |*b| {
-                    b.x += offset_x;
-                    b.y += offset_y;
-                },
-                .draw_line => |*line| {
-                    line.x += offset_x;
-                    line.y += offset_y;
-                },
-                else => {},
-            }
-        }
-    }
+    const translateCommands = layout.translateCommands;
 
     fn emitClearRect(
         commands: *std.ArrayListUnmanaged(DrawCommand),

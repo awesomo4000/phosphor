@@ -5,7 +5,7 @@ const DrawCommand = render_commands.DrawCommand;
 
 /// Calculate how many bytes of a UTF-8 string fit in the given column width.
 /// Assumes each codepoint takes 1 column (doesn't handle wide chars like CJK).
-fn utf8BytesForColumns(str: []const u8, max_cols: u16) usize {
+pub fn utf8BytesForColumns(str: []const u8, max_cols: u16) usize {
     var cols: u16 = 0;
     var bytes: usize = 0;
 
@@ -26,7 +26,7 @@ fn utf8BytesForColumns(str: []const u8, max_cols: u16) usize {
 }
 
 /// Count how many terminal columns (UTF-8 codepoints) are in `str`.
-fn utf8ColumnCount(str: []const u8) u16 {
+pub fn utf8ColumnCount(str: []const u8) u16 {
     var cols: u16 = 0;
     var bytes: usize = 0;
 
@@ -40,6 +40,25 @@ fn utf8ColumnCount(str: []const u8) u16 {
     }
 
     return cols;
+}
+
+/// Result of slicing a UTF-8 string to fit within `max_cols` terminal columns.
+pub const ColSlice = struct {
+    slice: []const u8,
+    cols: usize,
+};
+
+/// Slice `str` to at most `max_cols` UTF-8 codepoints, returning the valid slice and column count.
+pub fn sliceToCols(str: []const u8, max_cols: usize) ColSlice {
+    var bytes: usize = 0;
+    var cols: usize = 0;
+    while (bytes < str.len and cols < max_cols) {
+        const cp_len = std.unicode.utf8ByteSequenceLength(str[bytes]) catch 1;
+        if (bytes + cp_len > str.len) break;
+        bytes += cp_len;
+        cols += 1;
+    }
+    return .{ .slice = str[0..bytes], .cols = cols };
 }
 
 /// Static spaces buffer used for clearing overlay regions without heap allocation.
@@ -449,7 +468,7 @@ pub const OverlayContent = LayoutNode.Content.OverlayContent;
 
 /// Translate all position-related commands by an offset.
 /// Used to convert local widget coordinates to screen coordinates.
-fn translateCommands(commands: []DrawCommand, offset_x: u16, offset_y: u16) void {
+pub fn translateCommands(commands: []DrawCommand, offset_x: u16, offset_y: u16) void {
     for (commands) |*cmd| {
         switch (cmd.*) {
             .move_cursor => |*pos| {
