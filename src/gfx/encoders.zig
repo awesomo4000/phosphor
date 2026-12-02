@@ -323,12 +323,16 @@ fn encodeBraille(
         return .{ .glyph = &BRAILLE_TABLE[0], .fg = .default, .bg = .default };
     }
 
+    // Gentle brightness lift compensates for braille dots' low (~20%) cell fill area.
+    const r_avg: u32 = r_sum / lit_count;
+    const g_avg: u32 = g_sum / lit_count;
+    const b_avg: u32 = b_sum / lit_count;
     return .{
         .glyph = &BRAILLE_TABLE[bits],
         .fg = StyleColor.fromRgb(
-            @intCast(r_sum / lit_count),
-            @intCast(g_sum / lit_count),
-            @intCast(b_sum / lit_count),
+            @intCast(@min(255, (r_avg * 4 + 2) / 3)),
+            @intCast(@min(255, (g_avg * 4 + 2) / 3)),
+            @intCast(@min(255, (b_avg * 4 + 2) / 3)),
         ),
         .bg = .default,
     };
@@ -419,6 +423,7 @@ pub fn encodeToCommands(
                 try commands.append(allocator, .{ .set_style = Style{
                     .fg = cell.fg,
                     .bg = cell.bg,
+                    .bold = (encoder == .braille),
                 } });
                 last_fg = cell.fg;
                 last_bg = cell.bg;

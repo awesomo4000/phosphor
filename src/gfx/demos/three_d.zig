@@ -534,7 +534,7 @@ pub const ThreeDRenderer = struct {
 
     pub fn adjustDotScale(self: *ThreeDRenderer, delta: f32) void {
         if (!std.math.isFinite(delta)) return;
-        self.dot_scale = std.math.clamp(self.dot_scale + delta, 1.5, 6.5);
+        self.dot_scale = std.math.clamp(self.dot_scale + delta, 1.5, 10.0);
     }
 
     pub fn toggleAutoRotate(self: *ThreeDRenderer) void {
