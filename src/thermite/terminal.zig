@@ -662,19 +662,33 @@ fn parseKeySequence(seq: []const u8) ?Key {
         return .escape;
     }
 
-    // Control characters
+    // Control characters (Ctrl+A=1 .. Ctrl+Z=26; Tab=9, Enter=10/13, Backspace=127)
     return switch (first) {
         1 => .ctrl_a,
+        2 => .ctrl_b,
         3 => .ctrl_c,
         4 => .ctrl_d,
         5 => .ctrl_e,
-        11 => .ctrl_k,
-        12 => .ctrl_l,
-        15 => .ctrl_o,
-        21 => .ctrl_u,
-        23 => .ctrl_w,
+        6 => .ctrl_f,
+        7 => .ctrl_g,
+        8 => .ctrl_h,
         9 => .tab,
         10, 13 => .enter,
+        11 => .ctrl_k,
+        12 => .ctrl_l,
+        14 => .ctrl_n,
+        15 => .ctrl_o,
+        16 => .ctrl_p,
+        17 => .ctrl_q,
+        18 => .ctrl_r,
+        19 => .ctrl_s,
+        20 => .ctrl_t,
+        21 => .ctrl_u,
+        22 => .ctrl_v,
+        23 => .ctrl_w,
+        24 => .ctrl_x,
+        25 => .ctrl_y,
+        26 => .ctrl_z,
         127 => .backspace,
         else => if (first >= 32 and first < 127) .{ .char = first } else .{ .unknown = first },
     };
@@ -1202,4 +1216,16 @@ test "parseInputFromBytes: empty and partial SGR return null" {
     const bad = parseInputFromBytes("\x1b[<0;1;1X").?;
     try testing.expectEqual(@as(usize, 9), bad.bytes_consumed);
     try testing.expect(bad.event == .key);
+}
+
+test "parseKeyFromBytes: Ctrl+P and Shift+Tab" {
+    const testing = std.testing;
+
+    const cp = parseKeyFromBytes(&[_]u8{16}).?;
+    try testing.expectEqual(Key.ctrl_p, cp.key);
+    try testing.expectEqual(@as(usize, 1), cp.bytes_consumed);
+
+    const st = parseKeyFromBytes("\x1b[Z").?;
+    try testing.expectEqual(Key.shift_tab, st.key);
+    try testing.expectEqual(@as(usize, 3), st.bytes_consumed);
 }

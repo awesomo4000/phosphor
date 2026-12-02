@@ -315,6 +315,7 @@ pub const ApiFn = *const fn () callconv(.c) *const HostVTable;
 /// Comptime structural hash of `Model` so host can detect struct layout changes.
 pub fn modelLayoutHash(comptime Model: type) u64 {
     comptime {
+        @setEvalBranchQuota(100_000);
         var h: u64 = 0xcbf29ce484222325;
         const mix = struct {
             fn f(acc: u64, bytes: []const u8) u64 {

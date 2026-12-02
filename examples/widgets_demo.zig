@@ -30,32 +30,96 @@ const List = phosphor.List;
 const ProgressBar = phosphor.ProgressBar;
 const Spinner = phosphor.Spinner;
 const SplitPane = phosphor.SplitPane;
+const Table = phosphor.Table;
+const Column = phosphor.Column;
+const Paragraph = phosphor.Paragraph;
+const ParagraphAlign = phosphor.widgets.paragraph.Align;
+const Span = phosphor.Span;
+const ScrollView = phosphor.ScrollView;
+const Modal = phosphor.Modal;
+const FuzzyList = phosphor.FuzzyList;
 const KeyBinding = phosphor.KeyBinding;
 const Footer = phosphor.Footer;
 const Command = phosphor.Command;
 const CommandPalette = phosphor.CommandPalette;
 
-const tab_labels = [_][]const u8{ "Controls", "Themes", "Progress" };
+const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress" };
 
 const key_bindings = [_]KeyBinding{
     .{ .key = "Ctrl+P", .desc = "commands", .group = "General" },
-    .{ .key = "Tab", .desc = "focus", .group = "General" },
-    .{ .key = "1-3", .desc = "tabs", .group = "Navigation" },
+    .{ .key = "1-6", .desc = "tabs", .group = "Navigation" },
+    .{ .key = "Shift+Tab", .desc = "next tab", .group = "Navigation" },
+    .{ .key = "Tab", .desc = "focus", .group = "Navigation" },
+    .{ .key = "m", .desc = "modal", .group = "General" },
     .{ .key = "[ / ]", .desc = "split", .group = "Themes" },
-    .{ .key = "=/-", .desc = "charge", .group = "Controls" },
+    .{ .key = "a", .desc = "align", .group = "Reader" },
+    .{ .key = "Space", .desc = "pause", .group = "Progress" },
     .{ .key = "?", .desc = "help", .group = "General" },
     .{ .key = "q", .desc = "quit", .group = "General" },
 };
 
 const palette_commands = [_]Command{
-    .{ .id = "controls", .label = "Go to Controls Tab", .hint = "1" },
+    .{ .id = "inputs", .label = "Go to Inputs Tab", .hint = "1" },
     .{ .id = "themes", .label = "Go to Themes Tab", .hint = "2" },
-    .{ .id = "progress", .label = "Go to Progress Tab", .hint = "3" },
+    .{ .id = "table", .label = "Go to Table Tab", .hint = "3" },
+    .{ .id = "reader", .label = "Go to Reader Tab (Paragraph + ScrollView)", .hint = "4" },
+    .{ .id = "finder", .label = "Go to Finder Tab (FuzzyList)", .hint = "5" },
+    .{ .id = "progress", .label = "Go to Progress Tab (Spinners & Meters)", .hint = "6" },
+    .{ .id = "open_modal", .label = "Open Modal Dialog", .hint = "m" },
+    .{ .id = "cycle_align", .label = "Cycle Reader Paragraph Alignment", .hint = "a" },
     .{ .id = "next_theme", .label = "Next Theme", .hint = "↓" },
     .{ .id = "boost", .label = "Boost Charge +10%", .hint = "=" },
     .{ .id = "reset", .label = "Reset Demo State", .hint = "Reset" },
     .{ .id = "toggle_help", .label = "Toggle Expanded Keybindings", .hint = "?" },
     .{ .id = "quit", .label = "Quit Showcase", .hint = "q" },
+};
+
+const table_columns = [_]Column{
+    .{ .header = "Widget", .width = .{ .fixed = 16 } },
+    .{ .header = "Tier", .width = .{ .fixed = 6 } },
+    .{ .header = "Capabilities & Layout Notes", .width = .{ .grow = 2 } },
+    .{ .header = "Status", .width = .{ .percent = 18 } },
+};
+
+const table_rows = [_][]const []const u8{
+    &.{ "SplitPane", "T1", "Shared rounded single-line border, draggable non-bold │ divider with subtle hover lift", "Ready" },
+    &.{ "Table", "T1", "Fixed/percent/grow/min columns, per-cell word wrapping, scroll clamping, HitMap row clicks", "Ready" },
+    &.{ "Paragraph", "T1", "Inline styled Spans preserved across word-wrapped lines, left/center/right alignment, Clay Pass 2 reflow", "Ready" },
+    &.{ "ScrollView", "T1", "Generic scrollable container with scissor clipping, integrated Scrollbar, and child HitMap bubbling", "Ready" },
+    &.{ "Scrollbar", "T1", "Minimalist vertical or horizontal proportional thumb driven by (total, visible, offset)", "Ready" },
+    &.{ "Modal", "T1", "Centered rounded overlay dialog with backdrop clear, Esc dismiss, and child HitMap bubbling", "Ready" },
+    &.{ "FuzzyList", "T2", "Case-insensitive subsequence matcher with word-boundary bonuses and accent match highlighting", "Ready" },
+    &.{ "CommandPalette", "T2", "Ctrl+P searchable command overlay composing Modal and FuzzyList with keyboard hints", "Ready" },
+    &.{ "KeyMap & Footer", "T2", "Declarative keybindings rendering compact one-line or expanded grouped footer bars", "Ready" },
+    &.{ "TextInput", "T1", "Horizontal scrolling viewport, UTF-8 display-width cursor tracking, Ctrl+A/E/U/K/W, and paste()", "Ready" },
+    &.{ "Tabs & List", "T1", "Layout-driven mouse hover/click, natural wheel scrolling, and arrow-key hover clearing", "Ready" },
+    &.{ "Progress & Spin", "T1", "Clamped 0..100% progress bar and deterministic frame-ticked braille spinner", "Ready" },
+};
+
+const finder_items = [_][]const u8{
+    "SplitPane — shared rounded border & draggable divider",
+    "Table — column constraints & multi-line wrapped cells",
+    "Paragraph — rich inline Spans & Clay Pass 2 reflow",
+    "ScrollView — generic viewport with integrated Scrollbar",
+    "Scrollbar — minimalist proportional vertical/horizontal track",
+    "Modal — centered overlay dialog with backdrop clear",
+    "FuzzyList — subsequence fuzzy scorer & match highlighting",
+    "CommandPalette — Ctrl+P quick-action overlay",
+    "KeyMap & Footer — compact and expanded keybinding bar",
+    "TextInput — horizontal scrolling, UTF-8 cursor & paste",
+    "Button — minimalist focus & hover states",
+    "List — scrollable selection with HitMap row routing",
+    "Tabs — clean tab bar with mouse hover & click",
+    "ProgressBar — sleek 0..100% charge indicator",
+    "Spinner — deterministic braille animation",
+    "Box — single, double, and rounded container borders",
+    "Clay 2-Pass Layout — width pass, height reflow, overlay & clip",
+    "Thermite Renderer — atomic cursor & SGR 1006 mouse tracking",
+};
+
+const empty_scroll_child: LayoutNode = .{
+    .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+    .content = .{ .text = "" },
 };
 
 const Theme = struct {
@@ -634,7 +698,7 @@ const ThemePreview = struct {
     }
 };
 
-const FocusTarget = enum { input, boost_btn, reset_btn };
+const FocusTarget = enum { boost_btn, paste_btn, reset_btn, modal_btn, input };
 
 pub const Model = struct {
     allocator: std.mem.Allocator,
@@ -642,17 +706,37 @@ pub const Model = struct {
     tabs: Tabs,
     input: TextInput,
     boost_btn: Button,
+    paste_btn: Button,
     reset_btn: Button,
+    modal_btn: Button,
+    modal_boost_btn: Button,
+    modal_close_btn: Button,
     list: List,
+    table: Table,
+    reader_scroll: ScrollView,
+    reader_align: ParagraphAlign = .left,
+    finder: FuzzyList,
     progress: ProgressBar,
+    meter_beam: ProgressBar,
+    meter_shader: ProgressBar,
+    meter_pool: ProgressBar,
     spinner: Spinner,
+    spinner_dots: Spinner,
+    spinner_arc: Spinner,
+    spinner_pulse: Spinner,
+    spinner_bar: Spinner,
+    spinner_quadrant: Spinner,
+    spinner_circle: Spinner,
+    spinner_line: Spinner,
+    meters_paused: bool = false,
     footer: Footer,
     palette: CommandPalette,
     // Stable marker addresses for HitMap registration of SplitPane sizer & Preview buttons
     sizer_hit: u8 = 0,
     preview_primary_hit: u8 = 0,
     preview_secondary_hit: u8 = 0,
-    focus: FocusTarget = .input,
+    focus: FocusTarget = .boost_btn,
+    modal_open: bool = false,
     anim_accum: f32 = 0.0,
     click_count: u32 = 0,
     split_col: u16 = 24,
@@ -661,6 +745,8 @@ pub const Model = struct {
     hover_preview_primary: bool = false,
     hover_preview_secondary: bool = false,
     last_submitted: std.ArrayList(u8) = .empty,
+    last_table_selected: ?usize = null,
+    last_finder_picked: ?usize = null,
     last_mouse: ?MouseEvent = null,
 
     pub fn initModel(allocator: std.mem.Allocator) Model {
@@ -671,40 +757,84 @@ pub const Model = struct {
                 .separator = "  ",
             }),
             .input = TextInput.init(allocator, .{
-                .placeholder = "Type a message and press Enter...",
-                .focused = true,
+                .placeholder = "Click here or press Tab to type (supports horizontal scroll & paste)...",
+                .focused = false,
             }),
-            .boost_btn = Button.init("+10% Progress", .{}),
-            .reset_btn = Button.init("Reset", .{}),
+            .boost_btn = Button.init("+10% Charge", .{}),
+            .paste_btn = Button.init("Paste Sample", .{}),
+            .reset_btn = Button.init("Clear", .{}),
+            .modal_btn = Button.init("Open Modal", .{}),
+            .modal_boost_btn = Button.init("+10% Charge", .{}),
+            .modal_close_btn = Button.init("Close", .{}),
             .list = List.init(&theme_names, .{
                 .page_size = 8,
                 .prefix_selected = "▸ ",
                 .prefix_normal = "  ",
             }),
+            .table = Table.init(&table_columns, &table_rows, .{
+                .page_size = 8,
+                .wrap_cells = true,
+                .focused = false,
+            }),
+            .reader_scroll = ScrollView.init(&empty_scroll_child, .{
+                .content_height = 28,
+                .viewport_height = 12,
+                .show_scrollbar = true,
+                .focused = false,
+            }),
+            .finder = FuzzyList.init(allocator, &finder_items, .{
+                .placeholder = "Fuzzy filter widgets & features (e.g. 'splt', 'scrv', 'tbl')...",
+                .page_size = 10,
+                .focused = false,
+            }) catch @panic("finder init failed"),
             .progress = ProgressBar.init(.{
                 .ratio = 0.35,
-                .label = "Phosphor Charge",
+                .label = "Phosphor Charge ",
                 .filled_char = "━",
                 .empty_char = "─",
             }),
-            .spinner = Spinner.init(.{
-                .kind = .braille,
-                .label = "CRT electron beam active",
+            .meter_beam = ProgressBar.init(.{
+                .ratio = 0.62,
+                .label = "Beam Sync       ",
+                .filled_char = "█",
+                .empty_char = "░",
             }),
+            .meter_shader = ProgressBar.init(.{
+                .ratio = 0.80,
+                .label = "Shader Cache    ",
+                .filled_char = "▰",
+                .empty_char = "▱",
+            }),
+            .meter_pool = ProgressBar.init(.{
+                .ratio = 0.45,
+                .label = "Memory Pool     ",
+                .filled_char = "▓",
+                .empty_char = "░",
+            }),
+            .spinner = Spinner.init(.{ .kind = .braille, .label = "braille  · CRT electron beam" }),
+            .spinner_dots = Spinner.init(.{ .kind = .dots, .label = "dots     · differential flush" }),
+            .spinner_arc = Spinner.init(.{ .kind = .arc, .label = "arc      · Clay 2-pass layout" }),
+            .spinner_pulse = Spinner.init(.{ .kind = .pulse, .label = "pulse    · SGR 1006 HitMap" }),
+            .spinner_bar = Spinner.init(.{ .kind = .bar, .label = "bar      · UTF-8 grapheme scan" }),
+            .spinner_quadrant = Spinner.init(.{ .kind = .quadrant, .label = "quadrant · dylib hot-reload" }),
+            .spinner_circle = Spinner.init(.{ .kind = .circle, .label = "circle   · ZON snapshot sync" }),
+            .spinner_line = Spinner.init(.{ .kind = .line, .label = "line     · ASCII fallback" }),
             .footer = Footer.init(&key_bindings, .{}),
             .palette = CommandPalette.init(allocator, &palette_commands, .{
                 .title = "Command Palette",
                 .placeholder = "Filter commands...",
-                .max_width = 54,
-                .max_height = 14,
+                .max_width = 58,
+                .max_height = 16,
             }) catch @panic("palette init failed"),
         };
         m.applyTheme();
+        m.syncFocus();
         return m;
     }
 
     pub fn deinit(self: *Model) void {
         self.palette.deinit();
+        self.finder.deinit();
         self.input.deinit();
         self.last_submitted.deinit(self.allocator);
     }
@@ -743,41 +873,68 @@ pub const Model = struct {
             .bg = .{ .rgb = th.surface_hover },
             .italic = true,
         };
-        self.boost_btn.style = .{
-            .fg = .{ .rgb = th.muted },
-        };
-        self.boost_btn.hover_style = .{
-            .fg = .{ .rgb = th.text },
-        };
-        self.boost_btn.focused_style = .{
-            .fg = .{ .rgb = th.accent },
-            .bold = true,
-        };
-        self.reset_btn.style = .{
-            .fg = .{ .rgb = th.muted },
-        };
-        self.reset_btn.hover_style = .{
-            .fg = .{ .rgb = th.text },
-        };
-        self.reset_btn.focused_style = .{
-            .fg = .{ .rgb = th.secondary },
-            .bold = true,
-        };
-        self.list.style = .{
-            .fg = .{ .rgb = th.muted },
-        };
-        self.list.hover_style = .{
-            .fg = .{ .rgb = th.text },
-        };
-        self.list.highlight_style = .{
-            .fg = .{ .rgb = th.accent },
-            .bold = true,
-        };
+        self.boost_btn.style = .{ .fg = .{ .rgb = th.muted } };
+        self.boost_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.boost_btn.focused_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.paste_btn.style = .{ .fg = .{ .rgb = th.muted } };
+        self.paste_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.paste_btn.focused_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+        self.reset_btn.style = .{ .fg = .{ .rgb = th.muted } };
+        self.reset_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.reset_btn.focused_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+        self.modal_btn.style = .{ .fg = .{ .rgb = th.muted } };
+        self.modal_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.modal_btn.focused_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.modal_boost_btn.style = .{ .fg = .{ .rgb = th.text } };
+        self.modal_boost_btn.hover_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.modal_boost_btn.focused_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.modal_close_btn.style = .{ .fg = .{ .rgb = th.muted } };
+        self.modal_close_btn.hover_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+        self.modal_close_btn.focused_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+        self.list.style = .{ .fg = .{ .rgb = th.muted } };
+        self.list.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.list.highlight_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.table.style = .{ .fg = .{ .rgb = th.text } };
+        self.table.header_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.table.border_style = .{ .fg = .{ .rgb = th.border } };
+        self.table.highlight_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.table.hover_style = .{ .fg = .{ .rgb = th.secondary } };
+        self.reader_scroll.scrollbar_style = .{ .fg = .{ .rgb = th.border } };
+        self.reader_scroll.scrollbar_thumb_style = .{ .fg = .{ .rgb = th.accent } };
+        self.finder.item_style = .{ .fg = .{ .rgb = th.muted } };
+        self.finder.selected_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.finder.hover_style = .{ .fg = .{ .rgb = th.text } };
+        self.finder.match_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+        self.finder.empty_style = .{ .fg = .{ .rgb = th.muted }, .italic = true };
+        self.finder.input.style = .{ .fg = .{ .rgb = th.muted }, .bg = .{ .rgb = th.surface_hover } };
+        self.finder.input.focused_style = .{ .fg = .{ .rgb = th.text }, .bg = .{ .rgb = th.surface_hover } };
+        self.finder.input.placeholder_style = .{ .fg = .{ .rgb = th.muted }, .bg = .{ .rgb = th.surface_hover }, .italic = true };
         self.progress.filled_style = .{ .fg = .{ .rgb = th.bar_filled } };
         self.progress.empty_style = .{ .fg = .{ .rgb = th.bar_empty } };
-        self.progress.label_style = .{ .fg = .{ .rgb = th.muted } };
-        self.spinner.style = .{ .fg = .{ .rgb = th.accent } };
-        self.spinner.label_style = .{ .fg = .{ .rgb = th.text } };
+        self.progress.label_style = .{ .fg = .{ .rgb = th.text } };
+        self.meter_beam.filled_style = .{ .fg = .{ .rgb = th.accent } };
+        self.meter_beam.empty_style = .{ .fg = .{ .rgb = th.bar_empty } };
+        self.meter_beam.label_style = .{ .fg = .{ .rgb = th.muted } };
+        self.meter_shader.filled_style = .{ .fg = .{ .rgb = th.secondary } };
+        self.meter_shader.empty_style = .{ .fg = .{ .rgb = th.bar_empty } };
+        self.meter_shader.label_style = .{ .fg = .{ .rgb = th.muted } };
+        self.meter_pool.filled_style = .{ .fg = .{ .rgb = SplitPane.brightenRgb(th.accent, 25) } };
+        self.meter_pool.empty_style = .{ .fg = .{ .rgb = th.bar_empty } };
+        self.meter_pool.label_style = .{ .fg = .{ .rgb = th.muted } };
+        const spinners = [_]*Spinner{
+            &self.spinner,
+            &self.spinner_dots,
+            &self.spinner_arc,
+            &self.spinner_pulse,
+            &self.spinner_bar,
+            &self.spinner_quadrant,
+            &self.spinner_circle,
+            &self.spinner_line,
+        };
+        for (spinners, 0..) |sp, idx| {
+            sp.style = .{ .fg = .{ .rgb = if (idx % 2 == 0) th.accent else th.secondary } };
+            sp.label_style = .{ .fg = .{ .rgb = th.text } };
+        }
         self.footer.key_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
         self.footer.desc_style = .{ .fg = .{ .rgb = th.muted } };
         self.footer.sep_style = .{ .fg = .{ .rgb = th.border } };
@@ -799,16 +956,29 @@ pub const Model = struct {
         return @intCast(@max(self.size.h -| 9, 1));
     }
 
+    fn isTextInputFocused(self: *const Model) bool {
+        return self.input.focused or (self.tabs.active == 4 and self.finder.focused);
+    }
+
     fn syncFocus(self: *Model) void {
         self.input.focused = (self.tabs.active == 0 and self.focus == .input);
         self.boost_btn.focused = (self.tabs.active == 0 and self.focus == .boost_btn);
+        self.paste_btn.focused = (self.tabs.active == 0 and self.focus == .paste_btn);
         self.reset_btn.focused = (self.tabs.active == 0 and self.focus == .reset_btn);
+        self.modal_btn.focused = (self.tabs.active == 0 and self.focus == .modal_btn);
         self.list.focused = (self.tabs.active == 1);
+        self.table.focused = (self.tabs.active == 2);
+        self.reader_scroll.focused = (self.tabs.active == 3);
+        self.finder.setFocused(self.tabs.active == 4);
     }
 
     /// Pure layout-driven hover detection via `phosphor.hitMap()` — zero hardcoded coordinates!
     fn updateHover(self: *Model, x: u16, y: u16) void {
         const hits = phosphor.hitMap();
+
+        // Modal overlay buttons (when open)
+        self.modal_boost_btn.hovered = self.modal_open and hits.contains(&self.modal_boost_btn, x, y);
+        self.modal_close_btn.hovered = self.modal_open and hits.contains(&self.modal_close_btn, x, y);
 
         // Tab bar hover
         if (hits.localPos(&self.tabs, x, y)) |pos| {
@@ -817,9 +987,11 @@ pub const Model = struct {
             self.tabs.hovered = null;
         }
 
-        // Controls tab buttons
+        // Inputs tab buttons
         self.boost_btn.hovered = hits.contains(&self.boost_btn, x, y);
+        self.paste_btn.hovered = hits.contains(&self.paste_btn, x, y);
         self.reset_btn.hovered = hits.contains(&self.reset_btn, x, y);
+        self.modal_btn.hovered = hits.contains(&self.modal_btn, x, y);
 
         // Themes tab: sizer, list rows, and dynamically reflowed preview buttons
         self.hover_sizer = hits.contains(&self.sizer_hit, x, y);
@@ -837,6 +1009,25 @@ pub const Model = struct {
 
         self.hover_preview_primary = hits.contains(&self.preview_primary_hit, x, y);
         self.hover_preview_secondary = hits.contains(&self.preview_secondary_hit, x, y);
+
+        // Table tab: wrapped-row HitMap hover
+        if (hits.boundsOf(&self.table)) |tb| {
+            if (hits.localPos(&self.table, x, y)) |pos| {
+                self.table.hovered = self.table.rowAtLocalYForWidth(pos.y, tb.w);
+            } else {
+                self.table.hovered = null;
+            }
+        } else {
+            self.table.hovered = null;
+        }
+
+        // Finder tab: FuzzyList filtered-row HitMap hover
+        if (hits.localPos(self.finder.listPtr(), x, y)) |pos| {
+            const idx = self.finder.scroll_offset + pos.y;
+            self.finder.hovered = if (idx < self.finder.filteredCount()) idx else null;
+        } else {
+            self.finder.hovered = null;
+        }
     }
 };
 
@@ -853,6 +1044,9 @@ pub const Snapshot = struct {
     click_count: u32 = 0,
     input_text: []const u8 = "",
     last_submitted: []const u8 = "",
+    table_selected: usize = 0,
+    reader_offset: usize = 0,
+    finder_query: []const u8 = "",
 };
 
 pub fn saveSnapshot(model: *const Model) Snapshot {
@@ -864,6 +1058,9 @@ pub fn saveSnapshot(model: *const Model) Snapshot {
         .click_count = model.click_count,
         .input_text = model.input.text(),
         .last_submitted = model.last_submitted.items,
+        .table_selected = model.table.selected,
+        .reader_offset = model.reader_scroll.offset_y,
+        .finder_query = model.finder.query(),
     };
 }
 
@@ -876,6 +1073,9 @@ pub fn loadSnapshot(model: *Model, snap: Snapshot) void {
     model.input.setText(snap.input_text) catch {};
     model.last_submitted.clearRetainingCapacity();
     model.last_submitted.appendSlice(model.allocator, snap.last_submitted) catch {};
+    model.table.selected = @min(snap.table_selected, table_rows.len - 1);
+    model.reader_scroll.offset_y = snap.reader_offset;
+    model.finder.setQuery(snap.finder_query) catch {};
     model.applyTheme();
     model.syncFocus();
 }
@@ -886,7 +1086,9 @@ pub const Msg = union(enum) {
     resize: Size,
     tick: f32,
     boost_progress,
+    paste_sample,
     reset_progress,
+    open_modal,
 };
 
 pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
@@ -894,24 +1096,54 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         .resize => |new_size| {
             model.size = new_size;
             model.split_col = model.clampSplit(model.split_col);
-            model.list.setViewportHeight(@intCast(@max(new_size.h -| 9, 1)));
+            const inner_h: usize = @intCast(@max(new_size.h -| 9, 1));
+            model.list.setViewportHeight(inner_h);
+            const tbl_w: u16 = @intCast(@max(new_size.w -| 4, 1));
+            const tbl_h: u16 = @intCast(@max(new_size.h -| 10, 1));
+            model.table.setViewportSize(.{ .w = tbl_w, .h = tbl_h });
+            model.reader_scroll.setViewportHeight(@max(inner_h -| 3, 1));
+            model.finder.setViewportHeight(@max(inner_h -| 3, 1));
         },
         .tick => |dt| {
             model.anim_accum += dt;
-            if (model.anim_accum >= 0.12) {
+            if (model.anim_accum >= 0.10) {
                 model.anim_accum = 0.0;
                 model.spinner.tick();
+                model.spinner_dots.tick();
+                model.spinner_arc.tick();
+                model.spinner_pulse.tick();
+                model.spinner_bar.tick();
+                model.spinner_quadrant.tick();
+                model.spinner_circle.tick();
+                model.spinner_line.tick();
+
+                if (!model.meters_paused) {
+                    const next_beam = model.meter_beam.ratio + 0.015;
+                    model.meter_beam.setRatio(if (next_beam > 1.0) 0.0 else next_beam);
+                    const next_shader = model.meter_shader.ratio + 0.008;
+                    model.meter_shader.setRatio(if (next_shader > 1.0) 0.0 else next_shader);
+                    const next_pool = model.meter_pool.ratio + 0.022;
+                    model.meter_pool.setRatio(if (next_pool > 1.0) 0.0 else next_pool);
+                }
             }
         },
         .boost_progress => {
             model.click_count += 1;
             model.progress.setRatio(model.progress.ratio + 0.10);
         },
+        .paste_sample => {
+            _ = model.input.paste("Phosphor TEA · Clay 2-pass layout · SGR 1006 HitMap · 24-bit TrueColor") catch .none;
+            model.focus = .input;
+            model.syncFocus();
+        },
         .reset_progress => {
             model.click_count = 0;
             model.progress.setRatio(0.0);
             model.input.clear();
             model.last_submitted.clearRetainingCapacity();
+        },
+        .open_modal => {
+            model.modal_open = true;
         },
         .mouse => |ev| {
             model.last_mouse = ev;
@@ -929,14 +1161,42 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
 
             model.updateHover(ev.x, ev.y);
 
+            // When Modal overlay is open, route clicks only to modal buttons
+            if (model.modal_open) {
+                if (ev.kind == .press and ev.button == .left) {
+                    if (hits.contains(&model.modal_close_btn, ev.x, ev.y)) {
+                        model.modal_open = false;
+                    } else if (hits.contains(&model.modal_boost_btn, ev.x, ev.y)) {
+                        return .{ .dispatch = .boost_progress };
+                    }
+                }
+                return .none;
+            }
+
             if (ev.kind == .scroll) {
-                if (model.tabs.active == 1) {
-                    model.list.setViewportHeight(model.splitInnerHeight());
-                    _ = model.list.handleKey(if (ev.button == .wheel_up) .down else .up);
-                    model.applyTheme();
-                } else {
-                    const delta: f32 = if (ev.button == .wheel_up) -0.05 else 0.05;
-                    model.progress.setRatio(model.progress.ratio + delta);
+                switch (model.tabs.active) {
+                    1 => {
+                        model.list.setViewportHeight(model.splitInnerHeight());
+                        _ = model.list.handleKey(if (ev.button == .wheel_up) .down else .up);
+                        model.applyTheme();
+                    },
+                    2 => {
+                        if (hits.boundsOf(&model.table)) |tb| {
+                            model.table.setViewportSize(.{ .w = tb.w, .h = tb.h });
+                        }
+                        _ = model.table.handleKey(if (ev.button == .wheel_up) .down else .up);
+                    },
+                    3 => {
+                        const delta: i32 = if (ev.button == .wheel_up) 2 else -2;
+                        _ = model.reader_scroll.scrollBy(delta);
+                    },
+                    4 => {
+                        _ = model.finder.handleKey(if (ev.button == .wheel_up) .down else .up) catch .none;
+                    },
+                    else => {
+                        const delta: f32 = if (ev.button == .wheel_up) -0.05 else 0.05;
+                        model.progress.setRatio(model.progress.ratio + delta);
+                    },
                 }
             } else if (ev.kind == .press and ev.button == .left) {
                 if (hits.localPos(&model.tabs, ev.x, ev.y)) |pos| {
@@ -949,10 +1209,18 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.focus = .boost_btn;
                     model.syncFocus();
                     return .{ .dispatch = .boost_progress };
+                } else if (hits.contains(&model.paste_btn, ev.x, ev.y)) {
+                    model.focus = .paste_btn;
+                    model.syncFocus();
+                    return .{ .dispatch = .paste_sample };
                 } else if (hits.contains(&model.reset_btn, ev.x, ev.y)) {
                     model.focus = .reset_btn;
                     model.syncFocus();
                     return .{ .dispatch = .reset_progress };
+                } else if (hits.contains(&model.modal_btn, ev.x, ev.y)) {
+                    model.focus = .modal_btn;
+                    model.syncFocus();
+                    return .{ .dispatch = .open_modal };
                 } else if (hits.contains(&model.input, ev.x, ev.y)) {
                     model.focus = .input;
                     model.syncFocus();
@@ -968,6 +1236,23 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     return .{ .dispatch = .boost_progress };
                 } else if (hits.contains(&model.preview_secondary_hit, ev.x, ev.y)) {
                     return .{ .dispatch = .reset_progress };
+                } else if (hits.boundsOf(&model.table)) |tb| {
+                    if (hits.localPos(&model.table, ev.x, ev.y)) |pos| {
+                        model.table.setViewportSize(.{ .w = tb.w, .h = tb.h });
+                        if (model.table.rowAtLocalYForWidth(pos.y, tb.w)) |row_idx| {
+                            model.table.selected = row_idx;
+                            model.table.ensureVisible(model.table.page_size);
+                            model.last_table_selected = row_idx;
+                        }
+                    }
+                } else if (hits.contains(model.finder.inputPtr(), ev.x, ev.y)) {
+                    model.finder.setFocused(true);
+                } else if (hits.localPos(model.finder.listPtr(), ev.x, ev.y)) |pos| {
+                    const fidx = model.finder.scroll_offset + pos.y;
+                    if (fidx < model.finder.filteredCount()) {
+                        model.finder.selected = fidx;
+                        model.last_finder_picked = model.finder.selectedOriginalIndex();
+                    }
                 }
             }
         },
@@ -976,6 +1261,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
 
             // Ctrl+P toggles the Command Palette overlay from anywhere
             if (key == .ctrl_p) {
+                model.modal_open = false;
                 model.palette.toggle();
                 return .none;
             }
@@ -986,15 +1272,32 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 switch (action) {
                     .none, .closed => return .none,
                     .executed => |cmd_id| {
-                        if (std.mem.eql(u8, cmd_id, "controls")) {
+                        if (std.mem.eql(u8, cmd_id, "inputs")) {
                             model.tabs.active = 0;
                             model.syncFocus();
                         } else if (std.mem.eql(u8, cmd_id, "themes")) {
                             model.tabs.active = 1;
                             model.syncFocus();
-                        } else if (std.mem.eql(u8, cmd_id, "progress")) {
+                        } else if (std.mem.eql(u8, cmd_id, "table")) {
                             model.tabs.active = 2;
                             model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "reader")) {
+                            model.tabs.active = 3;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "finder")) {
+                            model.tabs.active = 4;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "progress")) {
+                            model.tabs.active = 5;
+                            model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "open_modal")) {
+                            model.modal_open = true;
+                        } else if (std.mem.eql(u8, cmd_id, "cycle_align")) {
+                            model.reader_align = switch (model.reader_align) {
+                                .left => .center,
+                                .center => .right,
+                                .right => .left,
+                            };
                         } else if (std.mem.eql(u8, cmd_id, "next_theme")) {
                             model.list.selected = (model.list.selected + 1) % themes.len;
                             model.applyTheme();
@@ -1012,10 +1315,30 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 }
             }
 
-            if (key == .char and key.char == 'q' and !model.input.focused) {
+            // When Modal overlay is open, Esc dismisses it
+            if (model.modal_open) {
+                if (key == .escape or (key == .char and key.char == 'q')) {
+                    model.modal_open = false;
+                } else if (key == .enter) {
+                    return .{ .dispatch = .boost_progress };
+                }
+                return .none;
+            }
+
+            // Global tab navigation that works even while typing in TextInput / Finder:
+            // Shift+Tab always cycles to the next tab across the top bar.
+            if (key == .shift_tab) {
+                model.tabs.active = (model.tabs.active + 1) % tab_labels.len;
+                model.syncFocus();
+                return .none;
+            }
+
+            const typing = model.isTextInputFocused();
+
+            if (key == .char and key.char == 'q' and !typing) {
                 return .quit;
             }
-            if (key == .char and key.char == '?' and !model.input.focused) {
+            if (key == .char and key.char == '?' and !typing) {
                 model.footer.expanded = !model.footer.expanded;
                 return .none;
             }
@@ -1023,12 +1346,13 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 if (model.input.focused) {
                     model.focus = .boost_btn;
                     model.syncFocus();
-                    return .none;
+                } else if (model.tabs.active == 4 and model.finder.focused) {
+                    model.finder.setFocused(false);
                 }
-                return .quit;
+                return .none;
             }
 
-            if (!model.input.focused) {
+            if (!typing) {
                 if (key == .char) {
                     switch (key.char) {
                         '1' => {
@@ -1045,6 +1369,47 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.tabs.active = 2;
                             model.syncFocus();
                             return .none;
+                        },
+                        '4' => {
+                            model.tabs.active = 3;
+                            model.syncFocus();
+                            return .none;
+                        },
+                        '5' => {
+                            model.tabs.active = 4;
+                            model.syncFocus();
+                            return .none;
+                        },
+                        '6' => {
+                            model.tabs.active = 5;
+                            model.syncFocus();
+                            return .none;
+                        },
+                        'm' => {
+                            model.modal_open = true;
+                            return .none;
+                        },
+                        'a' => {
+                            if (model.tabs.active == 3) {
+                                model.reader_align = switch (model.reader_align) {
+                                    .left => .center,
+                                    .center => .right,
+                                    .right => .left,
+                                };
+                                return .none;
+                            }
+                        },
+                        ' ' => {
+                            if (model.tabs.active == 5) {
+                                model.meters_paused = !model.meters_paused;
+                                return .none;
+                            }
+                        },
+                        '/' => {
+                            if (model.tabs.active == 4) {
+                                model.finder.setFocused(true);
+                                return .none;
+                            }
                         },
                         '+', '=' => return .{ .dispatch = .boost_progress },
                         '-', '_' => {
@@ -1076,14 +1441,16 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             if (key == .tab) {
                 if (model.tabs.active == 0) {
                     model.focus = switch (model.focus) {
+                        .boost_btn => .paste_btn,
+                        .paste_btn => .reset_btn,
+                        .reset_btn => .modal_btn,
+                        .modal_btn => .input,
                         .input => .boost_btn,
-                        .boost_btn => .reset_btn,
-                        .reset_btn => .input,
                     };
-                } else {
-                    model.tabs.active = (model.tabs.active + 1) % tab_labels.len;
+                    model.syncFocus();
+                } else if (model.tabs.active == 4) {
+                    model.finder.setFocused(!model.finder.focused);
                 }
-                model.syncFocus();
                 return .none;
             }
 
@@ -1098,7 +1465,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         }
                     },
                     .boost_btn => return model.boost_btn.handleKeyEffect(Msg, key, .boost_progress),
+                    .paste_btn => return model.paste_btn.handleKeyEffect(Msg, key, .paste_sample),
                     .reset_btn => return model.reset_btn.handleKeyEffect(Msg, key, .reset_progress),
+                    .modal_btn => return model.modal_btn.handleKeyEffect(Msg, key, .open_modal),
                 },
                 1 => {
                     model.list.setViewportHeight(model.splitInnerHeight());
@@ -1106,6 +1475,24 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.applyTheme();
                 },
                 2 => {
+                    if (phosphor.hitMap().boundsOf(&model.table)) |tb| {
+                        model.table.setViewportSize(.{ .w = tb.w, .h = tb.h });
+                    }
+                    const action = model.table.handleKey(key);
+                    if (action == .selected) {
+                        model.last_table_selected = action.selected;
+                    }
+                },
+                3 => {
+                    _ = model.reader_scroll.handleKey(key);
+                },
+                4 => {
+                    const action = model.finder.handleKey(key) catch .none;
+                    if (action == .selected) {
+                        model.last_finder_picked = action.selected;
+                    }
+                },
+                5 => {
                     if (key == .up) model.progress.setRatio(model.progress.ratio + 0.05);
                     if (key == .down) model.progress.setRatio(model.progress.ratio - 0.05);
                 },
@@ -1119,20 +1506,23 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
 pub fn view(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
     const right_hdr = if (model.last_mouse) |m|
-        std.fmt.allocPrint(ui.ally, "{s}  ·  {d},{d}  ·  {d}x{d}", .{ th.short_name, m.x, m.y, model.size.w, model.size.h }) catch "??x??"
+        std.fmt.allocPrint(ui.ally, "{s}  ·  {d: >3},{d: >3}  ·  {d: >3}x{d: >3}", .{ th.short_name, m.x, m.y, model.size.w, model.size.h }) catch "??x??"
     else
-        std.fmt.allocPrint(ui.ally, "{s}  ·  {d}x{d}", .{ th.short_name, model.size.w, model.size.h }) catch "??x??";
+        std.fmt.allocPrint(ui.ally, "{s}  ·   --,--   ·  {d: >3}x{d: >3}", .{ th.short_name, model.size.w, model.size.h }) catch "??x??";
 
     const header = ui.justified("Phosphor Widgets Showcase", right_hdr);
 
     const body = switch (model.tabs.active) {
-        0 => buildControlsTab(model, ui),
+        0 => buildInputsTab(model, ui),
         1 => buildThemesTab(model, ui),
+        2 => buildTableTab(model, ui),
+        3 => buildReaderTab(model, ui),
+        4 => buildFinderTab(model, ui),
         else => buildProgressTab(model, ui),
     };
 
     const mouse_status = if (model.last_mouse) |m|
-        std.fmt.allocPrint(ui.ally, "Mouse: {s} {s} ({d},{d})  ·  Split: {d}  ·  Clicks: {d}", .{
+        std.fmt.allocPrint(ui.ally, "Mouse: {s: <7} {s: <10} ({d: >3},{d: >3})  ·  Split: {d: >3}  ·  Clicks: {d: >3}", .{
             @tagName(m.kind),
             @tagName(m.button),
             m.x,
@@ -1141,8 +1531,9 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
             model.click_count,
         }) catch ""
     else
-        std.fmt.allocPrint(ui.ally, "Hover tabs, list items, buttons, or drag the │ divider  ·  Split: {d}", .{
+        std.fmt.allocPrint(ui.ally, "Mouse: idle    none       ( --, --)  ·  Split: {d: >3}  ·  Clicks: {d: >3}", .{
             model.split_col,
+            model.click_count,
         }) catch "";
 
     const base = ui.vbox(.{
@@ -1159,44 +1550,251 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
     if (model.palette.is_open) {
         return ui.overlay(base, model.palette.node());
     }
+    if (model.modal_open) {
+        return ui.overlay(base, buildModalOverlay(model, ui));
+    }
     return base;
 }
 
-fn buildControlsTab(model: *Model, ui: *Ui) LayoutNode {
+fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
+
+    var btn_row = ui.hbox(.{
+        ui.widget(&model.boost_btn),
+        ui.text("   "),
+        ui.widget(&model.paste_btn),
+        ui.text("   "),
+        ui.widget(&model.reset_btn),
+        ui.text("   "),
+        ui.widget(&model.modal_btn),
+    });
+    btn_row.sizing.h = .{ .fixed = 1 };
+
     const input_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
     input_inner.* = ui.widget(&model.input);
 
     const input_box = ui.ally.create(Box) catch @panic("OOM");
     input_box.* = Box.init(input_inner, .{
         .border = .rounded,
-        .title = "TextInput",
+        .title = if (model.input.focused) "TextInput (Editing · Esc to exit, Shift+Tab for next tab)" else "TextInput (Click or Tab to edit · Horizontal Scroll & Paste)",
         .padding = Padding.xy(1, 1),
-        .style = .{ .fg = .{ .rgb = th.border } },
+        .style = .{ .fg = .{ .rgb = if (model.input.focused) th.accent else th.border } },
         .title_style = .{ .fg = .{ .rgb = th.accent } },
     });
 
     const submitted_line = if (model.last_submitted.items.len > 0)
         std.fmt.allocPrint(ui.ally, "Last submitted: \"{s}\"", .{model.last_submitted.items}) catch ""
     else
-        "Last submitted: (none yet)";
+        "Last submitted: (none yet — press Enter while editing TextInput)";
 
-    var btn_row = ui.hbox(.{
-        ui.widget(&model.boost_btn),
-        ui.text("   "),
-        ui.widget(&model.reset_btn),
-    });
-    btn_row.sizing.h = .{ .fixed = 1 };
+    const hint_line = std.fmt.allocPrint(
+        ui.ally,
+        "Input length: {d: >3} bytes  ·  Editing: Ctrl+A/E/U/K/W, Esc to exit, Shift+Tab for next tab",
+        .{model.input.text().len},
+    ) catch "";
 
     return ui.vbox(.{
-        input_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 5 } }),
-        ui.text(submitted_line),
         ui.text(""),
         btn_row,
         ui.text(""),
-        ui.widget(&model.progress),
+        input_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 5 } }),
+        ui.text(submitted_line),
+        ui.text(hint_line),
         ui.spacer(),
     });
+}
+
+fn buildTableTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+    const tbl_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
+    tbl_inner.* = ui.widgetGrow(&model.table);
+
+    const tbl_box = ui.ally.create(Box) catch @panic("OOM");
+    tbl_box.* = Box.init(tbl_inner, .{
+        .border = .rounded,
+        .title = "Table · Clay Column Sizing & Per-Cell Word Wrap",
+        .padding = Padding.xy(1, 0),
+        .style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.accent } },
+    });
+
+    const detail_line = if (model.table.selectedRow()) |row| blk: {
+        const picked_tag = if (model.last_table_selected) |idx|
+            (if (idx == model.table.selected) " [selected]" else "")
+        else
+            "";
+        break :blk std.fmt.allocPrint(
+            ui.ally,
+            "Row {d: >2}/{d: >2}: {s} ({s}){s}  ·  Up/Down, Wheel, or Click row",
+            .{ model.table.selected + 1, table_rows.len, row[0], row[1], picked_tag },
+        ) catch "";
+    } else "No rows";
+
+    return ui.vbox(.{
+        tbl_box.node(),
+        ui.text(detail_line),
+    });
+}
+
+fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+
+    const spans = ui.ally.create([19]Span) catch @panic("OOM");
+    spans.* = .{
+        .{ .text = "Phosphor Architecture & Clay 2-Pass Layout\n\n", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
+        .{ .text = "Phosphor is built on ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "The Elm Architecture (TEA)", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = ": pure state transitions in ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "update(model, msg)", .style = .{ .fg = .{ .rgb = th.accent } } },
+        .{ .text = " paired with declarative ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "view(model, ui)", .style = .{ .fg = .{ .rgb = th.accent } } },
+        .{ .text = " trees.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "1. Clay-Style 2-Pass Layout\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Pass 1 resolves widths across fixed, fit, weighted grow, and percent constraints. Pass 2 measures wrapped text and widget heights against those final widths, so paragraphs and wrapped table cells reflow automatically whenever the terminal or SplitPane divider moves.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "2. Layout-Driven HitMap Mouse Tracking\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Every rendered widget registers its screen-space Rect in the frame HitMap, and containers like Box, SplitPane, ScrollView, and Modal bubble child bounds automatically — zero hardcoded mouse coordinates anywhere.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "3. Thermite Differential Renderer & Live Reload\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "Thermite emits atomic cursor-hidden differential updates with 24-bit TrueColor, SGR 1006 mouse tracking, SIGWINCH coalescing, and Handmade-Hero style ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = ".dylib hot-reload + F7/F8/F9 time-travel debugging", .style = .{ .fg = .{ .rgb = th.accent }, .italic = true } },
+        .{ .text = ".\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "4. ScrollView + Scrollbar\n", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = "This pane wraps a styled Paragraph inside a ScrollView with automatic scissor clipping and a proportional vertical Scrollbar on the right edge.\n\n", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "Tip: Press 'a' to cycle left/center/right alignment, or scroll with Up/Down, PageUp/PageDown, Home/End, and Mouse Wheel.", .style = .{ .fg = .{ .rgb = th.muted }, .italic = true } },
+    };
+
+    const para = ui.ally.create(Paragraph) catch @panic("OOM");
+    para.* = Paragraph.init(spans, .{
+        .alignment = model.reader_align,
+        .wrap = true,
+        .style = .{ .fg = .{ .rgb = th.text } },
+    });
+
+    const scroll_bounds = phosphor.hitMap().boundsOf(&model.reader_scroll);
+    const avail_w: u16 = if (scroll_bounds) |sb|
+        @max(sb.w -| 1, 8)
+    else
+        @max(@as(u16, @intCast(@min(model.size.w, 65535))) -| 6, 8);
+    const view_h: usize = if (scroll_bounds) |sb|
+        @max(@as(usize, sb.h), 1)
+    else
+        @intCast(@max(model.size.h -| 11, 1));
+
+    const content_h: usize = @as(usize, para.measureHeight(avail_w));
+    model.reader_scroll.setViewportHeight(view_h);
+    model.reader_scroll.setContentHeight(content_h);
+
+    const scroll_child = ui.ally.create(LayoutNode) catch @panic("OOM");
+    scroll_child.* = para.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } });
+    model.reader_scroll.child = scroll_child;
+
+    const sv_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    sv_node.* = model.reader_scroll.node();
+
+    const reader_box = ui.ally.create(Box) catch @panic("OOM");
+    reader_box.* = Box.init(sv_node, .{
+        .border = .rounded,
+        .title = "Reader · Paragraph (Spans) + ScrollView + Scrollbar",
+        .padding = Padding.xy(1, 0),
+        .style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.accent } },
+    });
+
+    const status = std.fmt.allocPrint(
+        ui.ally,
+        "Scroll: {d: >2}/{d: >2}  ·  Align: {s: <6} (press 'a')  ·  Up/Down/PgUp/PgDn/Wheel",
+        .{ model.reader_scroll.offset_y, model.reader_scroll.maxOffset(), @tagName(model.reader_align) },
+    ) catch "";
+
+    return ui.vbox(.{
+        reader_box.node(),
+        ui.text(status),
+    });
+}
+
+fn buildFinderTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+    const fl_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
+    fl_inner.* = ui.widgetGrow(&model.finder);
+
+    const fl_box = ui.ally.create(Box) catch @panic("OOM");
+    fl_box.* = Box.init(fl_inner, .{
+        .border = .rounded,
+        .title = "Finder · FuzzyList Subsequence Matcher",
+        .padding = Padding.xy(1, 0),
+        .style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.accent } },
+    });
+
+    const picked_line = if (model.last_finder_picked) |idx|
+        std.fmt.allocPrint(ui.ally, "Matches: {d: >2}/{d: >2}  ·  Picked: {s}", .{
+            model.finder.filteredCount(),
+            finder_items.len,
+            finder_items[idx],
+        }) catch ""
+    else
+        std.fmt.allocPrint(ui.ally, "Matches: {d: >2}/{d: >2}  ·  Type to filter, Enter/Click to pick, Esc to unfocus", .{
+            model.finder.filteredCount(),
+            finder_items.len,
+        }) catch "";
+
+    return ui.vbox(.{
+        fl_box.node(),
+        ui.text(picked_line),
+    });
+}
+
+fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+
+    const modal_spans = ui.ally.create([5]Span) catch @panic("OOM");
+    modal_spans.* = .{
+        .{ .text = "This centered ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "Modal", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
+        .{ .text = " renders via ", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = "ui.overlay()", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = " with backdrop clearing and HitMap button bubbling. Click a button below or press Esc to dismiss.", .style = .{ .fg = .{ .rgb = th.text } } },
+    };
+
+    const modal_para = ui.ally.create(Paragraph) catch @panic("OOM");
+    modal_para.* = Paragraph.init(modal_spans, .{
+        .wrap = true,
+        .style = .{ .fg = .{ .rgb = th.text } },
+    });
+
+    const charge_pct: u8 = @intFromFloat(@round(std.math.clamp(model.progress.ratio, 0.0, 1.0) * 100.0));
+    const info_line = std.fmt.allocPrint(ui.ally, "Current theme: {s}  ·  Charge: {d}%", .{
+        th.name,
+        charge_pct,
+    }) catch "";
+
+    var btn_row = ui.hbox(.{
+        ui.widget(&model.modal_boost_btn),
+        ui.text("   "),
+        ui.widget(&model.modal_close_btn),
+    });
+    btn_row.sizing.h = .{ .fixed = 1 };
+
+    const modal_body = ui.ally.create(LayoutNode) catch @panic("OOM");
+    modal_body.* = ui.vbox(.{
+        modal_para.node(),
+        ui.text(""),
+        ui.text(info_line),
+        ui.text(""),
+        btn_row,
+    });
+
+    const modal = ui.ally.create(Modal) catch @panic("OOM");
+    modal.* = Modal.init(modal_body, .{
+        .title = "Phosphor Modal Dialog",
+        .max_width = 56,
+        .max_height = 14,
+        .border = .rounded,
+        .padding = Padding.xy(2, 1),
+        .border_style = .{ .fg = .{ .rgb = th.accent } },
+        .title_style = .{ .fg = .{ .rgb = th.accent }, .bold = true },
+    });
+
+    return modal.node();
 }
 
 fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
@@ -1249,26 +1847,64 @@ fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
 
 fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
-    const inner = ui.ally.create(LayoutNode) catch @panic("OOM");
-    inner.* = ui.vbox(.{
+
+    // 2-column Spinners Gallery (8 distinct 1-col Unicode & ASCII spinners)
+    const spin_left = ui.vbox(.{
         ui.widget(&model.spinner),
-        ui.text(""),
-        ui.widget(&model.progress),
-        ui.text(""),
-        ui.text("Use =/+/- or Up/Down or Mouse Wheel to adjust charge."),
+        ui.widget(&model.spinner_dots),
+        ui.widget(&model.spinner_arc),
+        ui.widget(&model.spinner_pulse),
+    });
+    const spin_right = ui.vbox(.{
+        ui.widget(&model.spinner_bar),
+        ui.widget(&model.spinner_quadrant),
+        ui.widget(&model.spinner_circle),
+        ui.widget(&model.spinner_line),
     });
 
-    const box = ui.ally.create(Box) catch @panic("OOM");
-    box.* = Box.init(inner, .{
+    const spinners_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
+    spinners_inner.* = ui.hbox(.{
+        spin_left,
+        ui.text("   "),
+        spin_right,
+    });
+
+    const spinners_box = ui.ally.create(Box) catch @panic("OOM");
+    spinners_box.* = Box.init(spinners_inner, .{
         .border = .rounded,
-        .title = "Live Animation & Progress",
-        .padding = Padding.all(1),
+        .title = "Spinners Gallery (8 Styles)",
+        .padding = Padding.xy(1, 1),
         .style = .{ .fg = .{ .rgb = th.border } },
         .title_style = .{ .fg = .{ .rgb = th.accent } },
     });
 
+    const pause_label = if (model.meters_paused)
+        "Space: resume live meters  ·  =/+/- or Up/Down or Wheel: adjust Charge"
+    else
+        "Space: pause live meters  ·  =/+/- or Up/Down or Wheel: adjust Charge";
+
+    const meters_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
+    meters_inner.* = ui.vbox(.{
+        ui.widget(&model.progress),
+        ui.widget(&model.meter_beam),
+        ui.widget(&model.meter_shader),
+        ui.widget(&model.meter_pool),
+        ui.text(""),
+        ui.text(pause_label),
+    });
+
+    const meters_box = ui.ally.create(Box) catch @panic("OOM");
+    meters_box.* = Box.init(meters_inner, .{
+        .border = .rounded,
+        .title = if (model.meters_paused) "Progress Meters (Paused)" else "Progress Meters (Live)",
+        .padding = Padding.xy(1, 1),
+        .style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.secondary } },
+    });
+
     return ui.vbox(.{
-        box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 9 } }),
+        spinners_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 8 } }),
+        meters_box.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 10 } }),
         ui.spacer(),
     });
 }
@@ -1300,35 +1936,47 @@ test "widgets_demo: HitMap mouse routing, word-wrap reflow, sizer drag" {
     });
     defer t.deinit();
 
-    // Initial render shows clean tab labels (no N: prefix)
+    // Initial render shows clean tab labels (no N: prefix) and TextInput is NOT focused
+    // so 1-6 tab switching works immediately on startup!
     try std.testing.expect(t.containsText("Phosphor Widgets Showcase"));
-    try std.testing.expect(t.containsText("Controls"));
-    try std.testing.expect(!t.containsText("1:Controls"));
+    try std.testing.expect(t.containsText("Inputs"));
+    try std.testing.expect(!t.containsText("1:Inputs"));
+    try std.testing.expect(!t.model.input.focused);
 
-    // Hover over "Themes" tab using HitMap-derived bounds
+    // Hover over "Themes" tab using HitMap-derived bounds ("Inputs  Themes" -> x+10)
     const tabs_bounds = t.widgetBounds(&t.model.tabs).?;
-    try t.sendMouse(.{ .x = tabs_bounds.x + 14, .y = tabs_bounds.y, .button = .none, .kind = .move });
+    try t.sendMouse(.{ .x = tabs_bounds.x + 10, .y = tabs_bounds.y, .button = .none, .kind = .move });
     try std.testing.expectEqual(@as(?usize, 1), t.model.tabs.hovered);
 
-    // Type into TextInput and submit
+    // Click TextInput via HitMap to focus it, then type and submit
+    const input_bounds = t.widgetBounds(&t.model.input).?;
+    try t.sendMouse(.{ .x = input_bounds.x + 2, .y = input_bounds.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.input.focused);
     try t.sendText("CRT glow");
     try std.testing.expect(t.containsText("CRT glow"));
     try t.sendKey(.enter);
     try std.testing.expect(t.containsText("Last submitted: \"CRT glow\""));
 
-    // Click "+10% Progress" button using its layout-computed bounds!
+    // Shift+Tab cycles the top tab bar even while TextInput is focused!
+    try t.sendKey(.shift_tab);
+    try std.testing.expectEqual(@as(usize, 1), t.model.tabs.active);
+    // '1' jumps back to Inputs tab directly (since Themes isn't a text input)
+    try t.sendKey(.{ .char = '1' });
+    try std.testing.expectEqual(@as(usize, 0), t.model.tabs.active);
+
+    // Click "+10% Charge" button using its layout-computed bounds!
     const boost_bounds = t.widgetBounds(&t.model.boost_btn).?;
     try t.sendMouse(.{ .x = boost_bounds.x + 2, .y = boost_bounds.y, .button = .left, .kind = .press });
     try std.testing.expectEqual(@as(u32, 1), t.model.click_count);
     try t.sendKey(.{ .char = '=' });
     try std.testing.expectEqual(@as(u32, 2), t.model.click_count);
-    try std.testing.expect(t.containsText("55%"));
 
     // Click "Themes" tab via HitMap
-    try t.sendMouse(.{ .x = tabs_bounds.x + 14, .y = tabs_bounds.y, .button = .left, .kind = .press });
+    try t.sendMouse(.{ .x = tabs_bounds.x + 10, .y = tabs_bounds.y, .button = .left, .kind = .press });
     try std.testing.expectEqual(@as(usize, 1), t.model.tabs.active);
     try std.testing.expect(t.containsText("Preview · Green Phosphor"));
     try std.testing.expect(!t.containsText("P1 Green"));
+    try std.testing.expect(t.containsText("55%"));
 
     // Hover list item 1 and shared sizer using their layout-computed bounds
     const list_bounds = t.widgetBounds(&t.model.list).?;
@@ -1357,12 +2005,21 @@ test "widgets_demo: HitMap mouse routing, word-wrap reflow, sizer drag" {
     try std.testing.expectEqual(@as(usize, 1), t.model.list.selected);
     try std.testing.expect(t.containsText("Preview · Amber Phosphor"));
 
-    // Switch to Progress tab and tick spinner deterministically
-    try t.sendKey(.{ .char = '3' });
-    try std.testing.expectEqual(@as(usize, 2), t.model.tabs.active);
+    // Switch to Progress tab (tab 6, index 5), tick spinners & live meters, and pause via Space
+    try t.sendKey(.{ .char = '6' });
+    try std.testing.expectEqual(@as(usize, 5), t.model.tabs.active);
+    try std.testing.expect(t.containsText("Spinners Gallery"));
+    try std.testing.expect(t.containsText("Progress Meters"));
     const frame_before = t.model.spinner.frame;
-    try t.tick(0.15);
+    const beam_before = t.model.meter_beam.ratio;
+    try t.tick(0.12);
     try std.testing.expect(t.model.spinner.frame != frame_before);
+    try std.testing.expect(t.model.meter_beam.ratio != beam_before);
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(t.model.meters_paused);
+    const beam_paused = t.model.meter_beam.ratio;
+    try t.tick(0.12);
+    try std.testing.expectApproxEqAbs(beam_paused, t.model.meter_beam.ratio, 0.0001);
 
     // Open Command Palette with Ctrl+P, fuzzy-search "next", execute "Next Theme"
     try t.sendKey(.ctrl_p);
@@ -1376,6 +2033,148 @@ test "widgets_demo: HitMap mouse routing, word-wrap reflow, sizer drag" {
     // Quit via 'q'
     try t.sendKey(.{ .char = 'q' });
     try std.testing.expect(t.hasQuit());
+}
+
+test "widgets_demo: Table, Reader (Paragraph+ScrollView), Finder (FuzzyList), Modal, Footer" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
+        .width = 96,
+        .height = 28,
+    });
+    defer t.deinit();
+
+    // 1. Inputs tab: Click "Paste Sample" button via HitMap -> pastes long text & focuses TextInput
+    const paste_bounds = t.widgetBounds(&t.model.paste_btn).?;
+    try t.sendMouse(.{ .x = paste_bounds.x + 2, .y = paste_bounds.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.input.focused);
+    try std.testing.expect(t.model.input.text().len > 50);
+    try t.sendKey(.enter);
+    try std.testing.expect(t.containsText("Last submitted:"));
+
+    // Click "Open Modal" button via HitMap -> opens centered Modal overlay
+    const modal_btn_bounds = t.widgetBounds(&t.model.modal_btn).?;
+    try t.sendMouse(.{ .x = modal_btn_bounds.x + 2, .y = modal_btn_bounds.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.modal_open);
+    try std.testing.expect(t.containsText("Phosphor Modal Dialog"));
+
+    // Click "+10% Charge" inside Modal (verifies Modal child HitMap bubbling!)
+    const modal_boost_bounds = t.widgetBounds(&t.model.modal_boost_btn).?;
+    const clicks_before = t.model.click_count;
+    try t.sendMouse(.{ .x = modal_boost_bounds.x + 2, .y = modal_boost_bounds.y, .button = .left, .kind = .press });
+    try std.testing.expectEqual(clicks_before + 1, t.model.click_count);
+
+    // Click "Close" inside Modal via HitMap -> dismisses modal
+    const modal_close_bounds = t.widgetBounds(&t.model.modal_close_btn).?;
+    try t.sendMouse(.{ .x = modal_close_bounds.x + 1, .y = modal_close_bounds.y, .button = .left, .kind = .press });
+    try std.testing.expect(!t.model.modal_open);
+
+    // Reopen Modal via 'm' key and dismiss with Esc
+    try t.sendKey(.{ .char = 'm' });
+    try std.testing.expect(t.model.modal_open);
+    try t.sendKey(.escape);
+    try std.testing.expect(!t.model.modal_open);
+
+    // 2. Table tab ('3'): wrapped cells, scrolling into view, bottom clamping, HitMap hover & click
+    try t.sendKey(.{ .char = '3' });
+    try std.testing.expectEqual(@as(usize, 2), t.model.tabs.active);
+    try std.testing.expect(t.containsText("SplitPane"));
+    try std.testing.expect(t.containsText("Capabilities"));
+
+    // Navigate down twice and press Enter
+    try t.sendKey(.down);
+    try t.sendKey(.down);
+    try std.testing.expectEqual(@as(usize, 2), t.model.table.selected);
+    try t.sendKey(.enter);
+    try std.testing.expectEqual(@as(?usize, 2), t.model.last_table_selected);
+
+    // Resize to compact height (80x20) and jump to bottom -> wrapped rows MUST scroll & clamp at bottom!
+    try t.sendResize(80, 20);
+    try t.sendKey(.end);
+    try std.testing.expectEqual(@as(usize, table_rows.len - 1), t.model.table.selected);
+    try std.testing.expect(t.model.table.scroll_offset > 0);
+    const bottom_offset = t.model.table.scroll_offset;
+    try t.sendKey(.down);
+    try t.sendKey(.down);
+    try std.testing.expectEqual(@as(usize, table_rows.len - 1), t.model.table.selected);
+    try std.testing.expectEqual(bottom_offset, t.model.table.scroll_offset);
+
+    // Jump back to top and restore size for HitMap row click test
+    try t.sendKey(.home);
+    try t.sendResize(96, 28);
+
+    // Hover and click row 0 via Table HitMap bounds (below 2-line header)
+    const tbl_bounds = t.widgetBounds(&t.model.table).?;
+    try t.sendMouse(.{ .x = tbl_bounds.x + 3, .y = tbl_bounds.y + 2, .button = .none, .kind = .move });
+    try std.testing.expectEqual(@as(?usize, 0), t.model.table.hovered);
+    try t.sendMouse(.{ .x = tbl_bounds.x + 3, .y = tbl_bounds.y + 2, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(usize, 0), t.model.table.selected);
+
+    // Arrow key clears stale mouse hover
+    try t.sendKey(.down);
+    try std.testing.expectEqual(@as(?usize, null), t.model.table.hovered);
+    try std.testing.expectEqual(@as(usize, 1), t.model.table.selected);
+
+    // Mouse wheel scrolls table selection
+    try t.sendMouse(.{ .x = tbl_bounds.x + 3, .y = tbl_bounds.y + 3, .button = .wheel_up, .kind = .scroll });
+    try std.testing.expectEqual(@as(usize, 2), t.model.table.selected);
+
+    // 3. Reader tab ('4'): styled Paragraph + ScrollView + Scrollbar + alignment toggle
+    try t.sendKey(.{ .char = '4' });
+    try std.testing.expectEqual(@as(usize, 3), t.model.tabs.active);
+    try std.testing.expect(t.containsText("Phosphor Architecture"));
+
+    // Resize slightly shorter to ensure ScrollView overflows and scrolls cleanly
+    try t.sendResize(72, 20);
+    try std.testing.expect(t.model.reader_scroll.maxOffset() > 0);
+    try t.sendKey(.down);
+    try t.sendKey(.down);
+    try std.testing.expectEqual(@as(usize, 2), t.model.reader_scroll.offset_y);
+
+    // Mouse wheel scrolls Reader down further
+    const sv_bounds = t.widgetBounds(&t.model.reader_scroll).?;
+    try t.sendMouse(.{ .x = sv_bounds.x + 4, .y = sv_bounds.y + 2, .button = .wheel_up, .kind = .scroll });
+    try std.testing.expect(t.model.reader_scroll.offset_y >= 3);
+
+    // Home returns to top; 'a' cycles alignment left -> center -> right -> left
+    try t.sendKey(.home);
+    try std.testing.expectEqual(@as(usize, 0), t.model.reader_scroll.offset_y);
+    try std.testing.expectEqual(ParagraphAlign.left, t.model.reader_align);
+    try t.sendKey(.{ .char = 'a' });
+    try std.testing.expectEqual(ParagraphAlign.center, t.model.reader_align);
+    try t.sendKey(.{ .char = 'a' });
+    try std.testing.expectEqual(ParagraphAlign.right, t.model.reader_align);
+    try t.sendKey(.{ .char = 'a' });
+    try std.testing.expectEqual(ParagraphAlign.left, t.model.reader_align);
+
+    // 4. Finder tab ('5'): FuzzyList live subsequence filtering, Enter pick, HitMap click
+    try t.sendResize(96, 28);
+    try t.sendKey(.{ .char = '5' });
+    try std.testing.expectEqual(@as(usize, 4), t.model.tabs.active);
+    try std.testing.expect(t.model.finder.focused);
+    try std.testing.expectEqual(finder_items.len, t.model.finder.filteredCount());
+
+    // Type fuzzy query "scrv" -> matches ScrollView
+    try t.sendText("scrv");
+    try std.testing.expect(t.model.finder.filteredCount() >= 1);
+    try std.testing.expect(t.model.finder.filteredCount() < finder_items.len);
+    try t.sendKey(.enter);
+    try std.testing.expect(t.model.last_finder_picked != null);
+    try std.testing.expect(t.containsText("Picked:"));
+
+    // Clear query via Ctrl+U and click second filtered row via HitMap
+    try t.sendKey(.ctrl_u);
+    try std.testing.expectEqual(finder_items.len, t.model.finder.filteredCount());
+    const fl_bounds = t.widgetBounds(t.model.finder.listPtr()).?;
+    try t.sendMouse(.{ .x = fl_bounds.x + 4, .y = fl_bounds.y + 1, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(?usize, 1), t.model.last_finder_picked);
+
+    // Esc unfocuses Finder input so '?' toggles expanded Footer help
+    try t.sendKey(.escape);
+    try std.testing.expect(!t.model.finder.focused);
+    try std.testing.expect(!t.model.footer.expanded);
+    try t.sendKey(.{ .char = '?' });
+    try std.testing.expect(t.model.footer.expanded);
+    try t.sendKey(.{ .char = '?' });
+    try std.testing.expect(!t.model.footer.expanded);
 }
 
 test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arrow, charge clamp" {
@@ -1420,14 +2219,14 @@ test "widgets_demo: list scroll clamping on tall/short panes, hover clear on arr
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), t.model.progress.ratio, 0.001);
 }
 
-test "widgets_demo: crazy fast resize + mouse/key fuzzing across all tabs (zero panics/leaks)" {
+test "widgets_demo: crazy fast resize + mouse/key fuzzing across all 6 tabs and overlays (zero panics/leaks)" {
     var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
         .width = 80,
         .height = 24,
     });
     defer t.deinit();
 
-    // 1. Exhaustive edge-case sizes across all 3 tabs
+    // 1. Exhaustive edge-case sizes across all 6 tabs
     const edge_sizes = [_][2]u16{
         .{ 1, 1 },   .{ 2, 2 },   .{ 3, 3 },   .{ 5, 4 },   .{ 8, 5 },
         .{ 10, 6 },  .{ 15, 8 },  .{ 20, 10 }, .{ 29, 12 }, .{ 30, 12 },
@@ -1435,7 +2234,7 @@ test "widgets_demo: crazy fast resize + mouse/key fuzzing across all tabs (zero 
         .{ 80, 24 }, .{ 160, 60 }, .{ 200, 10 }, .{ 12, 80 }, .{ 90, 30 },
     };
 
-    for (0..3) |tab_idx| {
+    for (0..tab_labels.len) |tab_idx| {
         t.model.tabs.active = tab_idx;
         t.model.syncFocus();
         for (edge_sizes) |sz| {
@@ -1448,13 +2247,30 @@ test "widgets_demo: crazy fast resize + mouse/key fuzzing across all tabs (zero 
         }
     }
 
-    // 2. Deterministic rapid random resize + mouse + sizer drag + key fuzzing (120 steps)
+    // 1b. Exhaustive tiny/edge sizes with Modal and CommandPalette overlays open
+    t.model.modal_open = true;
+    for (edge_sizes[0..10]) |sz| {
+        try t.sendResize(sz[0], sz[1]);
+    }
+    t.model.modal_open = false;
+
+    t.model.palette.open();
+    for (edge_sizes[0..10]) |sz| {
+        try t.sendResize(sz[0], sz[1]);
+    }
+    t.model.palette.close();
+
+    // 2. Deterministic rapid random resize + tab switching + mouse + key fuzzing (150 steps)
     var prng = std.Random.DefaultPrng.init(0x50484F53);
     const rng = prng.random();
     t.model.tabs.active = 1;
     t.model.syncFocus();
 
-    for (0..120) |step| {
+    for (0..150) |step| {
+        if (step % 25 == 0) {
+            t.model.tabs.active = (step / 25) % tab_labels.len;
+            t.model.syncFocus();
+        }
         const w: u16 = rng.intRangeAtMost(u16, 1, 160);
         const h: u16 = rng.intRangeAtMost(u16, 1, 65);
         try t.sendResize(w, h);
@@ -1480,6 +2296,10 @@ test "widgets_demo: crazy fast resize + mouse/key fuzzing across all tabs (zero 
     }
 
     // Return to normal size and verify clean render
+    t.model.modal_open = false;
+    t.model.palette.close();
+    t.model.tabs.active = 0;
+    t.model.syncFocus();
     try t.sendResize(90, 30);
     try std.testing.expect(t.containsText("Phosphor Widgets Showcase"));
 }

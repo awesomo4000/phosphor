@@ -107,22 +107,77 @@ pub const Table = struct {
         return if (self.show_header and self.columns.len > 0) 2 else 0;
     }
 
-    /// Ensure `scroll_offset` keeps `selected` inside a viewport of `visible_rows`,
-    /// and never scrolls past the end when all rows fit in the viewport.
+    /// Ensure `scroll_offset` keeps `selected` inside a viewport of `visible_rows`
+    /// visual lines (accounting for wrapped multi-line rows when `viewport_width > 0`),
+    /// and clamps cleanly at the bottom without overscrolling past the last row.
     pub fn ensureVisible(self: *Table, visible_rows: usize) void {
-        if (visible_rows == 0 or self.rows.len == 0) {
-            self.scroll_offset = 0;
-            return;
+        self.scroll_offset = self.resolveScrollStart(self.viewport_width, visible_rows);
+    }
+
+    /// Compute the exact first visible data row index for a viewport of `width` cols
+    /// and `body_h` visual body lines, ensuring `self.selected` is visible and
+    /// clamping at the bottom so trailing rows fill the viewport cleanly.
+    fn resolveScrollStart(self: *const Table, width: u16, body_h: usize) usize {
+        if (self.rows.len == 0 or body_h == 0) return 0;
+
+        const use_wrap = self.wrap_cells and width > 0 and self.columns.len > 0;
+        var stack_widths: [64]u16 = undefined;
+        var heap_widths: ?[]u16 = null;
+        defer if (heap_widths) |hw| std.heap.page_allocator.free(hw);
+
+        var col_widths: []u16 = &.{};
+        if (use_wrap) {
+            col_widths = if (self.columns.len <= stack_widths.len)
+                stack_widths[0..self.columns.len]
+            else blk: {
+                heap_widths = std.heap.page_allocator.alloc(u16, self.columns.len) catch null;
+                break :blk if (heap_widths) |hw| hw else &.{};
+            };
+            if (col_widths.len == self.columns.len) {
+                computeColumnWidthsInto(self.columns, width, col_widths);
+            }
         }
-        const max_offset = self.rows.len -| visible_rows;
-        if (self.scroll_offset > max_offset) {
-            self.scroll_offset = max_offset;
+
+        const measure = struct {
+            fn rowH(rows: []const []const []const u8, idx: usize, cw: []const u16) usize {
+                if (cw.len == 0) return 1;
+                return rowWrappedHeight(rows[idx], cw);
+            }
+        }.rowH;
+
+        // 1. Compute max_start: earliest row from which all remaining rows fit in body_h
+        var max_start: usize = self.rows.len - 1;
+        var tail_h: usize = 0;
+        var i: usize = self.rows.len;
+        while (i > 0) {
+            i -= 1;
+            const rh = measure(self.rows, i, col_widths);
+            if (tail_h + rh <= body_h) {
+                tail_h += rh;
+                max_start = i;
+            } else {
+                break;
+            }
         }
-        if (self.selected < self.scroll_offset) {
-            self.scroll_offset = self.selected;
-        } else if (self.selected >= self.scroll_offset + visible_rows) {
-            self.scroll_offset = self.selected - visible_rows + 1;
+
+        // 2. Clamp scroll_offset to [0..max_start] and ensure selected is visible
+        const sel = @min(self.selected, self.rows.len - 1);
+        var start = @min(self.scroll_offset, max_start);
+        if (sel < start) {
+            start = sel;
+        } else {
+            var vis_h: usize = 0;
+            var r: usize = start;
+            while (r <= sel) : (r += 1) {
+                vis_h += measure(self.rows, r, col_widths);
+            }
+            while (vis_h > body_h and start < sel) {
+                vis_h -= measure(self.rows, start, col_widths);
+                start += 1;
+            }
         }
+
+        return start;
     }
 
     /// Update viewport body row height (call on init/resize so scrolling matches the real pane height).
@@ -216,7 +271,7 @@ pub const Table = struct {
         if (y < hdr) return null;
 
         const body_y: usize = y - hdr;
-        const start = self.effectiveScrollStart();
+        const start = self.resolveScrollStart(width, self.page_size);
 
         if (width == 0 or !self.wrap_cells) {
             const idx = start + body_y;
@@ -246,15 +301,6 @@ pub const Table = struct {
             cur_y += rh;
         }
         return null;
-    }
-
-    fn effectiveScrollStart(self: *const Table) usize {
-        if (self.rows.len == 0) return 0;
-        var start = @min(self.scroll_offset, self.rows.len - 1);
-        if (self.selected < start) {
-            start = self.selected;
-        }
-        return start;
     }
 
     const DividerKind = enum {
@@ -642,10 +688,7 @@ pub const Table = struct {
 
         // 2. Data rows with per-cell word wrapping and continuous │ column dividers
         const body_h: usize = size.h - cur_y;
-        var start = self.effectiveScrollStart();
-        if (body_h > 0 and self.selected >= start + body_h) {
-            start = self.selected - body_h + 1;
-        }
+        const start = self.resolveScrollStart(size.w, body_h);
 
         // Reusable slice of wrapped lines per column for each row
         const wrapped_cols = try allocator.alloc([]const []const u8, self.columns.len);
@@ -920,5 +963,44 @@ test "Table headerless mode and layout HitMap integration" {
     try std.testing.expectEqual(@as(usize, 1), res.widget_positions.len);
     try std.testing.expectEqual(@as(u16, 2), res.widget_positions[0].bounds.x);
     try std.testing.expectEqual(@as(u16, 3), res.widget_positions[0].bounds.y);
+}
+
+test "Table wrapped multi-line rows scroll into view and clamp at bottom" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const cols = [_]Column{
+        .{ .header = "Name", .width = .{ .fixed = 6 } },
+        .{ .header = "Description", .width = .{ .grow = 1 } },
+    };
+    const r0 = [_][]const u8{ "Row0", "alpha beta gamma delta" };
+    const r1 = [_][]const u8{ "Row1", "alpha beta gamma delta" };
+    const r2 = [_][]const u8{ "Row2", "alpha beta gamma delta" };
+    const r3 = [_][]const u8{ "Row3", "alpha beta gamma delta" };
+    const r4 = [_][]const u8{ "Row4", "alpha beta gamma delta" };
+    const r5 = [_][]const u8{ "Row5", "alpha beta gamma delta" };
+    const rows = [_][]const []const u8{ &r0, &r1, &r2, &r3, &r4, &r5 };
+
+    // Width 21 -> Name(6) + " │ "(3) + Description(12) -> each row wraps to 2 lines (12 total lines)
+    // Height 8 -> 2 header lines + 6 body lines -> fits 3 wrapped rows at a time!
+    var t = Table.init(&cols, &rows, .{ .wrap_cells = true });
+    t.setViewportSize(.{ .w = 21, .h = 8 });
+    try std.testing.expectEqual(@as(usize, 0), t.scroll_offset);
+
+    // Move down to row 3 (4th row -> exceeds 6 body lines) -> must scroll!
+    for (0..3) |_| _ = t.handleKey(.down);
+    try std.testing.expectEqual(@as(usize, 3), t.selected);
+    try std.testing.expect(t.scroll_offset > 0);
+
+    // Move to bottom row 5 -> scroll_offset should show rows 3..5 (3 rows x 2 lines = 6 lines)
+    _ = t.handleKey(.end);
+    try std.testing.expectEqual(@as(usize, 5), t.selected);
+    try std.testing.expectEqual(@as(usize, 3), t.scroll_offset);
+
+    // Trying to scroll down further at the bottom stays pinned at bottom
+    _ = t.handleKey(.down);
+    _ = t.handleKey(.down);
+    try std.testing.expectEqual(@as(usize, 5), t.selected);
+    try std.testing.expectEqual(@as(usize, 3), t.scroll_offset);
 }
 
