@@ -1,0 +1,289 @@
+//! Pure 24-bit RGB color and multi-stop gradient ramp utilities.
+//!
+//! Zero heap allocations: all built-in palettes are backed by static stop slices.
+
+const std = @import("std");
+const render_commands = @import("render_commands.zig");
+
+/// 24-bit sRGB color.
+pub const Rgb = struct {
+    r: u8,
+    g: u8,
+    b: u8,
+
+    /// Unpack a 24-bit `0x00RRGGBB` integer into an `Rgb` struct.
+    pub fn fromHex(hex: u32) Rgb {
+        return .{
+            .r = @truncate((hex >> 16) & 0xFF),
+            .g = @truncate((hex >> 8) & 0xFF),
+            .b = @truncate(hex & 0xFF),
+        };
+    }
+
+    /// Pack into a 24-bit `0x00RRGGBB` integer.
+    pub fn toHex(self: Rgb) u32 {
+        return (@as(u32, self.r) << 16) | (@as(u32, self.g) << 8) | @as(u32, self.b);
+    }
+
+    /// Pack into a 32-bit `0xRRGGBBAA` integer (matching `thermite.Sprite` pixel format).
+    pub fn toRgba(self: Rgb, a: u8) u32 {
+        return (@as(u32, self.r) << 24) |
+            (@as(u32, self.g) << 16) |
+            (@as(u32, self.b) << 8) |
+            @as(u32, a);
+    }
+
+    /// Convert to a `render_commands.StyleColor` 24-bit RGB variant.
+    pub fn toStyleColor(self: Rgb) render_commands.StyleColor {
+        return .{ .rgb = self.toHex() };
+    }
+};
+
+/// Linearly interpolate between two `Rgb` colors. Input `t` is clamped to `[0, 1]`.
+pub fn lerpRgb(a: Rgb, b: Rgb, t: f32) Rgb {
+    const clamped = if (std.math.isNan(t)) @as(f32, 0.0) else std.math.clamp(t, 0.0, 1.0);
+    return .{
+        .r = lerpChannel(a.r, b.r, clamped),
+        .g = lerpChannel(a.g, b.g, clamped),
+        .b = lerpChannel(a.b, b.b, clamped),
+    };
+}
+
+fn lerpChannel(a: u8, b: u8, t: f32) u8 {
+    const af: f32 = @floatFromInt(a);
+    const bf: f32 = @floatFromInt(b);
+    const v = @round(af + (bf - af) * t);
+    return @intFromFloat(std.math.clamp(v, 0.0, 255.0));
+}
+
+/// Multi-stop color gradient evaluated over normalized `t` in `[0, 1]`.
+pub const Gradient = struct {
+    stops: []const Rgb,
+
+    /// Sample the gradient at normalized position `t` (clamped to `[0, 1]`).
+    /// Safe on 0 stops (returns black) and 1 stop (returns that stop).
+    pub fn sample(self: Gradient, t: f32) Rgb {
+        if (self.stops.len == 0) return .{ .r = 0, .g = 0, .b = 0 };
+        if (self.stops.len == 1) return self.stops[0];
+
+        const clamped = if (std.math.isNan(t)) @as(f32, 0.0) else std.math.clamp(t, 0.0, 1.0);
+        if (clamped <= 0.0) return self.stops[0];
+        if (clamped >= 1.0) return self.stops[self.stops.len - 1];
+
+        const last_idx = self.stops.len - 1;
+        const scaled = clamped * @as(f32, @floatFromInt(last_idx));
+        const idx: usize = @intFromFloat(@floor(scaled));
+        if (idx >= last_idx) return self.stops[last_idx];
+
+        const local_t = scaled - @as(f32, @floatFromInt(idx));
+        return lerpRgb(self.stops[idx], self.stops[idx + 1], local_t);
+    }
+
+    /// Sample the gradient at `t` and return a packed `0x00RRGGBB` hex value.
+    pub fn sampleHex(self: Gradient, t: f32) u32 {
+        return self.sample(t).toHex();
+    }
+};
+
+/// Curated built-in color palettes.
+pub const Palette = enum {
+    phosphor,
+    inferno,
+    plasma,
+    cyberpunk,
+    ocean,
+    monochrome,
+
+    const phosphor_stops = [_]Rgb{
+        Rgb.fromHex(0x04140A),
+        Rgb.fromHex(0x0A3D1F),
+        Rgb.fromHex(0x1CE06B),
+        Rgb.fromHex(0x7BFFB2),
+        Rgb.fromHex(0xE8FFF0),
+    };
+
+    const inferno_stops = [_]Rgb{
+        Rgb.fromHex(0x000004),
+        Rgb.fromHex(0x420A68),
+        Rgb.fromHex(0x932667),
+        Rgb.fromHex(0xDD513A),
+        Rgb.fromHex(0xFCA50A),
+        Rgb.fromHex(0xFCFFA4),
+    };
+
+    const plasma_stops = [_]Rgb{
+        Rgb.fromHex(0x0D0887),
+        Rgb.fromHex(0x6A00A8),
+        Rgb.fromHex(0xB12A90),
+        Rgb.fromHex(0xE16462),
+        Rgb.fromHex(0xFCA636),
+        Rgb.fromHex(0xF0F921),
+    };
+
+    const cyberpunk_stops = [_]Rgb{
+        Rgb.fromHex(0x0D0221),
+        Rgb.fromHex(0x541388),
+        Rgb.fromHex(0xD90368),
+        Rgb.fromHex(0xFF2E93),
+        Rgb.fromHex(0x00F5D4),
+    };
+
+    const ocean_stops = [_]Rgb{
+        Rgb.fromHex(0x03045E),
+        Rgb.fromHex(0x0077B6),
+        Rgb.fromHex(0x00B4D8),
+        Rgb.fromHex(0x90E0EF),
+        Rgb.fromHex(0xCAF0F8),
+    };
+
+    const monochrome_stops = [_]Rgb{
+        Rgb.fromHex(0x000000),
+        Rgb.fromHex(0x404040),
+        Rgb.fromHex(0x808080),
+        Rgb.fromHex(0xC0C0C0),
+        Rgb.fromHex(0xFFFFFF),
+    };
+
+    /// Return the multi-stop `Gradient` for this palette.
+    pub fn gradient(self: Palette) Gradient {
+        return switch (self) {
+            .phosphor => .{ .stops = &phosphor_stops },
+            .inferno => .{ .stops = &inferno_stops },
+            .plasma => .{ .stops = &plasma_stops },
+            .cyberpunk => .{ .stops = &cyberpunk_stops },
+            .ocean => .{ .stops = &ocean_stops },
+            .monochrome => .{ .stops = &monochrome_stops },
+        };
+    }
+
+    /// Human-readable display name for this palette.
+    pub fn name(self: Palette) []const u8 {
+        return switch (self) {
+            .phosphor => "Phosphor",
+            .inferno => "Inferno",
+            .plasma => "Plasma",
+            .cyberpunk => "Cyberpunk",
+            .ocean => "Ocean",
+            .monochrome => "Monochrome",
+        };
+    }
+
+    /// Cycle to the next palette (wraps around).
+    pub fn next(self: Palette) Palette {
+        return switch (self) {
+            .phosphor => .inferno,
+            .inferno => .plasma,
+            .plasma => .cyberpunk,
+            .cyberpunk => .ocean,
+            .ocean => .monochrome,
+            .monochrome => .phosphor,
+        };
+    }
+
+    /// Cycle to the previous palette (wraps around).
+    pub fn prev(self: Palette) Palette {
+        return switch (self) {
+            .phosphor => .monochrome,
+            .inferno => .phosphor,
+            .plasma => .inferno,
+            .cyberpunk => .plasma,
+            .ocean => .cyberpunk,
+            .monochrome => .ocean,
+        };
+    }
+};
+
+// =============================================================================
+// Unit Tests
+// =============================================================================
+
+test "Rgb hex, rgba, and StyleColor conversions" {
+    const c = Rgb.fromHex(0x12AB34);
+    try std.testing.expectEqual(@as(u8, 0x12), c.r);
+    try std.testing.expectEqual(@as(u8, 0xAB), c.g);
+    try std.testing.expectEqual(@as(u8, 0x34), c.b);
+    try std.testing.expectEqual(@as(u32, 0x12AB34), c.toHex());
+    try std.testing.expectEqual(@as(u32, 0x12AB34FF), c.toRgba(0xFF));
+    try std.testing.expectEqual(@as(u32, 0x12AB3480), c.toRgba(0x80));
+
+    const sc = c.toStyleColor();
+    try std.testing.expectEqual(render_commands.StyleColor{ .rgb = 0x12AB34 }, sc);
+    try std.testing.expectEqual(@as(u32, 0x12AB34), sc.toU32());
+}
+
+test "lerpRgb endpoints, midpoint, and clamping" {
+    const black = Rgb.fromHex(0x000000);
+    const white = Rgb.fromHex(0xFFFFFF);
+    const red = Rgb.fromHex(0xFF0000);
+    const blue = Rgb.fromHex(0x0000FF);
+
+    try std.testing.expectEqual(black, lerpRgb(black, white, 0.0));
+    try std.testing.expectEqual(black, lerpRgb(black, white, -0.5));
+    try std.testing.expectEqual(white, lerpRgb(black, white, 1.0));
+    try std.testing.expectEqual(white, lerpRgb(black, white, 2.0));
+    try std.testing.expectEqual(black, lerpRgb(black, white, std.math.nan(f32)));
+
+    const mid = lerpRgb(red, blue, 0.5);
+    try std.testing.expectEqual(@as(u8, 128), mid.r);
+    try std.testing.expectEqual(@as(u8, 0), mid.g);
+    try std.testing.expectEqual(@as(u8, 128), mid.b);
+}
+
+test "Gradient sampling with 0, 1, and multiple stops" {
+    // 0 stops -> black
+    const empty: Gradient = .{ .stops = &.{} };
+    try std.testing.expectEqual(Rgb{ .r = 0, .g = 0, .b = 0 }, empty.sample(0.5));
+    try std.testing.expectEqual(@as(u32, 0x000000), empty.sampleHex(0.5));
+
+    // 1 stop -> constant color
+    const single_stops = [_]Rgb{Rgb.fromHex(0x112233)};
+    const single: Gradient = .{ .stops = &single_stops };
+    try std.testing.expectEqual(@as(u32, 0x112233), single.sampleHex(0.0));
+    try std.testing.expectEqual(@as(u32, 0x112233), single.sampleHex(0.5));
+    try std.testing.expectEqual(@as(u32, 0x112233), single.sampleHex(1.0));
+
+    // 3 stops: red -> green -> blue
+    const rgb_stops = [_]Rgb{
+        Rgb.fromHex(0xFF0000),
+        Rgb.fromHex(0x00FF00),
+        Rgb.fromHex(0x0000FF),
+    };
+    const grad: Gradient = .{ .stops = &rgb_stops };
+    try std.testing.expectEqual(@as(u32, 0xFF0000), grad.sampleHex(-0.2));
+    try std.testing.expectEqual(@as(u32, 0xFF0000), grad.sampleHex(0.0));
+    try std.testing.expectEqual(@as(u32, 0x808000), grad.sampleHex(0.25));
+    try std.testing.expectEqual(@as(u32, 0x00FF00), grad.sampleHex(0.5));
+    try std.testing.expectEqual(@as(u32, 0x008080), grad.sampleHex(0.75));
+    try std.testing.expectEqual(@as(u32, 0x0000FF), grad.sampleHex(1.0));
+    try std.testing.expectEqual(@as(u32, 0x0000FF), grad.sampleHex(1.5));
+}
+
+test "Palette gradients, names, and cycling" {
+    const all = [_]Palette{
+        .phosphor,
+        .inferno,
+        .plasma,
+        .cyberpunk,
+        .ocean,
+        .monochrome,
+    };
+
+    for (all) |p| {
+        const g = p.gradient();
+        try std.testing.expect(g.stops.len >= 2);
+        try std.testing.expect(p.name().len > 0);
+        // Endpoints match first and last stops
+        try std.testing.expectEqual(g.stops[0], g.sample(0.0));
+        try std.testing.expectEqual(g.stops[g.stops.len - 1], g.sample(1.0));
+        // next().prev() and prev().next() round-trip
+        try std.testing.expectEqual(p, p.next().prev());
+        try std.testing.expectEqual(p, p.prev().next());
+    }
+
+    // Full wrap-around cycle
+    var cur: Palette = .phosphor;
+    for (0..all.len) |_| {
+        cur = cur.next();
+    }
+    try std.testing.expectEqual(Palette.phosphor, cur);
+}
