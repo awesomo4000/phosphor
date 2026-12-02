@@ -376,6 +376,8 @@ pub fn main(init: std.process.Init) !void {
     var zon_buf: [65536]u8 = undefined;
     var input_buf: [64]thermite.InputEvent = undefined;
     var last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
+    var last_scroll_ms: i64 = 0;
+    const SCROLL_MIN_INTERVAL_MS: i64 = 75;
     var reload_flash_frames: u16 = 0;
     var needs_render: bool = true;
     var last_building: bool = false;
@@ -457,10 +459,33 @@ pub fn main(init: std.process.Init) !void {
             if (guest.api.on_event(guest.state, &rev_ev) != 0) break;
         }
 
-        // 5. Drain input events (intercept F7/F8/F9 for Stage 3 Time-Travel Debugging)
+        // 5. Drain input events (intercept F7/F8/F9 for Stage 3 Time-Travel Debugging,
+        //    coalesce consecutive mouse moves/drags & trackpad scroll bursts just like App)
         const events = queue.drain(&input_buf);
         if (events.len > 0) needs_render = true;
-        for (events) |ev| {
+        var scroll_net: i32 = 0;
+        var last_scroll_ev: ?thermite.MouseEvent = null;
+
+        for (events, 0..) |ev, ev_idx| {
+            if (ev == .mouse) {
+                if (ev.mouse.kind == .move or ev.mouse.kind == .drag) {
+                    if (ev_idx + 1 < events.len) {
+                        const next_ev = events[ev_idx + 1];
+                        if (next_ev == .mouse and next_ev.mouse.kind == ev.mouse.kind) {
+                            continue;
+                        }
+                    }
+                } else if (ev.mouse.kind == .scroll) {
+                    if (ev.mouse.button == .wheel_up) {
+                        scroll_net += 1;
+                        last_scroll_ev = ev.mouse;
+                    } else if (ev.mouse.button == .wheel_down) {
+                        scroll_net -= 1;
+                        last_scroll_ev = ev.mouse;
+                    }
+                    continue;
+                }
+            }
             switch (ev) {
                 .key => |k| {
                     if (k == .f and k.f == 7) {
@@ -504,7 +529,7 @@ pub fn main(init: std.process.Init) !void {
                     if (time_travel_cursor != null and m.kind == .move) continue;
                     const hev = HostEvent.fromMouse(m);
                     // Record state-changing mouse events (skip noisy hover moves and standalone releases)
-                    if (m.kind == .press or m.kind == .scroll or m.kind == .drag) {
+                    if (m.kind == .press or m.kind == .drag) {
                         if (time_travel_cursor) |cur| {
                             event_log.shrinkRetainingCapacity(@min(cur, event_log.items.len));
                             time_travel_cursor = null;
@@ -513,6 +538,25 @@ pub fn main(init: std.process.Init) !void {
                     }
                     if (guest.api.on_event(guest.state, &hev) != 0) return;
                 },
+            }
+        }
+
+        // Emit at most one net-direction scroll step per cadence window (75ms)
+        if (scroll_net != 0) {
+            if (last_scroll_ev) |base_ev| {
+                const scroll_now = Io.Timestamp.now(io, .awake).toMilliseconds();
+                if (scroll_now - last_scroll_ms >= SCROLL_MIN_INTERVAL_MS) {
+                    last_scroll_ms = scroll_now;
+                    var coalesced = base_ev;
+                    coalesced.button = if (scroll_net > 0) .wheel_up else .wheel_down;
+                    const hev = HostEvent.fromMouse(coalesced);
+                    if (time_travel_cursor) |cur| {
+                        event_log.shrinkRetainingCapacity(@min(cur, event_log.items.len));
+                        time_travel_cursor = null;
+                    }
+                    event_log.append(gpa, hev) catch {};
+                    if (guest.api.on_event(guest.state, &hev) != 0) return;
+                }
             }
         }
 

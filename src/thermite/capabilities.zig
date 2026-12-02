@@ -56,6 +56,7 @@ pub const Capabilities = struct {
         wezterm,
         alacritty,
         ghostty,
+        dirt,
         // Windows terminals
         windows_terminal,
         conpty,
@@ -150,6 +151,13 @@ pub fn detectFromEnv(io: Io, env: *const Environ.Map) Capabilities {
             caps.synchronized_output = true;
             caps.hyperlinks = true;
             return caps;
+        } else if (std.mem.eql(u8, prog, "dirt")) {
+            caps.terminal = .dirt;
+            caps.color = .truecolor;
+            caps.kitty_keyboard = true;
+            caps.synchronized_output = true;
+            caps.hyperlinks = true;
+            return caps;
         }
     }
 
@@ -229,8 +237,16 @@ pub fn detectFromEnv(io: Io, env: *const Environ.Map) Capabilities {
             }
         }
 
-        // Detect xterm
-        if (std.mem.startsWith(u8, term, "xterm")) {
+        // Detect xterm-ghostty (libghostty terminals that don't set TERM_PROGRAM=ghostty)
+        if (std.mem.eql(u8, term, "xterm-ghostty")) {
+            if (caps.terminal == .unknown) {
+                caps.terminal = .ghostty;
+            }
+            caps.color = .truecolor;
+            caps.synchronized_output = true;
+            caps.kitty_keyboard = true;
+            caps.hyperlinks = true;
+        } else if (std.mem.startsWith(u8, term, "xterm")) {
             if (caps.terminal == .unknown) {
                 caps.terminal = .xterm;
             }
