@@ -68,7 +68,7 @@ const palette_commands = [_]Command{
     .{ .id = "open_modal", .label = "Open Modal Dialog", .hint = "m" },
     .{ .id = "cycle_align", .label = "Cycle Reader Paragraph Alignment", .hint = "a" },
     .{ .id = "next_theme", .label = "Next Theme", .hint = "↓" },
-    .{ .id = "boost", .label = "Boost Charge +10%", .hint = "=" },
+    .{ .id = "boost", .label = "Boost Meter Speed +10%", .hint = "=" },
     .{ .id = "reset", .label = "Reset Demo State", .hint = "Reset" },
     .{ .id = "toggle_help", .label = "Toggle Expanded Keybindings", .hint = "?" },
     .{ .id = "quit", .label = "Quit Showcase", .hint = "q" },
@@ -760,11 +760,11 @@ pub const Model = struct {
                 .placeholder = "Click here or press Tab to type (supports horizontal scroll & paste)...",
                 .focused = false,
             }),
-            .boost_btn = Button.init("+10% Charge", .{}),
+            .boost_btn = Button.init("+10% Speed", .{}),
             .paste_btn = Button.init("Paste Sample", .{}),
             .reset_btn = Button.init("Clear", .{}),
             .modal_btn = Button.init("Open Modal", .{}),
-            .modal_boost_btn = Button.init("+10% Charge", .{}),
+            .modal_boost_btn = Button.init("+10% Speed", .{}),
             .modal_close_btn = Button.init("Close", .{}),
             .list = List.init(&theme_names, .{
                 .page_size = 8,
@@ -789,7 +789,7 @@ pub const Model = struct {
             }) catch @panic("finder init failed"),
             .progress = ProgressBar.init(.{
                 .ratio = 0.35,
-                .label = "Phosphor Charge ",
+                .label = "Meter Speed     ",
                 .filled_char = "━",
                 .empty_char = "─",
             }),
@@ -842,6 +842,11 @@ pub const Model = struct {
     pub fn currentTheme(self: *const Model) Theme {
         const idx = @min(self.list.selected, themes.len - 1);
         return themes[idx];
+    }
+
+    /// Maps `progress.ratio` (0.0..1.0) to a live animation speed multiplier (0.2x..4.0x).
+    pub fn meterSpeedMultiplier(self: *const Model) f32 {
+        return 0.2 + self.progress.clampedRatio() * 3.8;
     }
 
     fn applyTheme(self: *Model) void {
@@ -1105,9 +1110,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             model.finder.setViewportHeight(@max(inner_h -| 3, 1));
         },
         .tick => |dt| {
-            model.anim_accum += dt;
-            if (model.anim_accum >= 0.10) {
-                model.anim_accum = 0.0;
+            model.anim_accum += dt * model.meterSpeedMultiplier();
+            var steps: u8 = 0;
+            while (model.anim_accum >= 0.10 and steps < 4) : (steps += 1) {
+                model.anim_accum -= 0.10;
                 model.spinner.tick();
                 model.spinner_dots.tick();
                 model.spinner_arc.tick();
@@ -1126,6 +1132,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.meter_pool.setRatio(if (next_pool > 1.0) 0.0 else next_pool);
                 }
             }
+            if (model.anim_accum >= 0.10) model.anim_accum = 0.0;
         },
         .boost_progress => {
             model.click_count += 1;
@@ -1878,10 +1885,17 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
         .title_style = .{ .fg = .{ .rgb = th.accent } },
     });
 
+    const speed = model.meterSpeedMultiplier();
+    const meters_title = std.fmt.allocPrint(
+        ui.ally,
+        "Progress Meters ({s} · {d:.1}x)",
+        .{ if (model.meters_paused) "Paused" else "Live", speed },
+    ) catch "Progress Meters";
+
     const pause_label = if (model.meters_paused)
-        "Space: resume live meters  ·  =/+/- or Up/Down or Wheel: adjust Charge"
+        "Space: resume live meters  ·  =/+/- or Up/Down or Wheel: adjust Meter Speed (0.2x..4.0x)"
     else
-        "Space: pause live meters  ·  =/+/- or Up/Down or Wheel: adjust Charge";
+        "Space: pause live meters   ·  =/+/- or Up/Down or Wheel: adjust Meter Speed (0.2x..4.0x)";
 
     const meters_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
     meters_inner.* = ui.vbox(.{
@@ -1896,7 +1910,7 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
     const meters_box = ui.ally.create(Box) catch @panic("OOM");
     meters_box.* = Box.init(meters_inner, .{
         .border = .rounded,
-        .title = if (model.meters_paused) "Progress Meters (Paused)" else "Progress Meters (Live)",
+        .title = meters_title,
         .padding = Padding.xy(1, 1),
         .style = .{ .fg = .{ .rgb = th.border } },
         .title_style = .{ .fg = .{ .rgb = th.secondary } },
@@ -2005,16 +2019,29 @@ test "widgets_demo: HitMap mouse routing, word-wrap reflow, sizer drag" {
     try std.testing.expectEqual(@as(usize, 1), t.model.list.selected);
     try std.testing.expect(t.containsText("Preview · Amber Phosphor"));
 
-    // Switch to Progress tab (tab 6, index 5), tick spinners & live meters, and pause via Space
+    // Switch to Progress tab (tab 6, index 5), tick spinners & live meters, verify Meter Speed scales rate, and pause via Space
     try t.sendKey(.{ .char = '6' });
     try std.testing.expectEqual(@as(usize, 5), t.model.tabs.active);
     try std.testing.expect(t.containsText("Spinners Gallery"));
     try std.testing.expect(t.containsText("Progress Meters"));
+    try std.testing.expect(t.containsText("Meter Speed"));
+
+    // Slow speed (0%) vs turbo speed (100%) visibly scales meter advance per tick
+    t.model.progress.setRatio(0.0);
+    t.model.anim_accum = 0.0;
+    const beam_slow_start = t.model.meter_beam.ratio;
+    try t.tick(0.10);
+    const slow_delta = t.model.meter_beam.ratio - beam_slow_start;
+
+    t.model.progress.setRatio(1.0);
+    t.model.anim_accum = 0.0;
     const frame_before = t.model.spinner.frame;
-    const beam_before = t.model.meter_beam.ratio;
-    try t.tick(0.12);
+    const beam_fast_start = t.model.meter_beam.ratio;
+    try t.tick(0.10);
+    const fast_delta = t.model.meter_beam.ratio - beam_fast_start;
     try std.testing.expect(t.model.spinner.frame != frame_before);
-    try std.testing.expect(t.model.meter_beam.ratio != beam_before);
+    try std.testing.expect(fast_delta > slow_delta);
+
     try t.sendKey(.{ .char = ' ' });
     try std.testing.expect(t.model.meters_paused);
     const beam_paused = t.model.meter_beam.ratio;
