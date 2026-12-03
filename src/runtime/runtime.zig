@@ -1,4 +1,5 @@
 const std = @import("std");
+const thermite = @import("thermite");
 const Allocator = std.mem.Allocator;
 const Queue = @import("queue.zig").Queue;
 const input_mod = @import("input.zig");
@@ -63,10 +64,10 @@ pub const TimeSource = union(enum) {
 /// The runtime - manages queue, threads, and main loop
 ///
 /// Type parameters:
-/// - Msg: The application's message type (must have .key: Key field for keyboard input)
+/// - Msg: The application's message type (optional `.key: Key` and `.resize: Size` fields)
 pub fn Runtime(comptime Msg: type) type {
-    // Check if Msg has a .key field that takes Key
-    const has_key_field = @hasField(Msg, "key");
+    const has_key_field = if (@hasField(Msg, "key")) @FieldType(Msg, "key") == Key else false;
+    const has_resize_field = if (@hasField(Msg, "resize")) @FieldType(Msg, "resize") == Size else false;
 
     return struct {
         const Self = @This();
@@ -77,6 +78,8 @@ pub fn Runtime(comptime Msg: type) type {
         config: Config,
         time: TimeSource,
         frame: u64 = 0,
+        rendered_frames: u64 = 0,
+        last_view: ?ViewResult = null,
         size: Size,
         running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
@@ -149,9 +152,12 @@ pub fn Runtime(comptime Msg: type) type {
             self.frame += 1;
         }
 
-        /// Resize terminal
+        /// Resize terminal and enqueue a `.resize` message when `Msg` supports it
         pub fn resize(self: *Self, new_size: Size) void {
             self.size = new_size;
+            if (has_resize_field) {
+                self.send(@unionInit(Msg, "resize", new_size));
+            }
         }
 
         /// Check if running
@@ -184,38 +190,26 @@ pub fn Runtime(comptime Msg: type) type {
         }
 
         /// Run the main loop with user-provided functions
-        /// This is the core runtime loop: drain → update → view → render
+        /// This is the core runtime loop: drain → update → view
         pub fn run(
             self: *Self,
             model: anytype,
-            comptime UpdateFn: fn (*@TypeOf(model.*), Msg, Context) Effect,
-            comptime ViewFn: fn (*@TypeOf(model.*)) ViewResult,
+            comptime UpdateFn: fn (*@TypeOf(model.*), Msg, Context) Effect(Msg),
+            comptime ViewFn: fn (*const @TypeOf(model.*), Context) ViewResult,
         ) !void {
             try self.start();
             defer self.stop();
 
-            var msg_buf: [256]Msg = undefined;
-
             while (self.isRunning()) {
-                const ctx = self.context();
+                const frame_start_ms = self.time.now();
 
-                // Drain and process messages
-                const messages = self.drainMessages(&msg_buf);
-                for (messages) |msg| {
-                    const effect = UpdateFn(model, msg, ctx);
-                    try self.processEffect(effect);
-                }
+                const should_continue = try self.stepWithView(model, UpdateFn, ViewFn);
+                if (!should_continue) break;
 
-                // Render
-                const view_result = ViewFn(model);
-                _ = view_result; // TODO: actually render
-
-                self.nextFrame();
-
-                // Frame pacing
-                if (self.config.target_fps > 0) {
+                // Frame pacing (real-time terminal mode only)
+                if (!self.config.headless and self.config.target_fps > 0) {
                     const frame_time_ms: i64 = @divFloor(1000, self.config.target_fps);
-                    const elapsed = self.time.now() - ctx.time_ms;
+                    const elapsed = self.time.now() - frame_start_ms;
                     if (elapsed < frame_time_ms) {
                         self.io.sleep(.fromMilliseconds(frame_time_ms - elapsed), .awake) catch {};
                     }
@@ -223,38 +217,83 @@ pub fn Runtime(comptime Msg: type) type {
             }
         }
 
-        /// Run a single step of the runtime (for testing)
+        /// Run a single step of the runtime without a view callback (for testing)
         /// Returns true if should continue, false if quit
         pub fn step(
             self: *Self,
             model: anytype,
-            comptime UpdateFn: fn (*@TypeOf(model.*), Msg, Context) Effect,
+            comptime UpdateFn: fn (*@TypeOf(model.*), Msg, Context) Effect(Msg),
         ) !bool {
-            const ctx = self.context();
+            var ctx = self.context();
 
             var msg_buf: [256]Msg = undefined;
             const messages = self.drainMessages(&msg_buf);
 
             for (messages) |msg| {
+                if (has_resize_field and std.meta.activeTag(msg) == .resize) {
+                    self.size = @field(msg, "resize");
+                    ctx.size = self.size;
+                }
                 const effect = UpdateFn(model, msg, ctx);
-                if (effect == .quit) return false;
-                try self.processEffect(effect);
+                if (!self.processEffect(effect)) return false;
             }
 
             self.nextFrame();
             return true;
         }
 
-        fn processEffect(self: *Self, effect: Effect) !void {
+        /// Run a single step of the runtime including the view callback.
+        /// Returns true if should continue, false if quit.
+        pub fn stepWithView(
+            self: *Self,
+            model: anytype,
+            comptime UpdateFn: fn (*@TypeOf(model.*), Msg, Context) Effect(Msg),
+            comptime ViewFn: fn (*const @TypeOf(model.*), Context) ViewResult,
+        ) !bool {
+            var ctx = self.context();
+
+            var msg_buf: [256]Msg = undefined;
+            const messages = self.drainMessages(&msg_buf);
+
+            for (messages) |msg| {
+                if (has_resize_field and std.meta.activeTag(msg) == .resize) {
+                    self.size = @field(msg, "resize");
+                    ctx.size = self.size;
+                }
+                const effect = UpdateFn(model, msg, ctx);
+                if (!self.processEffect(effect)) return false;
+            }
+
+            const view_result = ViewFn(model, ctx);
+            self.last_view = view_result;
+            if (view_result.dirty) {
+                self.rendered_frames += 1;
+            }
+
+            self.nextFrame();
+            return true;
+        }
+
+        fn processEffect(self: *Self, effect: Effect(Msg)) bool {
             switch (effect) {
-                .none => {},
-                .quit => self.running.store(false, .release),
-                .batch => |effects| {
-                    for (effects) |e| {
-                        try self.processEffect(e);
-                    }
+                .none => return true,
+                .quit => {
+                    self.running.store(false, .release);
+                    return false;
                 },
-                // TODO: handle more effects
+                .dispatch => |msg| {
+                    self.send(msg);
+                    return true;
+                },
+                .batch => |effects| {
+                    var should_continue = true;
+                    for (effects) |e| {
+                        if (!self.processEffect(e)) {
+                            should_continue = false;
+                        }
+                    }
+                    return should_continue;
+                },
             }
         }
 
@@ -274,9 +313,19 @@ pub fn Runtime(comptime Msg: type) type {
                             }
                         },
                         .resize => {
-                            // TODO: get new size and send resize message
-                            if (@hasField(Msg, "resize")) {
-                                // Would need to query terminal size here
+                            if (inp.* == .terminal) {
+                                const fd = inp.terminal.getFd();
+                                const new_size: ?Size = if (thermite.terminal.checkResize(fd)) |sz|
+                                    .{ .w = sz.width, .h = sz.height }
+                                else if (thermite.terminal.getCurrentSize(fd)) |sz|
+                                    .{ .w = sz.width, .h = sz.height }
+                                else
+                                    null;
+                                if (new_size) |sz| {
+                                    if (has_resize_field) {
+                                        self.send(@unionInit(Msg, "resize", sz));
+                                    }
+                                }
                             }
                         },
                         .timeout => {},
@@ -290,20 +339,26 @@ pub fn Runtime(comptime Msg: type) type {
     };
 }
 
-/// Effect type - declarative side effects returned from update
-pub const Effect = union(enum) {
-    none,
-    quit,
-    batch: []const Effect,
-    // TODO: More effects
-    // dispatch: Msg,  -- needs to be parameterized
-    // get_time: fn(i64) Msg,
-    // set_timer: struct { ms: u64, msg: Msg },
-};
+/// Declarative side effects returned from update()
+pub fn Effect(comptime Msg: type) type {
+    return union(enum) {
+        const Self = @This();
 
-/// Placeholder for view result
+        none,
+        quit,
+        /// Enqueue a follow-up message onto the runtime queue
+        dispatch: Msg,
+        /// Process multiple effects in order
+        batch: []const Self,
+    };
+}
+
+/// Result returned by a view callback for a single frame
 pub const ViewResult = struct {
-    // TODO: actual view result type
+    /// Whether this frame produced visible changes
+    dirty: bool = true,
+    /// Optional rendered output snapshot (for headless tests or custom renderers)
+    output: ?[]const u8 = null,
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -375,7 +430,7 @@ test "Runtime: step execution" {
     var model = Model{};
 
     const updateFn = struct {
-        fn update(m: *Model, msg: TestMsg, _: Context) Effect {
+        fn update(m: *Model, msg: TestMsg, _: Context) Effect(TestMsg) {
             switch (msg) {
                 .increment => m.count += 1,
                 .quit => return .quit,
@@ -419,4 +474,144 @@ test "Runtime: context snapshot" {
     try std.testing.expectEqual(@as(u64, 42), ctx.frame);
     try std.testing.expectEqual(@as(u32, 120), ctx.size.w);
     try std.testing.expectEqual(@as(u32, 40), ctx.size.h);
+}
+
+test "Runtime: dispatch and batch effects" {
+    const TestMsg = union(enum) {
+        start,
+        add: u32,
+        finish,
+    };
+
+    const Model = struct {
+        total: u32 = 0,
+        finished: bool = false,
+    };
+
+    const batch_effects = [_]Effect(TestMsg){
+        .{ .dispatch = .{ .add = 10 } },
+        .{ .dispatch = .{ .add = 5 } },
+        .{ .dispatch = .finish },
+    };
+
+    const updateFn = struct {
+        fn update(m: *Model, msg: TestMsg, _: Context) Effect(TestMsg) {
+            return switch (msg) {
+                .start => .{ .batch = &batch_effects },
+                .add => |v| blk: {
+                    m.total += v;
+                    break :blk .none;
+                },
+                .finish => blk: {
+                    m.finished = true;
+                    break :blk .quit;
+                },
+            };
+        }
+    }.update;
+
+    var rt = Runtime(TestMsg).init(std.testing.allocator, std.testing.io, .{ .headless = true });
+    defer rt.deinit();
+
+    var model = Model{};
+    rt.send(.start);
+
+    // Step 1 processes .start and enqueues .add(10), .add(5), .finish via .batch/.dispatch
+    try std.testing.expect(try rt.step(&model, updateFn));
+    try std.testing.expectEqual(@as(u32, 0), model.total);
+    try std.testing.expect(rt.hasPendingMessages());
+
+    // Step 2 drains dispatched messages and quits on .finish
+    try std.testing.expect(!(try rt.step(&model, updateFn)));
+    try std.testing.expectEqual(@as(u32, 15), model.total);
+    try std.testing.expect(model.finished);
+}
+
+test "Runtime: resize updates size and enqueues resize message" {
+    const TestMsg = union(enum) {
+        resize: Size,
+    };
+
+    const Model = struct {
+        seen_size: Size = .{ .w = 0, .h = 0 },
+        ctx_size: Size = .{ .w = 0, .h = 0 },
+    };
+
+    const updateFn = struct {
+        fn update(m: *Model, msg: TestMsg, ctx: Context) Effect(TestMsg) {
+            switch (msg) {
+                .resize => |sz| {
+                    m.seen_size = sz;
+                    m.ctx_size = ctx.size;
+                },
+            }
+            return .none;
+        }
+    }.update;
+
+    var rt = Runtime(TestMsg).init(std.testing.allocator, std.testing.io, .{ .headless = true });
+    defer rt.deinit();
+
+    var model = Model{};
+    rt.resize(.{ .w = 132, .h = 43 });
+
+    try std.testing.expectEqual(@as(u32, 132), rt.size.w);
+    try std.testing.expectEqual(@as(u32, 43), rt.size.h);
+
+    try std.testing.expect(try rt.step(&model, updateFn));
+    try std.testing.expectEqual(@as(u32, 132), model.seen_size.w);
+    try std.testing.expectEqual(@as(u32, 43), model.seen_size.h);
+    try std.testing.expectEqual(@as(u32, 132), model.ctx_size.w);
+    try std.testing.expectEqual(@as(u32, 43), model.ctx_size.h);
+}
+
+test "Runtime: headless run loop with view callback" {
+    const TestMsg = union(enum) {
+        step_one,
+        step_two,
+        done,
+    };
+
+    const Model = struct {
+        steps: u32 = 0,
+    };
+
+    const updateFn = struct {
+        fn update(m: *Model, msg: TestMsg, _: Context) Effect(TestMsg) {
+            return switch (msg) {
+                .step_one => blk: {
+                    m.steps += 1;
+                    break :blk .{ .dispatch = .step_two };
+                },
+                .step_two => blk: {
+                    m.steps += 1;
+                    break :blk .{ .dispatch = .done };
+                },
+                .done => .quit,
+            };
+        }
+    }.update;
+
+    const viewFn = struct {
+        fn view(m: *const Model, _: Context) ViewResult {
+            return .{
+                .dirty = m.steps == 1,
+                .output = if (m.steps == 1) "step-1" else "step-2",
+            };
+        }
+    }.view;
+
+    var rt = Runtime(TestMsg).init(std.testing.allocator, std.testing.io, .{ .headless = true });
+    defer rt.deinit();
+
+    var model = Model{};
+    rt.send(.step_one);
+
+    try rt.run(&model, updateFn, viewFn);
+
+    try std.testing.expect(!rt.isRunning());
+    try std.testing.expectEqual(@as(u32, 2), model.steps);
+    try std.testing.expectEqual(@as(u64, 2), rt.frame);
+    try std.testing.expectEqual(@as(u64, 1), rt.rendered_frames);
+    try std.testing.expectEqualStrings("step-2", rt.last_view.?.output.?);
 }

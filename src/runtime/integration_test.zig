@@ -4,6 +4,7 @@ const runtime_mod = @import("runtime.zig");
 const Runtime = runtime_mod.Runtime;
 const Context = runtime_mod.Context;
 const Effect = runtime_mod.Effect;
+const ViewResult = runtime_mod.ViewResult;
 const Key = runtime_mod.Key;
 const Size = runtime_mod.Size;
 
@@ -16,6 +17,7 @@ const CounterModel = struct {
     last_key: ?Key = null,
     last_time: i64 = 0,
     last_frame: u64 = 0,
+    size: Size = .{ .w = 80, .h = 24 },
     quit_requested: bool = false,
 };
 
@@ -24,9 +26,15 @@ const CounterMsg = union(enum) {
     resize: Size,
     increment,
     decrement,
+    double_increment,
 };
 
-fn counterUpdate(model: *CounterModel, msg: CounterMsg, ctx: Context) Effect {
+const double_inc_batch = [_]Effect(CounterMsg){
+    .{ .dispatch = .increment },
+    .{ .dispatch = .increment },
+};
+
+fn counterUpdate(model: *CounterModel, msg: CounterMsg, ctx: Context) Effect(CounterMsg) {
     model.last_time = ctx.time_ms;
     model.last_frame = ctx.frame;
 
@@ -53,13 +61,23 @@ fn counterUpdate(model: *CounterModel, msg: CounterMsg, ctx: Context) Effect {
                 else => {},
             }
         },
-        .resize => {},
+        .resize => |sz| {
+            model.size = sz;
+        },
         .increment => model.count += 1,
         .decrement => if (model.count > 0) {
             model.count -= 1;
         },
+        .double_increment => return .{ .batch = &double_inc_batch },
     }
     return .none;
+}
+
+fn counterView(model: *const CounterModel, _: Context) ViewResult {
+    return .{
+        .dirty = true,
+        .output = if (model.count > 0) "nonzero" else "zero",
+    };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -239,4 +257,25 @@ test "integration: sendAll injects multiple messages" {
     _ = try rt.step(&model, counterUpdate);
 
     try std.testing.expectEqual(@as(u32, 5), model.count);
+}
+
+test "integration: resize, batch dispatch, and view callback" {
+    var rt = Runtime(CounterMsg).init(std.testing.allocator, std.testing.io, .{ .headless = true });
+    defer rt.deinit();
+
+    var model = CounterModel{};
+
+    rt.resize(.{ .w = 100, .h = 30 });
+    rt.send(.double_increment);
+
+    try std.testing.expect(try rt.stepWithView(&model, counterUpdate, counterView));
+    try std.testing.expectEqual(@as(u32, 100), model.size.w);
+    try std.testing.expectEqual(@as(u32, 30), model.size.h);
+    try std.testing.expectEqualStrings("zero", rt.last_view.?.output.?);
+
+    // Next step processes the two dispatched .increment messages
+    try std.testing.expect(try rt.stepWithView(&model, counterUpdate, counterView));
+    try std.testing.expectEqual(@as(u32, 2), model.count);
+    try std.testing.expectEqual(@as(u64, 2), rt.rendered_frames);
+    try std.testing.expectEqualStrings("nonzero", rt.last_view.?.output.?);
 }
