@@ -69,8 +69,13 @@ pub const TerminalBackend = backend.TerminalBackend;
 pub const MemoryBackend = backend.MemoryBackend;
 pub const ThermiteBackend = backend.ThermiteBackend;
 
-// Queue-based runtime primitives
+// Queue-based runtime primitives & explicit Elm-style async TaskRunner
 pub const runtime = @import("runtime/root.zig");
+pub const TaskId = runtime.TaskId;
+pub const TaskState = runtime.TaskState;
+pub const CancelToken = runtime.CancelToken;
+pub const TaskContext = runtime.TaskContext;
+pub const TaskRunner = runtime.TaskRunner;
 
 // Layout system (flexbox-style)
 pub const layout = @import("layout.zig");
@@ -138,8 +143,11 @@ pub const fuzzyScore = widgets.fuzzyScore;
 pub const Command = widgets.Command;
 pub const CommandPalette = widgets.CommandPalette;
 
-// Pure Elm-style animation, RGB gradients, and embedded pixel graphics
+// Pure Elm-style animation, widget cell-shaders, RGB gradients, and embedded pixel graphics
 pub const anim = @import("anim.zig");
+pub const fx = @import("fx.zig");
+pub const Fx = fx.Fx;
+pub const FxNode = fx.FxNode;
 pub const gradient = @import("gradient.zig");
 pub const Rgb = gradient.Rgb;
 pub const Gradient = gradient.Gradient;
@@ -150,6 +158,10 @@ pub const Surface = gfx.Surface;
 pub const DepthBuffer = gfx.DepthBuffer;
 pub const Encoder = gfx.Encoder;
 pub const DitherMode = gfx.DitherMode;
+pub const PostConfig = gfx.PostConfig;
+pub const PostBuffer = gfx.PostBuffer;
+pub const PostPreset = gfx.PostPreset;
+pub const PostTint = gfx.PostTint;
 pub const PixelView = gfx.PixelView;
 pub const FractalZoomer = gfx.FractalZoomer;
 pub const FractalKind = gfx.FractalKind;
@@ -166,6 +178,10 @@ pub const BarChart = chart.BarChart;
 pub const Histogram = chart.Histogram;
 pub const Heatmap = chart.Heatmap;
 pub const Candlestick = chart.Candlestick;
+pub const BoxPlot = chart.BoxPlot;
+pub const BoxGroup = chart.BoxGroup;
+pub const Timeline = chart.Timeline;
+pub const TimelineSpan = chart.TimelineSpan;
 pub const Plot = chart.Plot;
 
 // Terminal capabilities detection (re-exported from thermite)
@@ -202,6 +218,7 @@ test {
     _ = render_commands;
     _ = widgets;
     _ = anim;
+    _ = fx;
     _ = gradient;
     _ = gfx;
     _ = chart;

@@ -14,6 +14,8 @@ pub const bar_chart = @import("bar_chart.zig");
 pub const histogram = @import("histogram.zig");
 pub const heatmap = @import("heatmap.zig");
 pub const candlestick = @import("candlestick.zig");
+pub const box_plot = @import("box_plot.zig");
+pub const timeline = @import("timeline.zig");
 pub const plot = @import("plot.zig");
 
 // Core data & scale types
@@ -41,6 +43,12 @@ pub const Heatmap = heatmap.Heatmap;
 pub const HeatmapCellMode = heatmap.Heatmap.CellMode;
 pub const Candlestick = candlestick.Candlestick;
 pub const Candle = candlestick.Candle;
+pub const BoxPlot = box_plot.BoxPlot;
+pub const BoxGroup = box_plot.BoxGroup;
+pub const BoxStats = box_plot.BoxStats;
+pub const BoxOrientation = box_plot.Orientation;
+pub const Timeline = timeline.Timeline;
+pub const TimelineSpan = timeline.TimelineSpan;
 
 // Tier-2 sub-cell pixel plot widget
 pub const Plot = plot.Plot;
@@ -57,5 +65,7 @@ test {
     _ = histogram;
     _ = heatmap;
     _ = candlestick;
+    _ = box_plot;
+    _ = timeline;
     _ = plot;
 }

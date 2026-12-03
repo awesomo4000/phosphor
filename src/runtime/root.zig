@@ -13,6 +13,13 @@
 
 pub const Queue = @import("queue.zig").Queue;
 
+pub const tasks = @import("tasks.zig");
+pub const TaskId = tasks.TaskId;
+pub const TaskState = tasks.TaskState;
+pub const CancelToken = tasks.CancelToken;
+pub const TaskContext = tasks.TaskContext;
+pub const TaskRunner = tasks.TaskRunner;
+
 const runtime_mod = @import("runtime.zig");
 pub const Runtime = runtime_mod.Runtime;
 pub const Context = runtime_mod.Context;
@@ -29,6 +36,7 @@ pub const TerminalInput = input.TerminalInput;
 
 test {
     _ = @import("queue.zig");
+    _ = @import("tasks.zig");
     _ = @import("runtime.zig");
     _ = @import("input.zig");
     _ = @import("integration_test.zig");

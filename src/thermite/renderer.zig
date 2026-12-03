@@ -237,6 +237,14 @@ pub const Renderer = struct {
                         const len = try std.unicode.utf8Encode(@intCast(cell.ch), &buf);
                         try writer.writeAll(buf[0..len]);
                     }
+                    if (cell.combining_len > 0) {
+                        const m_count: usize = @min(cell.combining_len, Cell.MAX_COMBINING);
+                        for (0..m_count) |m| {
+                            var mbuf: [4]u8 = undefined;
+                            const mlen = std.unicode.utf8Encode(@intCast(cell.combining[m]), &mbuf) catch continue;
+                            try writer.writeAll(mbuf[0..mlen]);
+                        }
+                    }
                 }
             }
         }
@@ -423,6 +431,14 @@ pub const Renderer = struct {
                         var buf: [4]u8 = undefined;
                         const len = try std.unicode.utf8Encode(@intCast(cell.ch), &buf);
                         try writer.writeAll(buf[0..len]);
+                    }
+                    if (cell.combining_len > 0) {
+                        const m_count: usize = @min(cell.combining_len, Cell.MAX_COMBINING);
+                        for (0..m_count) |m| {
+                            var mbuf: [4]u8 = undefined;
+                            const mlen = std.unicode.utf8Encode(@intCast(cell.combining[m]), &mbuf) catch continue;
+                            try writer.writeAll(mbuf[0..mlen]);
+                        }
                     }
 
                     // After writing to last column, cursor enters "pending wrap" state.

@@ -25,6 +25,8 @@ pub const StyleColor = render_commands.StyleColor;
 
 /// Single terminal cell passed to cell shaders.
 pub const Cell = struct {
+    pub const MAX_MARKS: usize = 6;
+
     cp: u21 = ' ',
     fg: StyleColor = .default,
     bg: StyleColor = .default,
@@ -32,6 +34,16 @@ pub const Cell = struct {
     dim: bool = false,
     italic: bool = false,
     underline: bool = false,
+    /// Optional Unicode combining diacritical marks (e.g., Zalgo tendrils) attached to `cp`.
+    marks: [MAX_MARKS]u16 = .{ 0, 0, 0, 0, 0, 0 },
+    mark_len: u8 = 0,
+
+    pub fn pushMark(self: *Cell, mark: u16) void {
+        if (self.mark_len < MAX_MARKS) {
+            self.marks[self.mark_len] = mark;
+            self.mark_len += 1;
+        }
+    }
 };
 
 /// Directional sweep axis for directional shaders (`sweep_in`, `decrypt`).
@@ -65,6 +77,7 @@ pub const EffectKind = enum {
     sweep_in,
     glitch,
     pulse,
+    zalgo,
     custom,
 };
 
@@ -122,6 +135,11 @@ pub const Fx = struct {
         return .{ .kind = .pulse, .duration_s = period_s, .elapsed_s = elapsed_s };
     }
 
+    /// Looping wiggling Zalgo combining-mark text effect (from Phosphor's zalgo experiments).
+    pub fn zalgo(period_s: f32, elapsed_s: f32) Fx {
+        return .{ .kind = .zalgo, .duration_s = period_s, .elapsed_s = elapsed_s };
+    }
+
     pub fn custom(fn_ptr: CustomShaderFn, duration_s: f32, elapsed_s: f32) Fx {
         return .{
             .kind = .custom,
@@ -164,9 +182,9 @@ pub const Fx = struct {
         if (self.kind == .none) return 1.0;
         if (!std.math.isFinite(self.elapsed_s)) return 0.0;
         if (!std.math.isFinite(self.duration_s) or self.duration_s <= 0.0) {
-            return if (self.kind == .pulse) 0.0 else 1.0;
+            return if (self.kind == .pulse or self.kind == .zalgo) 0.0 else 1.0;
         }
-        if (self.kind == .pulse) {
+        if (self.kind == .pulse or self.kind == .zalgo) {
             const wrapped = @mod(self.elapsed_s, self.duration_s) / self.duration_s;
             return std.math.clamp(wrapped, 0.0, 1.0);
         }
@@ -176,12 +194,12 @@ pub const Fx = struct {
     /// Returns `true` while the effect needs per-frame ticks/shading.
     /// Non-looping effects return `false` once `elapsed_s >= duration_s` so callers
     /// (e.g. `Modal`, `CommandPalette`) drop to 0% idle CPU when finished.
-    /// `.pulse` loops continuously while `duration_s > 0`.
+    /// `.pulse` and `.zalgo` loop continuously while `duration_s > 0`.
     pub fn isActive(self: Fx) bool {
         if (self.kind == .none) return false;
         if (!std.math.isFinite(self.duration_s) or self.duration_s <= 0.0) return false;
         if (!std.math.isFinite(self.elapsed_s)) return false;
-        if (self.kind == .pulse) return true;
+        if (self.kind == .pulse or self.kind == .zalgo) return true;
         if (self.kind == .custom and self.custom_fn == null) return false;
         return self.elapsed_s < self.duration_s;
     }
@@ -204,6 +222,7 @@ pub const Fx = struct {
             .sweep_in => applySweepIn(cell, ctx, p),
             .glitch => applyGlitch(cell, ctx, p),
             .pulse => applyPulse(cell, ctx, p),
+            .zalgo => applyZalgo(cell, ctx, p),
             .custom => {
                 if (self.custom_fn) |f| {
                     var clamped_ctx = ctx;
@@ -239,6 +258,56 @@ const CIPHER_GLYPHS = [_]u21{
 const GLITCH_GLYPHS = [_]u21{
     '▓', '▒', '░', '▄', '▀', '/', '\\', '╳',
 };
+
+/// Unicode combining diacritical marks extending UPWARD (from Phosphor's zalgo experiments).
+const ZALGO_UP = [_]u16{
+    0x030D, 0x030E, 0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0x0305,
+    0x0306, 0x0307, 0x0308, 0x030A, 0x030B, 0x030C, 0x033D, 0x033E,
+    0x033F, 0x035B,
+};
+
+/// Unicode combining diacritical marks extending DOWNWARD.
+const ZALGO_DOWN = [_]u16{
+    0x0329, 0x0348, 0x0323, 0x0324, 0x0325, 0x0326, 0x0327, 0x0328,
+    0x032C, 0x032D, 0x032E, 0x0330, 0x0331, 0x0332, 0x0333,
+};
+
+/// Unicode combining diacritical marks overlaying THROUGH the glyph.
+const ZALGO_MID = [_]u16{
+    0x0334, 0x0335, 0x0336, 0x0337, 0x0338,
+};
+
+fn applyZalgo(cell: *Cell, ctx: ShaderContext, p: f32) void {
+    // Keep spaces and box-drawing borders crisp so widget frames stay intact while text wiggles.
+    if (cell.cp == ' ' or (cell.cp >= 0x2500 and cell.cp <= 0x257F)) return;
+
+    // 12 wiggle frames per period + traveling sinusoidal wave across columns/rows.
+    const frame_bucket: u64 = @intFromFloat(@floor(p * 12.0));
+    const wave = 0.5 + 0.5 * @sin(p * std.math.tau + @as(f32, @floatFromInt(ctx.x)) * 0.45 - @as(f32, @floatFromInt(ctx.y)) * 0.7);
+    const h = hashCell(ctx.x, ctx.y, ctx.seed ^ (frame_bucket *% 0x9e3779b97f4a7c15));
+
+    // Upward tendrils (1..2 marks modulated by the traveling wiggle wave)
+    const up_count: usize = if (wave > 0.65) 2 else if ((h & 1) == 0) 1 else 0;
+    for (0..up_count) |k| {
+        const mh = hashCell(ctx.x +% @as(u16, @intCast(k * 7)), ctx.y, h ^ 0x1111);
+        cell.pushMark(ZALGO_UP[mh % ZALGO_UP.len]);
+    }
+
+    // Downward tendrils (1..2 marks out of phase with upward marks for organic wiggling)
+    const down_count: usize = if (wave < 0.45) 2 else if (((h >> 2) & 1) == 0) 1 else 0;
+    for (0..down_count) |k| {
+        const mh = hashCell(ctx.x, ctx.y +% @as(u16, @intCast(k * 11 + 3)), h ^ 0x2222);
+        cell.pushMark(ZALGO_DOWN[mh % ZALGO_DOWN.len]);
+    }
+
+    // Occasional strikethrough/overlay mark + subtle accent flicker on peak wave
+    if ((h >> 4) % 5 == 0) {
+        cell.pushMark(ZALGO_MID[(h >> 8) % ZALGO_MID.len]);
+    }
+    if (wave > 0.85 and ctx.accent != .default and ((h >> 12) & 3) == 0) {
+        cell.fg = ctx.accent;
+    }
+}
 
 fn hashCell(x: u16, y: u16, seed: u64) u64 {
     var z: u64 = seed ^
@@ -1012,6 +1081,13 @@ fn emitGridCommands(
                     break :blk @as(usize, 1);
                 };
                 try run_buf.appendSlice(allocator, utf8_tmp[0..n]);
+                if (gc.cell.mark_len > 0) {
+                    const m_count: usize = @min(gc.cell.mark_len, Cell.MAX_MARKS);
+                    for (0..m_count) |m| {
+                        const mn = std.unicode.utf8Encode(@intCast(gc.cell.marks[m]), &utf8_tmp) catch continue;
+                        try run_buf.appendSlice(allocator, utf8_tmp[0..mn]);
+                    }
+                }
             }
 
             if (run_buf.items.len == 0) {
@@ -1474,4 +1550,51 @@ test "sweep_in wipes along all four directions" {
     var bot_hid = orig;
     Fx.sweepIn(.bottom, 1.0, 0.5).applyCell(&bot_hid, .{ .x = 0, .y = 0, .width = 10, .height = 4, .progress = 0.5, .seed = 1, .direction = .bottom });
     try testing.expectEqual(@as(u21, ' '), bot_hid.cp);
+}
+
+test "Fx zalgo wiggles text with combining marks while preserving spaces and box borders" {
+    const testing = std.testing;
+    const z = Fx.zalgo(1.2, 0.25);
+    try testing.expect(z.isActive());
+
+    // Text cell gets combining marks and keeps its base glyph
+    var text_cell = Cell{ .cp = 'P' };
+    z.applyCell(&text_cell, .{ .x = 3, .y = 1, .width = 20, .height = 5, .progress = 0.25, .seed = 42 });
+    try testing.expectEqual(@as(u21, 'P'), text_cell.cp);
+    try testing.expect(text_cell.mark_len > 0);
+    try testing.expect(text_cell.mark_len <= Cell.MAX_MARKS);
+
+    // Spaces and box-drawing borders stay crisp with zero marks
+    var space_cell = Cell{ .cp = ' ' };
+    z.applyCell(&space_cell, .{ .x = 3, .y = 1, .width = 20, .height = 5, .progress = 0.25, .seed = 42 });
+    try testing.expectEqual(@as(u8, 0), space_cell.mark_len);
+
+    var border_cell = Cell{ .cp = '─' };
+    z.applyCell(&border_cell, .{ .x = 3, .y = 0, .width = 20, .height = 5, .progress = 0.25, .seed = 42 });
+    try testing.expectEqual(@as(u8, 0), border_cell.mark_len);
+
+    // Different progress frames produce wiggling variations
+    var frame_b = Cell{ .cp = 'P' };
+    Fx.zalgo(1.2, 0.65).applyCell(&frame_b, .{ .x = 3, .y = 1, .width = 20, .height = 5, .progress = 0.65, .seed = 42 });
+    try testing.expect(frame_b.mark_len > 0);
+    try testing.expect(!std.mem.eql(u16, text_cell.marks[0..text_cell.mark_len], frame_b.marks[0..frame_b.mark_len]));
+
+    // End-to-end FxNode emission produces valid UTF-8 with zero leaks
+    const child = LayoutNode.text("THE VOID CONSUMES");
+    var fx_node = FxNode.init(child, z);
+    const cmds = try fx_node.localWidget().view(.{ .w = 20, .h = 2 }, testing.allocator);
+    defer {
+        for (cmds) |cmd| {
+            if (cmd == .draw_text) testing.allocator.free(cmd.draw_text.text);
+        }
+        testing.allocator.free(cmds);
+    }
+    var found_combining = false;
+    for (cmds) |cmd| {
+        if (cmd == .draw_text) {
+            try testing.expect(std.unicode.utf8ValidateSlice(cmd.draw_text.text));
+            if (cmd.draw_text.text.len > "THE VOID CONSUMES".len) found_combining = true;
+        }
+    }
+    try testing.expect(found_combining);
 }

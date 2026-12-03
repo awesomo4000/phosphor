@@ -12,6 +12,7 @@ const Allocator = std.mem.Allocator;
 
 const surface_mod = @import("../surface.zig");
 const encoders_mod = @import("../encoders.zig");
+const post_mod = @import("../post.zig");
 const gradient_mod = @import("../../gradient.zig");
 const layout = @import("../../layout.zig");
 const render_commands = @import("../../render_commands.zig");
@@ -139,6 +140,8 @@ pub const DiodeSim = struct {
     const CELL_ASPECT: f32 = 2.0;
 
     surface: Surface,
+    post_buffer: post_mod.PostBuffer,
+    post_preset: post_mod.Preset = .none,
     encoder: Encoder = .half_block,
     bias_v: f64 = 0.0,
     running: bool = false,
@@ -160,6 +163,7 @@ pub const DiodeSim = struct {
     pub fn init(allocator: Allocator) DiodeSim {
         var sim = DiodeSim{
             .surface = Surface.init(allocator),
+            .post_buffer = post_mod.PostBuffer.init(allocator),
         };
         sim.precomputeIvCurve();
         sim.updateOperatingPoint();
@@ -168,7 +172,12 @@ pub const DiodeSim = struct {
     }
 
     pub fn deinit(self: *DiodeSim) void {
+        self.post_buffer.deinit();
         self.surface.deinit();
+    }
+
+    pub fn nextPostPreset(self: *DiodeSim) void {
+        self.post_preset = self.post_preset.next();
     }
 
     pub fn currentMa(v: f64) f64 {
@@ -617,6 +626,9 @@ pub const DiodeSim = struct {
     fn render(ptr: *anyopaque, size: Size, allocator: Allocator) ![]DrawCommand {
         const self: *DiodeSim = @ptrCast(@alignCast(ptr));
         try self.renderToSurface(size.w, size.h);
+        if (self.post_preset != .none) {
+            try self.post_buffer.apply(&self.surface, self.post_preset.config());
+        }
         return encodeToCommands(&self.surface, self.encoder, size.w, size.h, allocator);
     }
 

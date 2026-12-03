@@ -47,17 +47,153 @@ const CommandPalette = phosphor.CommandPalette;
 const FractalZoomer = phosphor.FractalZoomer;
 const ThreeDRenderer = phosphor.ThreeDRenderer;
 const DiodeSim = phosphor.DiodeSim;
+const Fx = phosphor.Fx;
+const TaskId = phosphor.TaskId;
+const TaskState = phosphor.TaskState;
+const TaskContext = phosphor.TaskContext;
+const TaskRunner = phosphor.TaskRunner;
 const chart = phosphor.chart;
 const Sparkline = phosphor.Sparkline;
 const BarChart = phosphor.BarChart;
 const Histogram = phosphor.Histogram;
 const Heatmap = phosphor.Heatmap;
 const Candlestick = phosphor.Candlestick;
+const BoxPlot = phosphor.BoxPlot;
+const BoxGroup = phosphor.BoxGroup;
+const Timeline = phosphor.Timeline;
+const TimelineSpan = phosphor.TimelineSpan;
 const Plot = phosphor.Plot;
 
 const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts" };
-const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer", "PN Diode Lab" };
-const chart_demo_names = [_][]const u8{ "Live Telemetry Plot", "Sparklines & Bars", "Heatmap & Candles" };
+const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer", "PN Diode Lab", "FX Playground" };
+const chart_demo_names = [_][]const u8{ "Live Telemetry Plot", "Sparklines & Bars", "Heatmap & Candles", "BoxPlot & Timeline" };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Async TaskRunner demo helpers (Tab 6 — Progress)
+// ─────────────────────────────────────────────────────────────────────────────
+
+var demo_task_io: std.Io.Threaded = .init_single_threaded;
+
+const MAX_ASYNC_SLOTS: usize = 4;
+
+const AsyncTaskMsg = struct {
+    id: TaskId,
+    slot: u8,
+    progress: f32,
+};
+
+const AsyncJobSlot = struct {
+    id: TaskId = 0,
+    label: []const u8 = "(idle slot)",
+    progress: f32 = 0.0,
+    last_state: TaskState = .pending,
+    used: bool = false,
+};
+
+const DemoJobConfig = struct {
+    slot: u8,
+    steps: u8,
+    step_ms: u64,
+};
+
+fn runDemoBackgroundJob(ctx: *const TaskContext(AsyncTaskMsg), cfg: DemoJobConfig) void {
+    const total: f32 = @floatFromInt(@max(cfg.steps, 1));
+    for (1..@as(usize, cfg.steps) + 1) |step| {
+        if (ctx.sleepCheckCancel(cfg.step_ms)) return;
+        ctx.emit(.{
+            .id = ctx.id,
+            .slot = cfg.slot,
+            .progress = @as(f32, @floatFromInt(step)) / total,
+        });
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Widget FX Playground helpers (Tab 7 — Graphics)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const FxDemoKind = enum(u8) {
+    coalesce,
+    decrypt,
+    dissolve,
+    fade_in,
+    sweep_in,
+    glitch,
+    pulse,
+    zalgo,
+
+    fn label(self: FxDemoKind) []const u8 {
+        return switch (self) {
+            .coalesce => "Coalesce",
+            .decrypt => "Decrypt",
+            .dissolve => "Dissolve",
+            .fade_in => "Fade In",
+            .sweep_in => "Sweep In",
+            .glitch => "Glitch",
+            .pulse => "Pulse",
+            .zalgo => "Zalgo Wiggle",
+        };
+    }
+
+    fn next(self: FxDemoKind) FxDemoKind {
+        return switch (self) {
+            .coalesce => .decrypt,
+            .decrypt => .dissolve,
+            .dissolve => .fade_in,
+            .fade_in => .sweep_in,
+            .sweep_in => .glitch,
+            .glitch => .pulse,
+            .pulse => .zalgo,
+            .zalgo => .coalesce,
+        };
+    }
+
+    fn prev(self: FxDemoKind) FxDemoKind {
+        return switch (self) {
+            .coalesce => .zalgo,
+            .decrypt => .coalesce,
+            .dissolve => .decrypt,
+            .fade_in => .dissolve,
+            .sweep_in => .fade_in,
+            .glitch => .sweep_in,
+            .pulse => .glitch,
+            .zalgo => .pulse,
+        };
+    }
+
+    fn makeFx(self: FxDemoKind, elapsed_s: f32, accent_rgb: u32) Fx {
+        const accent: phosphor.StyleColor = .{ .rgb = accent_rgb };
+        return switch (self) {
+            .coalesce => Fx.coalesce(1.10, elapsed_s).withAccent(accent),
+            .decrypt => Fx.decrypt(1.25, elapsed_s).withAccent(accent),
+            .dissolve => Fx.dissolve(1.10, elapsed_s).withAccent(accent),
+            .fade_in => Fx.fadeIn(0.95, elapsed_s).withAccent(accent),
+            .sweep_in => Fx.sweepIn(.left, 0.90, elapsed_s).withAccent(accent),
+            .glitch => Fx.glitch(1.40, elapsed_s).withAccent(accent),
+            .pulse => Fx.pulse(1.60, elapsed_s).withAccent(accent),
+            .zalgo => Fx.zalgo(1.20, elapsed_s).withAccent(accent),
+        };
+    }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BoxPlot & Timeline sample datasets (Tab 8 — Charts)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const box_api_samples = [_]f64{ 8.2, 9.5, 10.1, 11.4, 12.0, 12.8, 13.5, 14.2, 15.6, 16.4, 18.0, 29.5 };
+const box_auth_samples = [_]f64{ 4.1, 4.8, 5.2, 5.5, 6.0, 6.3, 6.8, 7.1, 7.9, 8.4, 13.8 };
+const box_search_samples = [_]f64{ 14.0, 16.5, 18.2, 19.8, 21.0, 22.4, 24.1, 26.0, 28.5, 31.2, 44.0 };
+const box_db_samples = [_]f64{ 10.5, 11.8, 13.0, 14.6, 15.2, 16.9, 18.4, 20.1, 22.0, 36.2 };
+
+const timeline_lanes = [_][]const u8{ "Ingress", "Auth", "VectorDB", "Render" };
+const timeline_spans = [_]TimelineSpan{
+    .{ .lane = 0, .start = 0.0, .end = 4.2, .label = "TLS+HTTP", .color = .{ .rgb = 0x55CCFF } },
+    .{ .lane = 1, .start = 4.0, .end = 11.5, .label = "JWT Verify", .color = .{ .rgb = 0xFFCC44 } },
+    .{ .lane = 2, .start = 11.2, .end = 28.4, .label = "HNSW Search", .color = .{ .rgb = 0xFF6688 } },
+    .{ .lane = 2, .start = 28.8, .end = 36.5, .label = "Rerank", .color = .{ .rgb = 0xBB88FF } },
+    .{ .lane = 3, .start = 36.2, .end = 44.8, .label = "Clay+Diff", .color = .{ .rgb = 0x33FF88 } },
+    .{ .lane = 0, .start = 44.5, .end = 48.0, .label = "Flush", .color = .{ .rgb = 0x55CCFF } },
+};
 
 const key_bindings = [_]KeyBinding{
     .{ .key = "Ctrl+P", .desc = "commands", .group = "General" },
@@ -811,6 +947,7 @@ pub const Model = struct {
     chart_hm_mode: chart.HeatmapCellMode = .half_block,
     chart_hm_palette: phosphor.Palette = .inferno,
     chart_candle_block: bool = false,
+    chart_box_orient: chart.BoxOrientation = .horizontal,
     chart_split_col: u16 = 23,
     chart_sizer_hit: u8 = 0,
     dragging_chart_sizer: bool = false,
@@ -832,6 +969,26 @@ pub const Model = struct {
     spinner_circle: Spinner,
     spinner_line: Spinner,
     meters_paused: bool = false,
+    // Async TaskRunner state (Tab 6 — Progress)
+    task_runner: TaskRunner(AsyncTaskMsg),
+    task_slots: [MAX_ASYNC_SLOTS]AsyncJobSlot = @splat(.{}),
+    task_bars: [MAX_ASYNC_SLOTS]ProgressBar,
+    task_next_slot: u8 = 0,
+    task_msgs_received: u32 = 0,
+    task_spawn_build_btn: Button,
+    task_spawn_sync_btn: Button,
+    task_cancel_one_btn: Button,
+    task_cancel_all_btn: Button,
+    // Widget FX transitions & Playground (Tab 7 — Graphics)
+    modal_fx_elapsed: f32 = 1.0,
+    palette_fx_elapsed: f32 = 1.0,
+    fx_kind: FxDemoKind = .coalesce,
+    fx_elapsed: f32 = 0.0,
+    fx_playing: bool = false,
+    fx_ping_count: u32 = 0,
+    fx_next_btn: Button,
+    fx_replay_btn: Button,
+    fx_ping_btn: Button,
     footer: Footer,
     palette: CommandPalette,
     // Stable marker addresses for HitMap registration of SplitPane sizer & Preview buttons
@@ -982,6 +1139,20 @@ pub const Model = struct {
             .spinner_quadrant = Spinner.init(.{ .kind = .quadrant, .label = "quadrant · dylib hot-reload" }),
             .spinner_circle = Spinner.init(.{ .kind = .circle, .label = "circle   · ZON snapshot sync" }),
             .spinner_line = Spinner.init(.{ .kind = .line, .label = "line     · ASCII fallback" }),
+            .task_runner = TaskRunner(AsyncTaskMsg).init(allocator, demo_task_io.io()),
+            .task_bars = .{
+                ProgressBar.init(.{ .ratio = 0.0, .label = "Slot 1          ", .filled_char = "━", .empty_char = "─" }),
+                ProgressBar.init(.{ .ratio = 0.0, .label = "Slot 2          ", .filled_char = "━", .empty_char = "─" }),
+                ProgressBar.init(.{ .ratio = 0.0, .label = "Slot 3          ", .filled_char = "━", .empty_char = "─" }),
+                ProgressBar.init(.{ .ratio = 0.0, .label = "Slot 4          ", .filled_char = "━", .empty_char = "─" }),
+            },
+            .task_spawn_build_btn = Button.init("+ Build Job", .{}),
+            .task_spawn_sync_btn = Button.init("+ Data Sync", .{}),
+            .task_cancel_one_btn = Button.init("Cancel Active", .{}),
+            .task_cancel_all_btn = Button.init("Cancel All", .{}),
+            .fx_next_btn = Button.init("Next Shader", .{}),
+            .fx_replay_btn = Button.init("Replay FX", .{}),
+            .fx_ping_btn = Button.init("Ping +1 (HitMap)", .{}),
             .footer = Footer.init(&key_bindings, .{}),
             .palette = CommandPalette.init(allocator, &palette_commands, .{
                 .title = "Command Palette",
@@ -1011,6 +1182,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(self: *Model) void {
+        self.task_runner.deinit();
         self.diode_iv_plot.deinit();
         self.diode.deinit();
         self.telemetry_plot.deinit();
@@ -1110,15 +1282,103 @@ pub const Model = struct {
         return 0.2 + r * 3.8;
     }
 
+    /// Spawn a real background OS-thread job via `TaskRunner` without blocking the TUI.
+    pub fn spawnDemoTask(self: *Model, label: []const u8, steps: u8, step_ms: u64) void {
+        // Prefer an inactive slot; otherwise wrap around.
+        var chosen: u8 = self.task_next_slot;
+        for (0..MAX_ASYNC_SLOTS) |i| {
+            const idx: u8 = @intCast((self.task_next_slot + i) % MAX_ASYNC_SLOTS);
+            const slot = &self.task_slots[idx];
+            if (!slot.used or slot.last_state == .completed or slot.last_state == .cancelled or slot.last_state == .failed) {
+                chosen = idx;
+                break;
+            }
+        }
+        // If replacing an active slot, request cancel on its old task first.
+        if (self.task_slots[chosen].used) {
+            _ = self.task_runner.cancel(self.task_slots[chosen].id);
+        }
+        const id = self.task_runner.spawn(label, DemoJobConfig{
+            .slot = chosen,
+            .steps = steps,
+            .step_ms = step_ms,
+        }, runDemoBackgroundJob) catch return;
+
+        self.task_slots[chosen] = .{
+            .id = id,
+            .label = label,
+            .progress = 0.0,
+            .last_state = .running,
+            .used = true,
+        };
+        self.task_bars[chosen].label = label;
+        self.task_bars[chosen].setRatio(0.0);
+        self.task_next_slot = @intCast((chosen + 1) % MAX_ASYNC_SLOTS);
+    }
+
+    pub fn cancelLatestActiveTask(self: *Model) bool {
+        for (0..MAX_ASYNC_SLOTS) |i| {
+            const slot = &self.task_slots[i];
+            if (slot.used) {
+                const st = self.task_runner.statusOf(slot.id) orelse slot.last_state;
+                if (st == .pending or st == .running) {
+                    const ok = self.task_runner.cancel(slot.id);
+                    if (ok) slot.last_state = .cancelling;
+                    return ok;
+                }
+            }
+        }
+        return false;
+    }
+
+    pub fn drainTaskEvents(self: *Model) void {
+        var buf: [64]AsyncTaskMsg = undefined;
+        while (true) {
+            const msgs = self.task_runner.drainMessages(&buf);
+            if (msgs.len == 0) break;
+            for (msgs) |m| {
+                self.task_msgs_received += 1;
+                if (m.slot < MAX_ASYNC_SLOTS) {
+                    var slot = &self.task_slots[m.slot];
+                    if (slot.used and slot.id == m.id) {
+                        slot.progress = m.progress;
+                        self.task_bars[m.slot].setRatio(m.progress);
+                    }
+                }
+            }
+        }
+        _ = self.task_runner.reapFinished();
+        for (&self.task_slots) |*slot| {
+            if (slot.used) {
+                if (self.task_runner.statusOf(slot.id)) |st| {
+                    slot.last_state = st;
+                }
+            }
+        }
+    }
+
+    pub fn replayFx(self: *Model) void {
+        self.fx_elapsed = 0.0;
+        self.fx_playing = true;
+    }
+
+    pub fn currentFx(self: *const Model) Fx {
+        return self.fx_kind.makeFx(self.fx_elapsed, self.currentTheme().accent);
+    }
+
     /// True only when the active tab has a running animation (drives dynamic `subs.animation_frame`
     /// so idle tabs/paused demos render on demand with 0% CPU and zero idle frame spam).
     pub fn isAnimating(self: *const Model) bool {
+        if (@constCast(&self.task_runner).activeCount() > 0) return true;
+        if (self.modal_open and self.modal_fx_elapsed < 0.28) return true;
+        if (self.palette.is_open and self.palette_fx_elapsed < 0.28) return true;
         return switch (self.tabs.active) {
             5 => !self.meters_paused and self.meterSpeedMultiplier() > 0.0,
             6 => switch (self.gfx_list.selected) {
                 0 => self.fractal.auto_zoom or self.fractal.julia_morph or self.fractal.color_cycle,
                 1 => self.three_d.auto_rotate,
-                else => self.diode.running,
+                2 => self.diode.running,
+                else => self.fx_playing and self.currentFx().isActive(),
             },
             7 => self.chart_live,
             else => false,
@@ -1157,6 +1417,24 @@ pub const Model = struct {
         self.boost_btn.style = .{ .fg = .{ .rgb = th.muted } };
         self.boost_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
         self.boost_btn.focused_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        for (&[_]*Button{
+            &self.task_spawn_build_btn,
+            &self.task_spawn_sync_btn,
+            &self.task_cancel_one_btn,
+            &self.task_cancel_all_btn,
+            &self.fx_next_btn,
+            &self.fx_replay_btn,
+            &self.fx_ping_btn,
+        }) |btn| {
+            btn.style = .{ .fg = .{ .rgb = th.muted } };
+            btn.hover_style = .{ .fg = .{ .rgb = th.text } };
+            btn.focused_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        }
+        for (&self.task_bars) |*bar| {
+            bar.filled_style = .{ .fg = .{ .rgb = th.bar_filled } };
+            bar.empty_style = .{ .fg = .{ .rgb = th.bar_empty } };
+            bar.label_style = .{ .fg = .{ .rgb = th.text } };
+        }
         self.paste_btn.style = .{ .fg = .{ .rgb = th.muted } };
         self.paste_btn.hover_style = .{ .fg = .{ .rgb = th.text } };
         self.paste_btn.focused_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
@@ -1299,6 +1577,13 @@ pub const Model = struct {
         self.reset_btn.hovered = hits.contains(&self.reset_btn, x, y);
         self.modal_btn.hovered = hits.contains(&self.modal_btn, x, y);
         self.vi_btn.hovered = hits.contains(&self.vi_btn, x, y);
+        self.task_spawn_build_btn.hovered = self.tabs.active == 5 and hits.contains(&self.task_spawn_build_btn, x, y);
+        self.task_spawn_sync_btn.hovered = self.tabs.active == 5 and hits.contains(&self.task_spawn_sync_btn, x, y);
+        self.task_cancel_one_btn.hovered = self.tabs.active == 5 and hits.contains(&self.task_cancel_one_btn, x, y);
+        self.task_cancel_all_btn.hovered = self.tabs.active == 5 and hits.contains(&self.task_cancel_all_btn, x, y);
+        self.fx_next_btn.hovered = self.tabs.active == 6 and self.gfx_list.selected == 3 and hits.contains(&self.fx_next_btn, x, y);
+        self.fx_replay_btn.hovered = self.tabs.active == 6 and self.gfx_list.selected == 3 and hits.contains(&self.fx_replay_btn, x, y);
+        self.fx_ping_btn.hovered = self.tabs.active == 6 and self.gfx_list.selected == 3 and hits.contains(&self.fx_ping_btn, x, y);
         self.hover_editor_sizer = self.tabs.active == 0 and hits.contains(&self.editor_sizer_hit, x, y);
 
         // Themes tab: sizer, list rows, and dynamically reflowed preview buttons
@@ -1486,11 +1771,28 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             if (model.scroll_cooldown > 0.0) {
                 model.scroll_cooldown = @max(0.0, model.scroll_cooldown - dt);
             }
+            // Drain async background TaskRunner messages (non-blocking across all tabs)
+            model.drainTaskEvents();
+            // Advance Modal / CommandPalette FX transitions (auto-stop at 0.28s for 0% idle CPU)
+            if (model.modal_open and model.modal_fx_elapsed < 0.28) {
+                model.modal_fx_elapsed = @min(0.28, model.modal_fx_elapsed + dt);
+            }
+            if (model.palette.is_open and model.palette_fx_elapsed < 0.28) {
+                model.palette_fx_elapsed = @min(0.28, model.palette_fx_elapsed + dt);
+            }
             if (model.tabs.active == 6) {
                 switch (model.gfx_list.selected) {
                     0 => model.fractal.tick(dt),
                     1 => model.three_d.tick(dt),
-                    else => model.diode.tick(dt),
+                    2 => model.diode.tick(dt),
+                    else => {
+                        if (model.fx_playing) {
+                            model.fx_elapsed += dt;
+                            if (!model.currentFx().isActive()) {
+                                model.fx_playing = false;
+                            }
+                        }
+                    },
                 }
             } else if (model.tabs.active == 7) {
                 model.advanceChartTelemetry(dt);
@@ -1536,6 +1838,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
         },
         .open_modal => {
             model.modal_open = true;
+            model.modal_fx_elapsed = 0.10;
         },
         .toggle_vi => {
             model.editor.toggleViMode();
@@ -1765,6 +2068,22 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.focus = .vi_btn;
                     model.syncFocus();
                     return .{ .dispatch = .toggle_vi };
+                } else if (model.tabs.active == 5 and hits.contains(&model.task_spawn_build_btn, ev.x, ev.y)) {
+                    model.spawnDemoTask("Zig ReleaseFast ", 24, 90);
+                } else if (model.tabs.active == 5 and hits.contains(&model.task_spawn_sync_btn, ev.x, ev.y)) {
+                    model.spawnDemoTask("Index Dataset   ", 32, 75);
+                } else if (model.tabs.active == 5 and hits.contains(&model.task_cancel_one_btn, ev.x, ev.y)) {
+                    _ = model.cancelLatestActiveTask();
+                } else if (model.tabs.active == 5 and hits.contains(&model.task_cancel_all_btn, ev.x, ev.y)) {
+                    model.task_runner.cancelAll();
+                } else if (model.tabs.active == 6 and model.gfx_list.selected == 3 and hits.contains(&model.fx_next_btn, ev.x, ev.y)) {
+                    model.fx_kind = model.fx_kind.next();
+                    model.replayFx();
+                } else if (model.tabs.active == 6 and model.gfx_list.selected == 3 and hits.contains(&model.fx_replay_btn, ev.x, ev.y)) {
+                    model.replayFx();
+                } else if (model.tabs.active == 6 and model.gfx_list.selected == 3 and hits.contains(&model.fx_ping_btn, ev.x, ev.y)) {
+                    model.fx_ping_count += 1;
+                    model.click_count += 1;
                 } else if (hits.contains(&model.input, ev.x, ev.y)) {
                     model.focus = .input;
                     model.syncFocus();
@@ -1849,6 +2168,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             if (key == .ctrl_p) {
                 model.modal_open = false;
                 model.palette.toggle();
+                if (model.palette.is_open) model.palette_fx_elapsed = 0.10;
                 return .none;
             }
 
@@ -2005,6 +2325,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 return .none;
                             }
                             model.modal_open = true;
+                            model.modal_fx_elapsed = 0.10;
                             return .none;
                         },
                         'a' => {
@@ -2025,7 +2346,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 switch (model.gfx_list.selected) {
                                     0 => model.fractal.toggleAutoZoom(),
                                     1 => model.three_d.toggleAutoRotate(),
-                                    else => model.diode.toggleRunning(),
+                                    2 => model.diode.toggleRunning(),
+                                    else => model.replayFx(),
                                 }
                                 return .none;
                             } else if (model.tabs.active == 7) {
@@ -2164,6 +2486,15 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 5 => {
                     if (key == .up) model.progress.setRatio(model.progress.ratio + 0.05);
                     if (key == .down) model.progress.setRatio(model.progress.ratio - 0.05);
+                    if (key == .char) {
+                        switch (key.char) {
+                            'b' => model.spawnDemoTask("Zig ReleaseFast ", 24, 90),
+                            'd' => model.spawnDemoTask("Index Dataset   ", 32, 75),
+                            'c' => _ = model.cancelLatestActiveTask(),
+                            'x' => model.task_runner.cancelAll(),
+                            else => {},
+                        }
+                    }
                 },
                 6 => {
                     if (key == .up or key == .down) {
@@ -2216,13 +2547,15 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'T' => model.three_d.prevDither(),
                                 'k' => model.three_d.adjustDotScale(0.1),
                                 'K' => model.three_d.adjustDotScale(-0.1),
+                                'p' => model.three_d.nextPostPreset(),
                                 'r' => model.three_d.reset(),
                                 else => {},
                             }
-                        } else {
+                        } else if (model.gfx_list.selected == 2) {
                             switch (key.char) {
                                 'e' => model.diode.nextEncoder(),
                                 'E' => model.diode.prevEncoder(),
+                                'p' => model.diode.nextPostPreset(),
                                 'f' => {
                                     model.diode_slider.setValue(0.95);
                                     model.diode.setVoltage(0.95);
@@ -2239,6 +2572,19 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                     model.diode.reset();
                                     model.diode_slider.setValue(0.0);
                                 },
+                                else => {},
+                            }
+                        } else {
+                            switch (key.char) {
+                                'n', 'e' => {
+                                    model.fx_kind = model.fx_kind.next();
+                                    model.replayFx();
+                                },
+                                'N', 'E' => {
+                                    model.fx_kind = model.fx_kind.prev();
+                                    model.replayFx();
+                                },
+                                'r' => model.replayFx(),
                                 else => {},
                             }
                         }
@@ -2268,7 +2614,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 },
                                 else => {},
                             },
-                            else => switch (key.char) {
+                            2 => switch (key.char) {
                                 'e' => {
                                     model.chart_hm_mode = switch (model.chart_hm_mode) {
                                         .half_block => .full,
@@ -2279,6 +2625,12 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'c' => model.chart_hm_palette = model.chart_hm_palette.next(),
                                 'C' => model.chart_hm_palette = model.chart_hm_palette.prev(),
                                 'b' => model.chart_candle_block = !model.chart_candle_block,
+                                else => {},
+                            },
+                            else => switch (key.char) {
+                                'o' => {
+                                    model.chart_box_orient = if (model.chart_box_orient == .horizontal) .vertical else .horizontal;
+                                },
                                 else => {},
                             },
                         }
@@ -2343,10 +2695,18 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
     });
 
     if (model.palette.is_open) {
-        return ui.overlay(base, model.palette.node());
+        const pal_node = if (model.palette_fx_elapsed < 0.28)
+            ui.fx(model.palette.node(), Fx.fadeIn(0.28, model.palette_fx_elapsed))
+        else
+            model.palette.node();
+        return ui.overlay(base, pal_node);
     }
     if (model.modal_open) {
-        return ui.overlay(base, buildModalOverlay(model, ui));
+        const modal_node = if (model.modal_fx_elapsed < 0.28)
+            ui.fx(buildModalOverlay(model, ui), Fx.fadeIn(0.28, model.modal_fx_elapsed))
+        else
+            buildModalOverlay(model, ui);
+        return ui.overlay(base, modal_node);
     }
     return base;
 }
@@ -2713,11 +3073,11 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
             ui.text("   "),
             spin_right,
         }),
-        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 8 } },
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 6 } },
         .{
             .border = .rounded,
             .title = "Spinners Gallery (8 Styles)",
-            .padding = Padding.xy(1, 1),
+            .padding = Padding.xy(0, 1),
             .style = .{ .fg = .{ .rgb = th.border } },
             .title_style = .{ .fg = .{ .rgb = th.accent } },
         },
@@ -2742,23 +3102,81 @@ fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
             ui.widget(&model.meter_beam),
             ui.widget(&model.meter_shader),
             ui.widget(&model.meter_pool),
-            ui.text(""),
             ui.text(pause_label),
         }),
-        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 10 } },
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = 7 } },
         .{
             .border = .rounded,
             .title = meters_title,
-            .padding = Padding.xy(1, 1),
+            .padding = Padding.xy(0, 1),
             .style = .{ .fg = .{ .rgb = th.border } },
             .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        },
+    );
+
+    // Explicit Elm-style Async TaskRunner Panel (OS threads + CancelToken + Queue)
+    const active_tasks = model.task_runner.activeCount();
+    const tasks_title = std.fmt.allocPrint(
+        ui.ally,
+        "Async TaskRunner (Active: {d} · Events: {d} · UI 100% Responsive)",
+        .{ active_tasks, model.task_msgs_received },
+    ) catch "Async TaskRunner";
+
+    var task_btn_row = ui.hbox(.{
+        ui.widget(&model.task_spawn_build_btn),
+        ui.text("   "),
+        ui.widget(&model.task_spawn_sync_btn),
+        ui.text("   "),
+        ui.widget(&model.task_cancel_one_btn),
+        ui.text("   "),
+        ui.widget(&model.task_cancel_all_btn),
+    });
+    task_btn_row.sizing.h = .{ .fixed = 1 };
+
+    var slot_rows: [MAX_ASYNC_SLOTS]LayoutNode = undefined;
+    for (0..MAX_ASYNC_SLOTS) |i| {
+        const slot = &model.task_slots[i];
+        const badge: []const u8 = if (!slot.used)
+            " [IDLE]      "
+        else switch (slot.last_state) {
+            .pending => " [PENDING]   ",
+            .running => " [RUNNING]   ",
+            .cancelling => " [CANCELLING]",
+            .completed => " [DONE]      ",
+            .cancelled => " [CANCELLED] ",
+            .failed => " [FAILED]    ",
+        };
+        var row = ui.hbox(.{
+            ui.widget(&model.task_bars[i]),
+            ui.text(badge),
+        });
+        row.sizing.h = .{ .fixed = 1 };
+        slot_rows[i] = row;
+    }
+
+    const tasks_node = ui.boxSized(
+        ui.vbox(.{
+            task_btn_row,
+            slot_rows[0],
+            slot_rows[1],
+            slot_rows[2],
+            slot_rows[3],
+            ui.text("[b] spawn build  ·  [d] spawn sync  ·  [c] cancel active  ·  [x] cancel all  ·  switch tabs while jobs run!"),
+        }),
+        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+        .{
+            .border = .rounded,
+            .title = tasks_title,
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = if (active_tasks > 0) th.accent else th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.accent } },
         },
     );
 
     return ui.vbox(.{
         spinners_node,
         meters_node,
-        ui.spacer(),
+        tasks_node,
     });
 }
 
@@ -2776,15 +3194,21 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
             model.fractal.landmark.name(),
             model.fractal.encoder.name(),
         }) catch "Fractal Zoomer",
-        1 => std.fmt.allocPrint(ui.ally, "3D · {s} ({s})", .{
+        1 => std.fmt.allocPrint(ui.ally, "3D · {s} ({s} · FX: {s})", .{
             model.three_d.mesh.name(),
             model.three_d.encoder.name(),
+            model.three_d.post_preset.label(),
         }) catch "3D Multi-Renderer",
-        else => std.fmt.allocPrint(ui.ally, "PN Diode Lab ({s}) · V={d: >5.2}V · I={d: >6.1} mA", .{
+        2 => std.fmt.allocPrint(ui.ally, "PN Diode Lab ({s} · FX: {s}) · V={d: >5.2}V · I={d: >6.1} mA", .{
             model.diode.encoder.name(),
+            model.diode.post_preset.label(),
             model.diode.bias_v,
             DiodeSim.currentMa(model.diode.bias_v),
         }) catch "PN Diode Lab",
+        else => std.fmt.allocPrint(ui.ally, "FX Playground · {s} ({d:.0}%)", .{
+            model.fx_kind.label(),
+            model.currentFx().progress() * 100.0,
+        }) catch "FX Playground",
     };
 
     const zoom_str = if (model.fractal.zoom >= 1.0e5)
@@ -2816,15 +3240,14 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
         1 => blk: {
             const hud_line = std.fmt.allocPrint(
                 ui.ally,
-                "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [t] {s: <13} · [d] {s: <11} · [c] {s: <10} · [k] dot:{d:.1}",
+                "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [t] {s: <13} · [p] fx:{s: <12} · [c] {s: <10}",
                 .{
                     model.three_d.encoder.name(),
                     model.three_d.mesh.name(),
                     model.three_d.torusDetailLabel(),
                     model.three_d.dither_mode.name(),
-                    model.three_d.shading.name(),
+                    model.three_d.post_preset.label(),
                     model.three_d.palette.name(),
-                    model.three_d.dot_scale,
                 },
             ) catch "";
             break :blk ui.vbox(.{
@@ -2832,7 +3255,7 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
                 ui.text(hud_line),
             });
         },
-        else => blk: {
+        2 => blk: {
             // Wire live Shockley I-V curve + knee rule + live operating point into Plot!
             const layers = ui.ally.alloc(chart.PlotLayer, 4) catch @panic("OOM");
             layers[0] = .{ .rule_y = .{
@@ -2847,8 +3270,8 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
             layers[2] = .{ .line = .{
                 .series = .{
                     .name = "I(V)",
-                    .xs = &model.diode.iv_v,
                     .ys = &model.diode.iv_i,
+                    .xs = &model.diode.iv_v,
                     .color = phosphor.Rgb.fromHex(0x44EEFF),
                 },
             } };
@@ -2868,8 +3291,9 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
 
             const hud_line = std.fmt.allocPrint(
                 ui.ally,
-                "[click] inject +/- · [drag/-/+] bias · [f] fwd · [b] rev · [z] zener · [e] {s: <10} · [Space] {s: <6}",
+                "[click] inject +/- · [drag/-/+] bias · [f/b/z] preset · [p] fx:{s: <12} · [e] {s: <10} · [Space] {s: <6}",
                 .{
+                    model.diode.post_preset.label(),
                     model.diode.encoder.name(),
                     if (model.diode.running) "live" else "paused",
                 },
@@ -2881,6 +3305,67 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
                 model.diode.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{ .weight = 3 } } }),
                 ui.widget(&model.diode_slider),
                 model.diode_iv_plot.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{ .weight = 2 } } }),
+                ui.text(hud_line),
+            });
+        },
+        else => blk: {
+            var ctrl_row = ui.hbox(.{
+                ui.widget(&model.fx_next_btn),
+                ui.text("   "),
+                ui.widget(&model.fx_replay_btn),
+                ui.text("   "),
+                ui.textFmt("Active Shader: {s}", .{model.fx_kind.label()}),
+            });
+            ctrl_row.sizing.h = .{ .fixed = 1 };
+
+            const ping_line = std.fmt.allocPrint(
+                ui.ally,
+                "Interactive HitMap Pings through ui.fx(): {d}",
+                .{model.fx_ping_count},
+            ) catch "Pings: 0";
+
+            const card_inner = ui.vbox(.{
+                ui.paragraph(&.{
+                    .{ .text = "phosphor.fx ", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
+                    .{ .text = "wraps ANY LayoutNode subtree with a pure cell shader — without modifying widgets or breaking HitMap routing!", .style = .{ .fg = .{ .rgb = th.text } } },
+                }, .{}),
+                ui.text(""),
+                ui.widget(&model.progress),
+                ui.text(""),
+                ui.hbox(.{
+                    ui.widget(&model.fx_ping_btn),
+                    ui.text("   "),
+                    ui.text(ping_line),
+                }),
+            });
+
+            const styled_card = ui.boxSized(
+                card_inner,
+                .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+                .{
+                    .border = .rounded,
+                    .title = "Composable Widget Card (Wrapped in ui.fx)",
+                    .padding = Padding.xy(1, 2),
+                    .style = .{ .fg = .{ .rgb = th.accent } },
+                    .title_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true },
+                },
+            );
+
+            const fx_card = if (model.fx_playing or model.fx_elapsed > 0.0)
+                ui.fx(styled_card, model.currentFx())
+            else
+                styled_card;
+
+            const hud_line = std.fmt.allocPrint(
+                ui.ally,
+                "[n/e] shader:{s: <10} · [Space/r] replay · [click Ping] test HitMap bubbling · Modal & Ctrl+P also use ui.fx!",
+                .{model.fx_kind.label()},
+            ) catch "";
+
+            break :blk ui.vbox(.{
+                ctrl_row,
+                ui.text(""),
+                fx_card,
                 ui.text(hud_line),
             });
         },
@@ -2921,7 +3406,8 @@ fn buildChartsTab(model: *Model, ui: *Ui) LayoutNode {
     const right_title: []const u8 = switch (model.chart_list.selected) {
         0 => std.fmt.allocPrint(ui.ally, "Live Telemetry Plot ({s})", .{model.telemetry_plot.encoder.name()}) catch "Live Telemetry Plot",
         1 => "Cell Charts · Sparkline, BarChart & Histogram",
-        else => std.fmt.allocPrint(ui.ally, "Heatmap ({s}) & OHLC Candlesticks", .{@tagName(model.chart_hm_mode)}) catch "Heatmap & Candles",
+        2 => std.fmt.allocPrint(ui.ally, "Heatmap ({s}) & OHLC Candlesticks", .{@tagName(model.chart_hm_mode)}) catch "Heatmap & Candles",
+        else => std.fmt.allocPrint(ui.ally, "BoxPlot ({s}) & Trace Timeline", .{@tagName(model.chart_box_orient)}) catch "BoxPlot & Timeline",
     };
 
     const right_content: LayoutNode = switch (model.chart_list.selected) {
@@ -3078,7 +3564,7 @@ fn buildChartsTab(model: *Model, ui: *Ui) LayoutNode {
                 ui.text(hud),
             });
         },
-        else => blk: {
+        2 => blk: {
             const hm_rows = [_][]const u8{ "C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7" };
             const hm = ui.ally.create(Heatmap) catch @panic("OOM");
             hm.* = Heatmap.init(.{
@@ -3132,6 +3618,65 @@ fn buildChartsTab(model: *Model, ui: *Ui) LayoutNode {
                     .{
                         .border = .rounded,
                         .title = "PHOS / USD · OHLC Candlesticks",
+                        .style = .{ .fg = .{ .rgb = th.border } },
+                        .title_style = .{ .fg = .{ .rgb = th.secondary } },
+                    },
+                ),
+                ui.text(hud),
+            });
+        },
+        else => blk: {
+            const groups = ui.ally.alloc(BoxGroup, 4) catch @panic("OOM");
+            groups[0] = .{ .label = "API GW", .values = &box_api_samples, .color = .{ .rgb = th.accent } };
+            groups[1] = .{ .label = "Auth", .values = &box_auth_samples, .color = .{ .rgb = 0x33FF88 } };
+            groups[2] = .{ .label = "Search", .values = &box_search_samples, .color = .{ .rgb = 0xFF6688 } };
+            groups[3] = .{ .label = "DB Pool", .values = &box_db_samples, .color = .{ .rgb = 0x55CCFF } };
+
+            const bp = ui.ally.create(BoxPlot) catch @panic("OOM");
+            bp.* = BoxPlot.init(.{
+                .groups = groups,
+                .orientation = model.chart_box_orient,
+                .show_axis = true,
+                .show_outliers = true,
+                .show_labels = true,
+                .axis_label = "ms",
+                .axis_style = .{ .fg = .{ .rgb = th.muted } },
+                .label_style = .{ .fg = .{ .rgb = th.text } },
+            });
+
+            const tl = ui.ally.create(Timeline) catch @panic("OOM");
+            tl.* = Timeline.init(.{
+                .lanes = &timeline_lanes,
+                .spans = &timeline_spans,
+                .unit = "ms",
+                .show_axis = true,
+                .show_labels = true,
+                .axis_style = .{ .fg = .{ .rgb = th.muted } },
+            });
+
+            const hud = std.fmt.allocPrint(
+                ui.ally,
+                "[o] BoxPlot:{s: <10} · Tukey 1.5×IQR whiskers & outliers · Eighth-block trace spans (ms)",
+                .{@tagName(model.chart_box_orient)},
+            ) catch "";
+
+            break :blk ui.vbox(.{
+                ui.boxSized(
+                    bp.node(),
+                    .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+                    .{
+                        .border = .rounded,
+                        .title = "Service Latency Distribution · BoxPlot (ms)",
+                        .style = .{ .fg = .{ .rgb = th.border } },
+                        .title_style = .{ .fg = .{ .rgb = th.accent } },
+                    },
+                ),
+                ui.boxSized(
+                    tl.node(),
+                    .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+                    .{
+                        .border = .rounded,
+                        .title = "Distributed Request Trace · Timeline (ms)",
                         .style = .{ .fg = .{ .rgb = th.border } },
                         .title_style = .{ .fg = .{ .rgb = th.secondary } },
                     },
@@ -3935,4 +4480,115 @@ test "widgets_demo: crazy fast resize + mouse/key fuzzing across all 6 tabs and 
     t.model.syncFocus();
     try t.sendResize(90, 30);
     try std.testing.expect(t.containsText("Phosphor Widgets Showcase"));
+}
+
+test "widgets_demo: Async TaskRunner spawns, updates while UI stays responsive, and cancels cleanly" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 110, .height = 34 });
+    defer t.deinit();
+
+    // Switch to Progress tab (6)
+    try t.sendKey(.{ .char = '6' });
+    try std.testing.expectEqual(@as(usize, 5), t.model.tabs.active);
+    try std.testing.expect(t.containsText("Async TaskRunner"));
+
+    // Spawn two fast background jobs via keyboard ('b' and 'd')
+    try t.sendKey(.{ .char = 'b' });
+    try t.sendKey(.{ .char = 'd' });
+    try std.testing.expect(t.model.task_slots[0].used);
+    try std.testing.expect(t.model.task_slots[1].used);
+    try std.testing.expect(t.model.isAnimating());
+
+    // Verify UI stays 100% responsive while tasks run: switch tabs and back
+    try t.sendKey(.{ .char = '1' });
+    try std.testing.expectEqual(@as(usize, 0), t.model.tabs.active);
+    try t.sendKey(.{ .char = '6' });
+    try std.testing.expectEqual(@as(usize, 5), t.model.tabs.active);
+
+    // Cancel all active tasks and verify clean cancellation + zero leaks on deinit
+    try t.sendKey(.{ .char = 'x' });
+    var i: usize = 0;
+    while (i < 40 and t.model.task_runner.activeCount() > 0) : (i += 1) {
+        demo_task_io.io().sleep(.fromMilliseconds(5), .awake) catch {};
+        try t.tick(0.016);
+    }
+    try std.testing.expectEqual(@as(usize, 0), t.model.task_runner.activeCount());
+}
+
+test "widgets_demo: Charts tab BoxPlot & Timeline renders and toggles orientation" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 120, .height = 36 });
+    defer t.deinit();
+
+    // Switch to Charts tab (8) and select 4th item ("BoxPlot & Timeline")
+    try t.sendKey(.{ .char = '8' });
+    try std.testing.expectEqual(@as(usize, 7), t.model.tabs.active);
+    t.model.chart_list.selected = 3;
+    try t.render();
+
+    try std.testing.expect(t.containsText("BoxPlot"));
+    try std.testing.expect(t.containsText("Timeline"));
+    try std.testing.expectEqual(chart.BoxOrientation.horizontal, t.model.chart_box_orient);
+
+    // Toggle orientation with 'o'
+    try t.sendKey(.{ .char = 'o' });
+    try std.testing.expectEqual(chart.BoxOrientation.vertical, t.model.chart_box_orient);
+    try std.testing.expect(t.containsText("vertical"));
+}
+
+test "widgets_demo: FX Playground runs shaders, bubbles HitMap clicks, and Modal uses ui.fx" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 120, .height = 36 });
+    defer t.deinit();
+
+    // Switch to Graphics tab (7) and select 4th item ("FX Playground")
+    try t.sendKey(.{ .char = '7' });
+    t.model.gfx_list.selected = 3;
+    try t.render();
+    try std.testing.expect(t.containsText("FX Playground"));
+
+    // Trigger replay & advance mid-effect, then click Ping button INSIDE ui.fx() wrapper!
+    try t.sendKey(.{ .char = ' ' });
+    try std.testing.expect(t.model.fx_playing);
+    try std.testing.expect(t.model.isAnimating());
+    try t.tick(0.45);
+    const ping_bounds = phosphor.hitMap().boundsOf(&t.model.fx_ping_btn);
+    try std.testing.expect(ping_bounds != null);
+    if (ping_bounds) |b| {
+        try t.sendMouse(.{ .x = b.x + 1, .y = b.y, .button = .left, .kind = .press });
+    }
+    try std.testing.expectEqual(@as(u32, 1), t.model.fx_ping_count);
+
+    // Cycle shader with 'n'
+    const prev_kind = t.model.fx_kind;
+    try t.sendKey(.{ .char = 'n' });
+    try std.testing.expect(t.model.fx_kind != prev_kind);
+
+    // Open Modal and verify FX transition starts active and auto-stops after 0.28s
+    try t.sendKey(.{ .char = 'm' });
+    try std.testing.expect(t.model.modal_open);
+    try std.testing.expect(t.model.modal_fx_elapsed < 0.20);
+    try t.tick(0.10);
+    try std.testing.expect(t.model.isAnimating());
+    try t.tick(0.30);
+    try std.testing.expect(t.model.modal_fx_elapsed >= 0.28);
+}
+
+test "widgets_demo: CRT/Bloom Post-FX toggles cleanly on 3D Multi-Renderer and PN Diode Lab" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 110, .height = 34 });
+    defer t.deinit();
+
+    try t.sendKey(.{ .char = '7' });
+    // 3D Multi-Renderer
+    t.model.gfx_list.selected = 1;
+    try t.render();
+    try std.testing.expectEqual(phosphor.PostPreset.none, t.model.three_d.post_preset);
+    try t.sendKey(.{ .char = 'p' });
+    try std.testing.expectEqual(phosphor.PostPreset.phosphor_crt, t.model.three_d.post_preset);
+    try std.testing.expect(t.containsText("Phosphor CRT"));
+
+    // PN Diode Lab
+    t.model.gfx_list.selected = 2;
+    try t.render();
+    try std.testing.expectEqual(phosphor.PostPreset.none, t.model.diode.post_preset);
+    try t.sendKey(.{ .char = 'p' });
+    try std.testing.expectEqual(phosphor.PostPreset.phosphor_crt, t.model.diode.post_preset);
+    try std.testing.expect(t.containsText("Phosphor CRT"));
 }

@@ -27,6 +27,7 @@ const CellAttrs = Attrs;
 /// A single terminal cell containing a character, colors, and attributes
 pub const Cell = struct {
     pub const Attrs = CellAttrs;
+    pub const MAX_COMBINING: usize = 6;
 
     /// Unicode codepoint (typically a block character)
     ch: u32,
@@ -36,6 +37,26 @@ pub const Cell = struct {
     bg: u32,
     /// Text styling attributes (bold, dim, italic, underline, reverse)
     attrs: CellAttrs = .{},
+    /// Optional Unicode combining diacritical marks attached to `ch` (e.g. Zalgo).
+    combining: [MAX_COMBINING]u16 = .{ 0, 0, 0, 0, 0, 0 },
+    combining_len: u8 = 0,
+
+    /// True if `cp` is a zero-width Unicode combining diacritical mark.
+    pub fn isCombiningMark(cp: u32) bool {
+        return (cp >= 0x0300 and cp <= 0x036F) or
+            (cp >= 0x1AB0 and cp <= 0x1AFF) or
+            (cp >= 0x1DC0 and cp <= 0x1DFF) or
+            (cp >= 0x20D0 and cp <= 0x20FF) or
+            (cp >= 0xFE20 and cp <= 0xFE2F);
+    }
+
+    /// Append a combining mark to this cell (up to `MAX_COMBINING`).
+    pub fn pushCombining(self: *Cell, cp: u32) void {
+        if (cp <= 0xFFFF and self.combining_len < MAX_COMBINING) {
+            self.combining[self.combining_len] = @intCast(cp);
+            self.combining_len += 1;
+        }
+    }
 
     /// Create a cell with terminal default colors (transparent background)
     pub fn init() Cell {
@@ -48,10 +69,19 @@ pub const Cell = struct {
     }
 
     pub fn eql(self: Cell, other: Cell) bool {
-        return self.ch == other.ch and
-            self.fg == other.fg and
-            self.bg == other.bg and
-            self.attrs.eql(other.attrs);
+        if (self.ch != other.ch or
+            self.fg != other.fg or
+            self.bg != other.bg or
+            !self.attrs.eql(other.attrs) or
+            self.combining_len != other.combining_len)
+        {
+            return false;
+        }
+        const n: usize = @min(self.combining_len, MAX_COMBINING);
+        for (0..n) |i| {
+            if (self.combining[i] != other.combining[i]) return false;
+        }
+        return true;
     }
 
     /// Check if this cell is the default (space with default colors and no attributes)
@@ -59,7 +89,8 @@ pub const Cell = struct {
         return self.ch == ' ' and
             self.fg == DEFAULT_COLOR and
             self.bg == DEFAULT_COLOR and
-            self.attrs.isDefault();
+            self.attrs.isDefault() and
+            self.combining_len == 0;
     }
 };
 

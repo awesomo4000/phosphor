@@ -10,6 +10,7 @@ const effect_mod = @import("effect.zig");
 const subs_mod = @import("subs.zig");
 const render_commands = @import("render_commands.zig");
 const runtime_mod = @import("runtime/root.zig");
+const fx_mod = @import("fx.zig");
 const Separator = @import("widgets/separator.zig").Separator;
 const BoxWidget = @import("widgets/box.zig").Box;
 const ModalWidget = @import("widgets/modal.zig").Modal;
@@ -446,6 +447,12 @@ pub const Ui = struct {
         inner.* = child;
         sv.child = inner;
         return sv.node();
+    }
+
+    /// Wrap any `LayoutNode` subtree with a composable `phosphor.fx.Fx` cell shader.
+    /// Child `HitMap` bounds continue to bubble cleanly through the wrapper.
+    pub fn fx(self: *Ui, child: LayoutNode, effect: fx_mod.Fx) LayoutNode {
+        return fx_mod.FxNode.wrap(self.ally, child, effect) catch @panic("OOM");
     }
 
     /// Create a pixel canvas layout node
@@ -1142,7 +1149,15 @@ pub fn App(comptime Module: type) type {
                             else
                                 byte;
 
-                            if (cur_x < renderer.term_width and cur_y < renderer.term_height) {
+                            if (thermite.Cell.isCombiningMark(codepoint)) {
+                                if (cur_x > 0 and cur_x - 1 < renderer.term_width and cur_y < renderer.term_height) {
+                                    if (renderer.back_plane.getCell(cur_x - 1, cur_y)) |prev| {
+                                        var updated = prev.*;
+                                        updated.pushCombining(codepoint);
+                                        renderer.back_plane.setCell(cur_x - 1, cur_y, updated);
+                                    }
+                                }
+                            } else if (cur_x < renderer.term_width and cur_y < renderer.term_height) {
                                 renderer.back_plane.setCell(cur_x, cur_y, .{
                                     .ch = codepoint,
                                     .fg = cur_fg,

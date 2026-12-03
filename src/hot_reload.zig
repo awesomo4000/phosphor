@@ -24,7 +24,7 @@ const app_mod = @import("app.zig");
 const hit_test = @import("hit_test.zig");
 const unicode = @import("unicode");
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 pub const SUB_KEYBOARD: u8 = 1 << 0;
 pub const SUB_MOUSE: u8 = 1 << 1;
@@ -37,6 +37,8 @@ pub const HostCell = extern struct {
     fg: u32 = thermite.DEFAULT_COLOR,
     bg: u32 = thermite.DEFAULT_COLOR,
     attrs: u8 = 0,
+    combining_len: u8 = 0,
+    combining: [thermite.Cell.MAX_COMBINING]u16 = .{ 0, 0, 0, 0, 0, 0 },
 };
 
 /// C-ABI frame buffer owned by the host and filled by the guest `.dylib`.
@@ -588,7 +590,15 @@ fn executeDrawCommandsToFrame(frame: *HostFrame, commands: []const render_comman
                         std.unicode.utf8Decode(text.text[i..][0..cp_len]) catch byte
                     else
                         byte;
-                    if (cur_x < w and cur_y < h) {
+                    if (thermite.Cell.isCombiningMark(cp)) {
+                        if (cur_x > 0 and cur_x - 1 < w and cur_y < h) {
+                            const prev_cell = &frame.cells[@as(usize, cur_y) * w + @as(usize, cur_x - 1)];
+                            if (cp <= 0xFFFF and prev_cell.combining_len < thermite.Cell.MAX_COMBINING) {
+                                prev_cell.combining[prev_cell.combining_len] = @intCast(cp);
+                                prev_cell.combining_len += 1;
+                            }
+                        }
+                    } else if (cur_x < w and cur_y < h) {
                         frame.cells[@as(usize, cur_y) * w + @as(usize, cur_x)] = .{
                             .ch = cp,
                             .fg = cur_fg,

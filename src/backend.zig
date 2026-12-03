@@ -1002,7 +1002,15 @@ pub const ThermiteBackend = struct {
             else
                 byte;
 
-            if (self.cursor_x < self.renderer.term_width and
+            if (ThermiteCell.isCombiningMark(codepoint)) {
+                if (self.cursor_x > 0 and self.cursor_x - 1 < self.renderer.term_width and self.cursor_y < self.renderer.term_height) {
+                    if (self.renderer.back_plane.getCell(self.cursor_x - 1, self.cursor_y)) |prev| {
+                        var updated = prev.*;
+                        updated.pushCombining(codepoint);
+                        self.renderer.back_plane.setCell(self.cursor_x - 1, self.cursor_y, updated);
+                    }
+                }
+            } else if (self.cursor_x < self.renderer.term_width and
                 self.cursor_y < self.renderer.term_height)
             {
                 self.renderer.back_plane.setCell(self.cursor_x, self.cursor_y, .{

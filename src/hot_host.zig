@@ -607,6 +607,8 @@ pub fn main(init: std.process.Init) !void {
                     .fg = hc.fg,
                     .bg = hc.bg,
                     .attrs = @bitCast(hc.attrs),
+                    .combining = hc.combining,
+                    .combining_len = hc.combining_len,
                 });
             }
         }

@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const surface_mod = @import("../surface.zig");
 const encoders_mod = @import("../encoders.zig");
 const dither_mod = @import("../dither.zig");
+const post_mod = @import("../post.zig");
 const gradient_mod = @import("../../gradient.zig");
 const layout = @import("../../layout.zig");
 const render_commands = @import("../../render_commands.zig");
@@ -424,6 +425,8 @@ pub const ThreeDRenderer = struct {
     surface: Surface,
     depth: DepthBuffer,
     wash: dither_mod.WashBuffer,
+    post_buffer: post_mod.PostBuffer,
+    post_preset: post_mod.Preset = .none,
     encoder: Encoder = .quadrant,
     mesh: MeshKind = .torus,
     torus_detail: u8 = 1,
@@ -447,13 +450,19 @@ pub const ThreeDRenderer = struct {
             .surface = Surface.init(allocator),
             .depth = DepthBuffer.init(allocator),
             .wash = dither_mod.WashBuffer.init(allocator),
+            .post_buffer = post_mod.PostBuffer.init(allocator),
         };
     }
 
     pub fn deinit(self: *ThreeDRenderer) void {
+        self.post_buffer.deinit();
         self.wash.deinit();
         self.surface.deinit();
         self.depth.deinit();
+    }
+
+    pub fn nextPostPreset(self: *ThreeDRenderer) void {
+        self.post_preset = self.post_preset.next();
     }
 
     /// Smoothly advance rotation angles when `auto_rotate` is enabled and not dragging.
@@ -889,6 +898,9 @@ pub const ThreeDRenderer = struct {
     fn render(ptr: *anyopaque, size: Size, allocator: Allocator) ![]DrawCommand {
         const self: *ThreeDRenderer = @ptrCast(@alignCast(ptr));
         try self.renderToSurface(size.w, size.h);
+        if (self.post_preset != .none) {
+            try self.post_buffer.apply(&self.surface, self.post_preset.config());
+        }
         return encodeToCommands(&self.surface, self.encoder, size.w, size.h, allocator);
     }
 };
