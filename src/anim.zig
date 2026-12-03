@@ -258,6 +258,106 @@ fn clampFloatToI64(v: f64) i64 {
     return @intFromFloat(v);
 }
 
+fn lerpChannel(a: u8, b: u8, t: f32) u8 {
+    const fa: f32 = @floatFromInt(a);
+    const fb: f32 = @floatFromInt(b);
+    const v = fa + (fb - fa) * t;
+    if (!std.math.isFinite(v)) return a;
+    const clamped = std.math.clamp(@round(v), 0.0, 255.0);
+    return @intFromFloat(clamped);
+}
+
+/// Zero-allocation POD RGB (`0xRRGGBB`) color interpolator.
+pub const ColorTween = struct {
+    from: u32,
+    to: u32,
+    duration_s: f32,
+    easing: Easing = .in_out_cubic,
+
+    /// Interpolate R, G, and B channels at `elapsed_s` using `self.easing`.
+    /// Clamps cleanly on `NaN`, negative timestamps, non-positive durations,
+    /// overshooting easings (such as `out_back`), and `elapsed_s >= duration_s`.
+    pub fn valueAt(self: ColorTween, elapsed_s: f32) u32 {
+        if (std.math.isNan(elapsed_s)) return self.from;
+        if (std.math.isNan(self.duration_s) or self.duration_s <= 0.0) {
+            return if (elapsed_s >= 0.0) self.to else self.from;
+        }
+        if (elapsed_s <= 0.0) return self.from;
+        if (elapsed_s >= self.duration_s) return self.to;
+
+        const t = std.math.clamp(elapsed_s / self.duration_s, 0.0, 1.0);
+        const eased = self.easing.apply(t);
+
+        const r = lerpChannel(@truncate(self.from >> 16), @truncate(self.to >> 16), eased);
+        const g = lerpChannel(@truncate(self.from >> 8), @truncate(self.to >> 8), eased);
+        const b = lerpChannel(@truncate(self.from), @truncate(self.to), eased);
+        return (@as(u32, r) << 16) | (@as(u32, g) << 8) | @as(u32, b);
+    }
+
+    /// Returns `true` when `elapsed_s` has reached or passed `duration_s`.
+    /// Returns `false` for `NaN`.
+    pub fn isFinished(self: ColorTween, elapsed_s: f32) bool {
+        if (std.math.isNan(elapsed_s)) return false;
+        if (std.math.isNan(self.duration_s) or self.duration_s <= 0.0) {
+            return elapsed_s >= 0.0;
+        }
+        return elapsed_s >= self.duration_s;
+    }
+};
+
+/// Single keyframe stop in a `Keyframes` timeline.
+/// `easing` governs the transition from this stop to the following stop.
+pub const Keyframe = struct {
+    time_s: f32,
+    value: f32,
+    easing: Easing = .in_out_quad,
+};
+
+/// Zero-allocation fixed-size multi-stop scalar animation sequence.
+/// Expects `stops` ordered by non-decreasing `time_s`.
+pub fn Keyframes(comptime N: usize) type {
+    return struct {
+        const Self = @This();
+
+        stops: [N]Keyframe,
+
+        /// Sample the keyframe timeline at `elapsed_s`.
+        /// Handles `N == 0`, `N == 1`, timestamps before the first stop or after the
+        /// last stop, `NaN`, and zero-duration segments safely without division by zero.
+        pub fn valueAt(self: Self, elapsed_s: f32) f32 {
+            if (N == 0) return 0.0;
+            if (N == 1) return self.stops[0].value;
+            if (std.math.isNan(elapsed_s)) return self.stops[0].value;
+            if (elapsed_s <= self.stops[0].time_s) return self.stops[0].value;
+            if (elapsed_s >= self.stops[N - 1].time_s) return self.stops[N - 1].value;
+
+            var i: usize = 0;
+            while (i + 1 < N) : (i += 1) {
+                const a = self.stops[i];
+                const b = self.stops[i + 1];
+                if (elapsed_s <= b.time_s) {
+                    const span = b.time_s - a.time_s;
+                    if (!std.math.isFinite(span) or span <= 0.0) {
+                        return b.value;
+                    }
+                    const t = std.math.clamp((elapsed_s - a.time_s) / span, 0.0, 1.0);
+                    const eased = a.easing.apply(t);
+                    return a.value + (b.value - a.value) * eased;
+                }
+            }
+            return self.stops[N - 1].value;
+        }
+
+        /// Returns `true` when `elapsed_s` has reached or passed the final stop's `time_s`
+        /// (or immediately for `N == 0`). Returns `false` for `NaN`.
+        pub fn isFinished(self: Self, elapsed_s: f32) bool {
+            if (N == 0) return true;
+            if (std.math.isNan(elapsed_s)) return false;
+            return elapsed_s >= self.stops[N - 1].time_s;
+        }
+    };
+}
+
 // =============================================================================
 // Unit Tests
 // =============================================================================
@@ -439,4 +539,128 @@ test "Cycle phase and frameIndex" {
     const zero_c: Cycle = .{ .period = Duration.zero };
     try std.testing.expectEqual(@as(f32, 0.0), zero_c.phase(Time.fromMs(500)));
     try std.testing.expectEqual(@as(usize, 0), zero_c.frameIndex(Time.fromMs(500), 4));
+}
+
+test "ColorTween interpolates RGB channels, clamps NaN/negative/overshoot, and checks isFinished" {
+    const linear_ct: ColorTween = .{
+        .from = 0x00_40_80,
+        .to = 0xFF_80_00,
+        .duration_s = 2.0,
+        .easing = .linear,
+    };
+
+    // Start, negative, and NaN
+    try std.testing.expectEqual(@as(u32, 0x00_40_80), linear_ct.valueAt(0.0));
+    try std.testing.expectEqual(@as(u32, 0x00_40_80), linear_ct.valueAt(-1.5));
+    try std.testing.expectEqual(@as(u32, 0x00_40_80), linear_ct.valueAt(std.math.nan(f32)));
+    try std.testing.expect(!linear_ct.isFinished(0.0));
+    try std.testing.expect(!linear_ct.isFinished(-1.0));
+    try std.testing.expect(!linear_ct.isFinished(std.math.nan(f32)));
+
+    // Midpoint (t = 0.5): R=round(127.5)=128=0x80, G=round(96)=0x60, B=round(64)=0x40
+    try std.testing.expectEqual(@as(u32, 0x80_60_40), linear_ct.valueAt(1.0));
+    try std.testing.expect(!linear_ct.isFinished(1.0));
+
+    // End and past end
+    try std.testing.expectEqual(@as(u32, 0xFF_80_00), linear_ct.valueAt(2.0));
+    try std.testing.expectEqual(@as(u32, 0xFF_80_00), linear_ct.valueAt(9.5));
+    try std.testing.expect(linear_ct.isFinished(2.0));
+    try std.testing.expect(linear_ct.isFinished(9.5));
+
+    // Default easing (.in_out_cubic) midpoint is also 0.5
+    const cubic_ct: ColorTween = .{
+        .from = 0x00_00_00,
+        .to = 0xFE_FE_FE,
+        .duration_s = 1.0,
+    };
+    try std.testing.expectEqual(Easing.in_out_cubic, cubic_ct.easing);
+    try std.testing.expectEqual(@as(u32, 0x7F_7F_7F), cubic_ct.valueAt(0.5));
+
+    // Overshooting easing (out_back) must clamp channels cleanly into 0..255 without UB
+    const overshoot_ct: ColorTween = .{
+        .from = 0x00_FF_00,
+        .to = 0xFF_00_FF,
+        .duration_s = 1.0,
+        .easing = .out_back,
+    };
+    const overshot = overshoot_ct.valueAt(0.6);
+    try std.testing.expectEqual(@as(u32, 0xFF_00_FF), overshot);
+
+    // Zero or negative duration snaps cleanly at elapsed_s >= 0
+    const instant_ct: ColorTween = .{
+        .from = 0x11_22_33,
+        .to = 0xAA_BB_CC,
+        .duration_s = 0.0,
+    };
+    try std.testing.expectEqual(@as(u32, 0x11_22_33), instant_ct.valueAt(-0.1));
+    try std.testing.expect(!instant_ct.isFinished(-0.1));
+    try std.testing.expectEqual(@as(u32, 0xAA_BB_CC), instant_ct.valueAt(0.0));
+    try std.testing.expect(instant_ct.isFinished(0.0));
+}
+
+test "Keyframes handles N=0, N=1, multi-stop interpolation, zero-duration segments, NaN, and overshoot" {
+    // N == 0
+    const empty_kf: Keyframes(0) = .{ .stops = .{} };
+    try std.testing.expectEqual(@as(f32, 0.0), empty_kf.valueAt(0.0));
+    try std.testing.expectEqual(@as(f32, 0.0), empty_kf.valueAt(std.math.nan(f32)));
+    try std.testing.expect(empty_kf.isFinished(0.0));
+
+    // N == 1
+    const single_kf: Keyframes(1) = .{ .stops = .{
+        .{ .time_s = 0.5, .value = 42.0 },
+    } };
+    try std.testing.expectEqual(@as(f32, 42.0), single_kf.valueAt(0.0));
+    try std.testing.expectEqual(@as(f32, 42.0), single_kf.valueAt(1.0));
+    try std.testing.expectEqual(@as(f32, 42.0), single_kf.valueAt(std.math.nan(f32)));
+    try std.testing.expect(!single_kf.isFinished(0.25));
+    try std.testing.expect(!single_kf.isFinished(std.math.nan(f32)));
+    try std.testing.expect(single_kf.isFinished(0.5));
+    try std.testing.expect(single_kf.isFinished(2.0));
+
+    // Multi-stop timeline with distinct easings and a zero-duration step
+    const multi: Keyframes(4) = .{ .stops = .{
+        .{ .time_s = 1.0, .value = 0.0, .easing = .linear },
+        .{ .time_s = 2.0, .value = 100.0, .easing = .in_quad },
+        .{ .time_s = 2.0, .value = 200.0, .easing = .linear },
+        .{ .time_s = 4.0, .value = 400.0, .easing = .linear },
+    } };
+
+    // Before first stop & NaN & negative
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), multi.valueAt(-5.0), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), multi.valueAt(0.5), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.0), multi.valueAt(std.math.nan(f32)), 1e-6);
+    try std.testing.expect(!multi.isFinished(0.5));
+    try std.testing.expect(!multi.isFinished(std.math.nan(f32)));
+
+    // Segment 0 -> 1 (1.0..2.0, linear 0 -> 100)
+    try std.testing.expectApproxEqAbs(@as(f32, 50.0), multi.valueAt(1.5), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 100.0), multi.valueAt(2.0), 1e-5);
+
+    // Past zero-duration step into segment 2 -> 3 (2.0..4.0, linear 200 -> 400)
+    try std.testing.expectApproxEqAbs(@as(f32, 300.0), multi.valueAt(3.0), 1e-5);
+    try std.testing.expect(!multi.isFinished(3.0));
+
+    // At and past final stop
+    try std.testing.expectApproxEqAbs(@as(f32, 400.0), multi.valueAt(4.0), 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 400.0), multi.valueAt(10.0), 1e-5);
+    try std.testing.expect(multi.isFinished(4.0));
+    try std.testing.expect(multi.isFinished(10.0));
+
+    // Zero-duration only timeline (all stops at same timestamp)
+    const zero_span: Keyframes(2) = .{ .stops = .{
+        .{ .time_s = 1.0, .value = 10.0 },
+        .{ .time_s = 1.0, .value = 20.0 },
+    } };
+    try std.testing.expectApproxEqAbs(@as(f32, 10.0), zero_span.valueAt(0.5), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 10.0), zero_span.valueAt(1.0), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 20.0), zero_span.valueAt(1.5), 1e-6);
+
+    // Overshooting easing (out_back) produces finite values
+    const bouncy: Keyframes(2) = .{ .stops = .{
+        .{ .time_s = 0.0, .value = 0.0, .easing = .out_back },
+        .{ .time_s = 1.0, .value = 10.0 },
+    } };
+    const mid_bounce = bouncy.valueAt(0.6);
+    try std.testing.expect(std.math.isFinite(mid_bounce));
+    try std.testing.expect(mid_bounce > 10.0);
 }
