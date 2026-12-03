@@ -46,7 +46,7 @@ fn truncateWithEllipsis(allocator: Allocator, text: []const u8, max_cols: usize)
     return .{ .slice = out, .cols = prefix.cols + 1 };
 }
 
-/// Zero-allocation POD token usage meter for AI-harness status bars.
+/// Zero-allocation POD token usage meter for status bars.
 ///
 /// Renders a crisp single-row meter such as:
 ///   `▓▓▓░░░░░░░ 42.1k/200k (21%)`
@@ -297,7 +297,7 @@ pub const TokenMeter = struct {
     }
 };
 
-/// Single-row bottom AI-harness HUD status bar over borrowed segment slices.
+/// Single-row bottom status bar over borrowed segment slices.
 ///
 /// Supports three alignment zones (`left`, `center`, `right`), optional live
 /// `streaming_label` + `spinner_frame`, and an optional right-aligned `TokenMeter`.

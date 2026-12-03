@@ -1,4 +1,4 @@
-//! AI-harness multi-line prompt composer widget (`PromptInput`), built on `TextArea`.
+//! Multi-line prompt composer widget (`PromptInput`), built on `TextArea`.
 //!
 //! Features:
 //! - Auto-growing height (`min_rows..max_rows`) with internal scrolling beyond `max_rows`
