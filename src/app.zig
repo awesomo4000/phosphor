@@ -707,6 +707,8 @@ pub fn App(comptime Module: type) type {
             is_layout = findCanvasRef(&root) == null;
 
             const term_fd = renderer.getTerminalFd();
+            var demux = InputDemux.init(allocator);
+            defer demux.deinit();
 
             // Event loop
             while (true) {
@@ -717,7 +719,67 @@ pub fn App(comptime Module: type) type {
                 const is_animating = subs.animation_frame != null;
 
                 // Input handling
-                if (is_animating) {
+                if (subs.paste != null or demux.isPasting()) {
+                    var dispatch = struct {
+                        model: *Model,
+                        allocator: Allocator,
+                        subs: Subs(Msg),
+                        effects: *std.ArrayList(Effect(Msg)),
+
+                        fn handle(self: *@This(), ev: InputDemux.Event) void {
+                            switch (ev) {
+                                .key => |key| {
+                                    if (self.subs.keyboard) |wrap_key| {
+                                        self.effects.append(self.allocator, Module.update(self.model, wrap_key(key), self.allocator)) catch {};
+                                    }
+                                },
+                                .mouse => |mouse_ev| {
+                                    if (self.subs.mouse) |wrap_mouse| {
+                                        self.effects.append(self.allocator, Module.update(self.model, wrap_mouse(mouse_ev), self.allocator)) catch {};
+                                    }
+                                },
+                                .paste => |payload| {
+                                    if (self.subs.paste) |wrap_paste| {
+                                        self.effects.append(self.allocator, Module.update(self.model, wrap_paste(payload), self.allocator)) catch {};
+                                    }
+                                },
+                            }
+                        }
+                    }{
+                        .model = model,
+                        .allocator = allocator,
+                        .subs = subs,
+                        .effects = &effects,
+                    };
+
+                    var read_buf: [4096]u8 = undefined;
+                    if (is_animating) {
+                        const n = readNonblocking(term_fd, &read_buf);
+                        if (n > 0) {
+                            demux.feed(read_buf[0..n], subs.paste != null, &dispatch) catch {};
+                        } else if (demux.hasPendingPrefix()) {
+                            demux.flushPending(&dispatch) catch {};
+                        }
+                    } else {
+                        const timeout_ms: i32 = if (demux.hasPendingPrefix()) 5 else 100;
+                        switch (thermite.terminal.pollInput(term_fd, timeout_ms) catch .timeout) {
+                            .ready => {
+                                const n = readNonblocking(term_fd, &read_buf);
+                                if (n > 0) {
+                                    demux.feed(read_buf[0..n], subs.paste != null, &dispatch) catch {};
+                                } else if (demux.hasPendingPrefix()) {
+                                    demux.flushPending(&dispatch) catch {};
+                                }
+                            },
+                            .timeout => {
+                                if (demux.hasPendingPrefix()) {
+                                    demux.flushPending(&dispatch) catch {};
+                                }
+                            },
+                            .resize => {},
+                        }
+                    }
+                } else if (is_animating) {
                     // Non-blocking key check when animating
                     if (thermite.terminal.readKeyEvent(io, term_fd)) |key| {
                         if (subs.keyboard) |wrap_key| {
@@ -851,9 +913,12 @@ pub fn App(comptime Module: type) type {
             // Install signal handlers (SIGINT cleanup + SIGWINCH resize + SIGCONT)
             thermite.terminal.installSignalHandlers(renderer.getTerminalFd());
 
-            // Input queue for threaded input (keys + SGR mouse, mapped through Subs(Msg) on main thread)
-            var queue = Queue(thermite.InputEvent).init(allocator, io);
+            // Raw byte queue for threaded input (demultiplexed on main thread into keys, mouse, and pastes)
+            var queue = Queue(u8).init(allocator, io);
             defer queue.deinit();
+
+            var demux = InputDemux.init(allocator);
+            defer demux.deinit();
 
             // Track dynamic SGR 1006 mouse mode state
             var mouse_enabled = false;
@@ -917,8 +982,6 @@ pub fn App(comptime Module: type) type {
             root = Module.view(model, &ui);
             is_layout = findCanvasRef(&root) == null;
 
-            // Input buffer for draining queue
-            var input_buf: [64]thermite.InputEvent = undefined;
             var last_scroll_ms: i64 = 0;
             const SCROLL_MIN_INTERVAL_MS: i64 = 75;
             var needs_render: bool = true;
@@ -941,56 +1004,95 @@ pub fn App(comptime Module: type) type {
                     mouse_enabled = false;
                 }
 
-                // 1. Collect effects from queued keyboard & mouse events
+                // 1. Collect effects from queued keyboard, mouse, and bracketed-paste events
                 // Coalesce consecutive mouse move/drag events AND trackpad scroll bursts
                 // so 2-finger trackpad gestures feel smooth instead of twitchy/jumpy.
-                const events = queue.drain(&input_buf);
-                if (events.len > 0) needs_render = true;
-                var scroll_net: i32 = 0;
-                var last_scroll_ev: ?thermite.MouseEvent = null;
+                const raw_bytes = queue.drainAlloc(allocator) catch &.{};
+                defer if (raw_bytes.len > 0) allocator.free(raw_bytes);
 
-                for (events, 0..) |ev, ev_idx| {
-                    if (ev == .mouse) {
-                        if (ev.mouse.kind == .move or ev.mouse.kind == .drag) {
-                            if (ev_idx + 1 < events.len) {
-                                const next_ev = events[ev_idx + 1];
-                                if (next_ev == .mouse and next_ev.mouse.kind == ev.mouse.kind) {
-                                    continue;
-                                }
+                var dispatch = struct {
+                    model: *Model,
+                    allocator: Allocator,
+                    subs: Subs(Msg),
+                    effects: *std.ArrayList(Effect(Msg)),
+                    pending_motion: ?thermite.MouseEvent = null,
+                    scroll_net: i32 = 0,
+                    last_scroll_ev: ?thermite.MouseEvent = null,
+                    dispatched_any: bool = false,
+
+                    fn flushMotion(self: *@This()) void {
+                        if (self.pending_motion) |m| {
+                            self.pending_motion = null;
+                            if (self.subs.mouse) |wrap_mouse| {
+                                self.effects.append(self.allocator, Module.update(self.model, wrap_mouse(m), self.allocator)) catch {};
                             }
-                        } else if (ev.mouse.kind == .scroll) {
-                            if (ev.mouse.button == .wheel_up) {
-                                scroll_net += 1;
-                                last_scroll_ev = ev.mouse;
-                            } else if (ev.mouse.button == .wheel_down) {
-                                scroll_net -= 1;
-                                last_scroll_ev = ev.mouse;
-                            }
-                            continue;
                         }
                     }
-                    switch (ev) {
-                        .key => |key| {
-                            if (subs.keyboard) |wrap_key| {
-                                effects.append(allocator, Module.update(model, wrap_key(key), allocator)) catch {};
-                            }
-                        },
-                        .mouse => |mouse_ev| {
-                            if (subs.mouse) |wrap_mouse| {
-                                effects.append(allocator, Module.update(model, wrap_mouse(mouse_ev), allocator)) catch {};
-                            }
-                        },
-                    }
-                }
 
-                // Emit at most one net-direction scroll step per cadence window (~45ms)
-                if (scroll_net != 0) {
-                    if (last_scroll_ev) |base_ev| {
+                    fn handle(self: *@This(), ev: InputDemux.Event) void {
+                        self.dispatched_any = true;
+                        switch (ev) {
+                            .mouse => |mouse_ev| {
+                                if (mouse_ev.kind == .move or mouse_ev.kind == .drag) {
+                                    if (self.pending_motion) |prev| {
+                                        if (prev.kind != mouse_ev.kind) self.flushMotion();
+                                    }
+                                    self.pending_motion = mouse_ev;
+                                    return;
+                                }
+                                if (mouse_ev.kind == .scroll) {
+                                    self.flushMotion();
+                                    if (mouse_ev.button == .wheel_up) {
+                                        self.scroll_net += 1;
+                                        self.last_scroll_ev = mouse_ev;
+                                    } else if (mouse_ev.button == .wheel_down) {
+                                        self.scroll_net -= 1;
+                                        self.last_scroll_ev = mouse_ev;
+                                    }
+                                    return;
+                                }
+                                self.flushMotion();
+                                if (self.subs.mouse) |wrap_mouse| {
+                                    self.effects.append(self.allocator, Module.update(self.model, wrap_mouse(mouse_ev), self.allocator)) catch {};
+                                }
+                            },
+                            .key => |key| {
+                                self.flushMotion();
+                                if (self.subs.keyboard) |wrap_key| {
+                                    self.effects.append(self.allocator, Module.update(self.model, wrap_key(key), self.allocator)) catch {};
+                                }
+                            },
+                            .paste => |payload| {
+                                self.flushMotion();
+                                if (self.subs.paste) |wrap_paste| {
+                                    self.effects.append(self.allocator, Module.update(self.model, wrap_paste(payload), self.allocator)) catch {};
+                                }
+                            },
+                        }
+                    }
+                }{
+                    .model = model,
+                    .allocator = allocator,
+                    .subs = subs,
+                    .effects = &effects,
+                };
+
+                if (raw_bytes.len > 0) {
+                    demux.feed(raw_bytes, subs.paste != null, &dispatch) catch {};
+                } else if (demux.hasPendingPrefix()) {
+                    demux.flushPending(&dispatch) catch {};
+                }
+                dispatch.flushMotion();
+                if (dispatch.dispatched_any) needs_render = true;
+
+                // Emit at most one net-direction scroll step per cadence window (~75ms)
+                if (dispatch.scroll_net != 0) {
+                    if (dispatch.last_scroll_ev) |base_ev| {
                         const scroll_now = milliTimestamp(io);
                         if (scroll_now - last_scroll_ms >= SCROLL_MIN_INTERVAL_MS) {
                             last_scroll_ms = scroll_now;
                             var coalesced = base_ev;
-                            coalesced.button = if (scroll_net > 0) .wheel_up else .wheel_down;
+                            coalesced.button = if (dispatch.scroll_net > 0) .wheel_up else .wheel_down;
                             if (subs.mouse) |wrap_mouse| {
                                 effects.append(allocator, Module.update(model, wrap_mouse(coalesced), allocator)) catch {};
                             }
@@ -1052,7 +1154,8 @@ pub fn App(comptime Module: type) type {
 
                 // If nothing changed and we are not animating, sleep until input arrives (zero idle renders / 0% CPU)
                 if (!needs_render) {
-                    _ = queue.waitForData(25);
+                    const wait_ms: u32 = if (demux.hasPendingPrefix()) 5 else 25;
+                    _ = queue.waitForData(wait_ms);
                     last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
                     continue;
                 }
@@ -1108,22 +1211,24 @@ pub fn App(comptime Module: type) type {
                     paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.is_multiplexer));
                 } else {
                     // Event-driven idle: wait for next input event (or 25ms for signal/resize checks)
-                    _ = queue.waitForData(25);
+                    const wait_ms: u32 = if (demux.hasPendingPrefix()) 5 else 25;
+                    _ = queue.waitForData(wait_ms);
                     last_frame_ns = Io.Timestamp.now(io, .awake).nanoseconds;
                 }
             }
         }
 
-        /// Input thread function - reads keys and SGR mouse events and pushes to queue.
+        /// Input thread function - reads raw terminal bytes and pushes them to the queue
+        /// for main-thread demultiplexing (keys, SGR mouse, and bracketed pastes).
         /// Uses blocking read for efficiency. Thread is woken via Device
         /// Status Report when it's time to shut down.
         fn inputThreadFn(
-            queue: *Queue(thermite.InputEvent),
+            queue: *Queue(u8),
             running: *std.atomic.Value(bool),
             term_fd: i32,
         ) void {
             // Use blocking read like libvaxis - no poll() at all
-            var buf: [64]u8 = undefined;
+            var buf: [4096]u8 = undefined;
             while (running.load(.acquire)) {
                 // Blocking read - sleeps until input arrives
                 const n = std.posix.read(term_fd, &buf) catch |err| {
@@ -1135,16 +1240,7 @@ pub fn App(comptime Module: type) type {
                 // Check running - we might have been woken by DSR for shutdown
                 if (!running.load(.acquire)) break;
 
-                // Parse the input bytes into key and mouse events
-                var i: usize = 0;
-                while (i < n) {
-                    if (thermite.terminal.parseInputFromBytes(buf[i..n])) |result| {
-                        queue.push(result.event);
-                        i += result.bytes_consumed;
-                    } else {
-                        i += 1; // Skip unparseable byte
-                    }
-                }
+                queue.pushSlice(buf[0..n]);
             }
         }
 
@@ -1421,6 +1517,125 @@ pub fn App(comptime Module: type) type {
 fn milliTimestamp(io: Io) i64 {
     return Io.Timestamp.now(io, .awake).toMilliseconds();
 }
+
+/// Non-blocking read of up to `buf.len` bytes from a terminal fd.
+fn readNonblocking(fd: i32, buf: []u8) usize {
+    const posix = std.posix;
+    const rc = posix.system.fcntl(fd, posix.F.GETFL, @as(usize, 0));
+    if (posix.errno(rc) != .SUCCESS) return 0;
+    const old_flags: usize = @intCast(rc);
+    const nonblock: usize = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
+    if (posix.errno(posix.system.fcntl(fd, posix.F.SETFL, old_flags | nonblock)) != .SUCCESS) return 0;
+    defer _ = posix.system.fcntl(fd, posix.F.SETFL, old_flags);
+    return posix.read(fd, buf) catch 0;
+}
+
+/// Demultiplexes raw terminal input bytes into typed events (keys, SGR mouse,
+/// and—when `paste_enabled` is true—coalesced bracketed paste payloads).
+const InputDemux = struct {
+    allocator: Allocator,
+    paste_buf: thermite.terminal.PasteBuffer,
+    normal_buf: std.ArrayListUnmanaged(u8) = .empty,
+
+    pub const Event = union(enum) {
+        key: Key,
+        mouse: thermite.MouseEvent,
+        /// Slice into `paste_buf`'s internal storage; valid for the duration of the callback.
+        paste: []const u8,
+    };
+
+    pub fn init(allocator: Allocator) InputDemux {
+        return .{
+            .allocator = allocator,
+            .paste_buf = thermite.terminal.PasteBuffer.init(allocator),
+        };
+    }
+
+    pub fn deinit(self: *InputDemux) void {
+        self.paste_buf.deinit();
+        self.normal_buf.deinit(self.allocator);
+    }
+
+    pub fn isPasting(self: *const InputDemux) bool {
+        return self.paste_buf.isPasting();
+    }
+
+    pub fn hasPendingPrefix(self: *const InputDemux) bool {
+        return !self.paste_buf.isPasting() and self.paste_buf.pending_len > 0;
+    }
+
+    /// Feed raw terminal bytes. Invokes `handler.handle(ev)` for each decoded event
+    /// in stream order. When `paste_enabled` is false (and no paste is currently in
+    /// progress), bracketed paste markers pass through as `.key = .paste_start`/`.paste_end`.
+    pub fn feed(self: *InputDemux, bytes: []const u8, paste_enabled: bool, handler: anytype) !void {
+        if (paste_enabled or self.paste_buf.isPasting()) {
+            var off: usize = 0;
+            while (off < bytes.len) {
+                const step = (try self.paste_buf.feedStep(bytes[off..])) orelse break;
+                off += step.bytes_consumed;
+                switch (step.chunk) {
+                    .normal => |s| try self.normal_buf.appendSlice(self.allocator, s),
+                    .paste => |payload| {
+                        self.drainNormal(handler);
+                        handler.handle(.{ .paste = payload });
+                    },
+                }
+            }
+            self.drainNormal(handler);
+        } else {
+            if (self.paste_buf.pending_len > 0) {
+                if (try self.paste_buf.flush()) |chunk| {
+                    switch (chunk) {
+                        .normal => |s| try self.normal_buf.appendSlice(self.allocator, s),
+                        .paste => {},
+                    }
+                }
+            }
+            try self.normal_buf.appendSlice(self.allocator, bytes);
+            self.drainNormal(handler);
+        }
+    }
+
+    /// Flush a pending non-paste escape prefix (e.g., a lone Escape keypress after a short timeout).
+    pub fn flushPending(self: *InputDemux, handler: anytype) !void {
+        if (self.hasPendingPrefix()) {
+            if (try self.paste_buf.flush()) |chunk| {
+                switch (chunk) {
+                    .normal => |s| try self.normal_buf.appendSlice(self.allocator, s),
+                    .paste => |payload| {
+                        self.drainNormal(handler);
+                        handler.handle(.{ .paste = payload });
+                    },
+                }
+            }
+        }
+        self.drainNormal(handler);
+    }
+
+    fn drainNormal(self: *InputDemux, handler: anytype) void {
+        var i: usize = 0;
+        const data = self.normal_buf.items;
+        while (i < data.len) {
+            if (thermite.terminal.parseInputFromBytes(data[i..])) |result| {
+                switch (result.event) {
+                    .key => |k| handler.handle(.{ .key = k }),
+                    .mouse => |m| handler.handle(.{ .mouse = m }),
+                }
+                i += result.bytes_consumed;
+            } else {
+                // Incomplete SGR mouse sequence — keep remaining bytes for the next feed.
+                break;
+            }
+        }
+        if (i > 0) {
+            const rem = data.len - i;
+            if (rem > 0) {
+                std.mem.copyForwards(u8, self.normal_buf.items[0..rem], self.normal_buf.items[i..]);
+            }
+            self.normal_buf.items.len = rem;
+        }
+    }
+};
 
 // ============================================
 // Terminal abstraction (minimal for simple backend)
@@ -1755,4 +1970,120 @@ test "Ui container builders (box, modal, paragraph, scrollView) and TestApp.Ui i
     const modal_node = ui.modal(para_node, .{ .title = "Notice", .max_width = 30, .max_height = 8 });
     const m_res = try renderTreeWithPositions(&modal_node, .{ .x = 0, .y = 0, .w = 40, .h = 14 }, arena.allocator());
     try std.testing.expect(m_res.commands.len > 0);
+}
+
+test "InputDemux: coalesces bracketed paste when paste subscription is active" {
+    const testing = std.testing;
+    const PASTE_START = thermite.terminal.PASTE_START;
+    const PASTE_END = thermite.terminal.PASTE_END;
+
+    const Recorder = struct {
+        allocator: Allocator,
+        keys: std.ArrayListUnmanaged(Key) = .empty,
+        mice: std.ArrayListUnmanaged(thermite.MouseEvent) = .empty,
+        pastes: std.ArrayListUnmanaged([]u8) = .empty,
+
+        fn deinit(self: *@This()) void {
+            for (self.pastes.items) |p| self.allocator.free(p);
+            self.pastes.deinit(self.allocator);
+            self.keys.deinit(self.allocator);
+            self.mice.deinit(self.allocator);
+        }
+
+        fn handle(self: *@This(), ev: InputDemux.Event) void {
+            switch (ev) {
+                .key => |k| self.keys.append(self.allocator, k) catch {},
+                .mouse => |m| self.mice.append(self.allocator, m) catch {},
+                .paste => |p| {
+                    const duped = self.allocator.dupe(u8, p) catch return;
+                    self.pastes.append(self.allocator, duped) catch self.allocator.free(duped);
+                },
+            }
+        }
+    };
+
+    var demux = InputDemux.init(testing.allocator);
+    defer demux.deinit();
+
+    var rec = Recorder{ .allocator = testing.allocator };
+    defer rec.deinit();
+
+    // Mixed stream: key, arrow key, bracketed paste, SGR mouse press, key
+    const stream = "a\x1b[A" ++ PASTE_START ++ "hello\nworld" ++ PASTE_END ++ "\x1b[<0;10;5Mb";
+    try demux.feed(stream, true, &rec);
+
+    try testing.expectEqual(@as(usize, 3), rec.keys.items.len);
+    try testing.expectEqual(Key{ .char = 'a' }, rec.keys.items[0]);
+    try testing.expectEqual(Key.up, rec.keys.items[1]);
+    try testing.expectEqual(Key{ .char = 'b' }, rec.keys.items[2]);
+
+    try testing.expectEqual(@as(usize, 1), rec.mice.items.len);
+    try testing.expectEqual(@as(u16, 9), rec.mice.items[0].x);
+    try testing.expectEqual(@as(u16, 4), rec.mice.items[0].y);
+
+    try testing.expectEqual(@as(usize, 1), rec.pastes.items.len);
+    try testing.expectEqualStrings("hello\nworld", rec.pastes.items[0]);
+
+    // Byte-by-byte fragmented feed of the exact same stream
+    var rec2 = Recorder{ .allocator = testing.allocator };
+    defer rec2.deinit();
+    for (stream) |byte| {
+        const one = [_]u8{byte};
+        try demux.feed(&one, true, &rec2);
+    }
+    try testing.expectEqual(@as(usize, 3), rec2.keys.items.len);
+    try testing.expectEqual(Key.up, rec2.keys.items[1]);
+    try testing.expectEqual(@as(usize, 1), rec2.mice.items.len);
+    try testing.expectEqual(@as(usize, 1), rec2.pastes.items.len);
+    try testing.expectEqualStrings("hello\nworld", rec2.pastes.items[0]);
+
+    // Lone Escape key flushed via flushPending
+    var rec3 = Recorder{ .allocator = testing.allocator };
+    defer rec3.deinit();
+    try demux.feed("\x1b", true, &rec3);
+    try testing.expect(demux.hasPendingPrefix());
+    try testing.expectEqual(@as(usize, 0), rec3.keys.items.len);
+    try demux.flushPending(&rec3);
+    try testing.expect(!demux.hasPendingPrefix());
+    try testing.expectEqual(@as(usize, 1), rec3.keys.items.len);
+    try testing.expectEqual(Key.escape, rec3.keys.items[0]);
+}
+
+test "InputDemux: preserves paste_start/paste_end keys when paste subscription is inactive" {
+    const testing = std.testing;
+    const PASTE_START = thermite.terminal.PASTE_START;
+    const PASTE_END = thermite.terminal.PASTE_END;
+
+    const Recorder = struct {
+        allocator: Allocator,
+        keys: std.ArrayListUnmanaged(Key) = .empty,
+        paste_count: usize = 0,
+
+        fn deinit(self: *@This()) void {
+            self.keys.deinit(self.allocator);
+        }
+
+        fn handle(self: *@This(), ev: InputDemux.Event) void {
+            switch (ev) {
+                .key => |k| self.keys.append(self.allocator, k) catch {},
+                .mouse => {},
+                .paste => self.paste_count += 1,
+            }
+        }
+    };
+
+    var demux = InputDemux.init(testing.allocator);
+    defer demux.deinit();
+
+    var rec = Recorder{ .allocator = testing.allocator };
+    defer rec.deinit();
+
+    try demux.feed(PASTE_START ++ "xy" ++ PASTE_END, false, &rec);
+
+    try testing.expectEqual(@as(usize, 0), rec.paste_count);
+    try testing.expectEqual(@as(usize, 4), rec.keys.items.len);
+    try testing.expectEqual(Key.paste_start, rec.keys.items[0]);
+    try testing.expectEqual(Key{ .char = 'x' }, rec.keys.items[1]);
+    try testing.expectEqual(Key{ .char = 'y' }, rec.keys.items[2]);
+    try testing.expectEqual(Key.paste_end, rec.keys.items[3]);
 }
