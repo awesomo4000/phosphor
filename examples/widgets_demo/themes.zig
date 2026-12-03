@@ -1,6 +1,33 @@
 //! 24-bit RGB theme definitions for the Phosphor widgets showcase demo.
+//!
+//! Built directly on top of `phosphor.Theme` presets, plus demo-only themes
+//! expressed as `phosphor.Theme` values and wrapped with comptime-derived hex
+//! strings for the preview table.
 
+const phosphor = @import("phosphor");
+pub const PhosphorTheme = phosphor.Theme;
+
+fn hexDigit(nibble: u4) u8 {
+    return if (nibble < 10) '0' + @as(u8, nibble) else 'A' + @as(u8, nibble - 10);
+}
+
+fn formatHex(comptime rgb: u32) *const [7]u8 {
+    const v = rgb & 0x00FFFFFF;
+    return &.{
+        '#',
+        hexDigit(@intCast((v >> 20) & 0xF)),
+        hexDigit(@intCast((v >> 16) & 0xF)),
+        hexDigit(@intCast((v >> 12) & 0xF)),
+        hexDigit(@intCast((v >> 8) & 0xF)),
+        hexDigit(@intCast((v >> 4) & 0xF)),
+        hexDigit(@intCast(v & 0xF)),
+    };
+}
+
+/// Demo theme view derived from a canonical `phosphor.Theme`, adding
+/// precomputed `#RRGGBB` strings used by the Themes tab swatch table.
 pub const Theme = struct {
+    base: PhosphorTheme,
     name: []const u8,
     short_name: []const u8,
     tagline: []const u8,
@@ -16,185 +43,129 @@ pub const Theme = struct {
     hex_primary: []const u8,
     hex_accent: []const u8,
     hex_muted: []const u8,
+
+    pub fn fromPhosphor(comptime base: PhosphorTheme) Theme {
+        return .{
+            .base = base,
+            .name = base.name,
+            .short_name = base.short_name,
+            .tagline = base.tagline,
+            .border = base.border,
+            .accent = base.accent,
+            .secondary = base.secondary,
+            .text = base.text,
+            .muted = base.muted,
+            .surface_hover = base.surface_hover,
+            .surface_active = base.surface_active,
+            .bar_filled = base.bar_filled,
+            .bar_empty = base.bar_empty,
+            .hex_primary = formatHex(base.accent),
+            .hex_accent = formatHex(base.secondary),
+            .hex_muted = formatHex(base.muted),
+        };
+    }
+
+    pub fn toPhosphor(self: Theme) PhosphorTheme {
+        return self.base;
+    }
+
+    pub fn apply(self: Theme, widget_ptr: anytype) void {
+        self.base.apply(widget_ptr);
+    }
 };
 
-pub const themes = [_]Theme{
-    .{
-        .name = "Green Phosphor",
-        .short_name = "Green Phosphor",
-        .tagline = "Classic oscilloscope CRT glow with crisp emerald luminance.",
-        .border = 0x26583E,
-        .accent = 0x33FF88,
-        .secondary = 0x88E8B0,
-        .text = 0xD8F8E6,
-        .muted = 0x568068,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x242424,
-        .bar_filled = 0x33FF88,
-        .bar_empty = 0x1A3324,
-        .hex_primary = "#33FF88",
-        .hex_accent = "#88E8B0",
-        .hex_muted = "#568068",
-    },
-    .{
-        .name = "Amber Phosphor",
-        .short_name = "Amber Phosphor",
-        .tagline = "Warm vintage terminal amber easy on late-night eyes.",
-        .border = 0x6B481E,
-        .accent = 0xFFBB33,
-        .secondary = 0xF0CE78,
-        .text = 0xF8EBD0,
-        .muted = 0x8F6D42,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x242424,
-        .bar_filled = 0xFFAA22,
-        .bar_empty = 0x382610,
-        .hex_primary = "#FFBB33",
-        .hex_accent = "#F0CE78",
-        .hex_muted = "#8F6D42",
-    },
-    .{
-        .name = "Monochrome White",
-        .short_name = "Monochrome White",
-        .tagline = "High-contrast studio CRT white with cool slate grays.",
-        .border = 0x4A5564,
-        .accent = 0xF0F6FC,
-        .secondary = 0xBCC8D6,
-        .text = 0xDFE8F2,
-        .muted = 0x6E7B8B,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x262626,
-        .bar_filled = 0xE2ECF5,
-        .bar_empty = 0x2A323C,
-        .hex_primary = "#F0F6FC",
-        .hex_accent = "#BCC8D6",
-        .hex_muted = "#6E7B8B",
-    },
-    .{
-        .name = "Cyberpunk Cyan",
-        .short_name = "Cyberpunk Cyan",
-        .tagline = "Electric neon cyan paired with razor-sharp magenta.",
-        .border = 0x1C5D70,
-        .accent = 0x00E5FF,
-        .secondary = 0xFF4D94,
-        .text = 0xDCF6FC,
-        .muted = 0x4C7685,
-        .surface_hover = 0x181818,
-        .surface_active = 0x242424,
-        .bar_filled = 0xFF4D94,
-        .bar_empty = 0x1C323E,
-        .hex_primary = "#00E5FF",
-        .hex_accent = "#FF4D94",
-        .hex_muted = "#4C7685",
-    },
-    .{
-        .name = "Synthwave Sunset",
-        .short_name = "Synthwave Sunset",
-        .tagline = "80s outrun horizon: hot pink, ultraviolet, and gold.",
-        .border = 0x6A326E,
-        .accent = 0xFF66CC,
-        .secondary = 0xFFD166,
-        .text = 0xF8E4F4,
-        .muted = 0x8D6196,
-        .surface_hover = 0x1C1C1C,
-        .surface_active = 0x282828,
-        .bar_filled = 0xFFD166,
-        .bar_empty = 0x361E42,
-        .hex_primary = "#FF66CC",
-        .hex_accent = "#FFD166",
-        .hex_muted = "#8D6196",
-    },
-    .{
-        .name = "Nord Frost",
-        .short_name = "Nord Frost",
-        .tagline = "Calm arctic palette inspired by polar twilight.",
-        .border = 0x434C5E,
-        .accent = 0x88C0D0,
-        .secondary = 0xA3BE8C,
-        .text = 0xE5E9F0,
-        .muted = 0x67748C,
-        .surface_hover = 0x1C1C1C,
-        .surface_active = 0x262626,
-        .bar_filled = 0x88C0D0,
-        .bar_empty = 0x333B4A,
-        .hex_primary = "#88C0D0",
-        .hex_accent = "#A3BE8C",
-        .hex_muted = "#67748C",
-    },
-    .{
-        .name = "Dracula",
-        .short_name = "Dracula",
-        .tagline = "Vibrant violet, neon mint, and crisp vampire contrast.",
-        .border = 0x524873,
-        .accent = 0xBD93F9,
-        .secondary = 0x50FA7B,
-        .text = 0xF4F4EE,
-        .muted = 0x6D78A3,
-        .surface_hover = 0x1C1C1C,
-        .surface_active = 0x262626,
-        .bar_filled = 0x50FA7B,
-        .bar_empty = 0x36394D,
-        .hex_primary = "#BD93F9",
-        .hex_accent = "#50FA7B",
-        .hex_muted = "#6D78A3",
-    },
-    .{
-        .name = "Gruvbox Warm",
-        .short_name = "Gruvbox Warm",
-        .tagline = "Earthy retro groove with burnt orange and mustard gold.",
-        .border = 0x665C54,
-        .accent = 0xFABD2F,
-        .secondary = 0xFE8019,
-        .text = 0xEBDBB2,
-        .muted = 0x928374,
-        .surface_hover = 0x1E1E1E,
-        .surface_active = 0x2A2A2A,
-        .bar_filled = 0xFE8019,
-        .bar_empty = 0x3C3836,
-        .hex_primary = "#FABD2F",
-        .hex_accent = "#FE8019",
-        .hex_muted = "#928374",
-    },
-    .{
-        .name = "Tokyo Night",
-        .short_name = "Tokyo Night",
-        .tagline = "Midnight neon indigo and serene rain-washed teal.",
-        .border = 0x3B4261,
-        .accent = 0x7AA2F7,
-        .secondary = 0x73DACA,
-        .text = 0xC0CAF5,
-        .muted = 0x5E6894,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x262626,
-        .bar_filled = 0x73DACA,
-        .bar_empty = 0x262B42,
-        .hex_primary = "#7AA2F7",
-        .hex_accent = "#73DACA",
-        .hex_muted = "#5E6894",
-    },
-    .{
-        .name = "Solarized Dark",
-        .short_name = "Solarized Dark",
-        .tagline = "Precision-engineered Lab color harmony for long sessions.",
-        .border = 0x26525C,
-        .accent = 0x2AA198,
-        .secondary = 0xB58900,
-        .text = 0xA8B8B8,
-        .muted = 0x586E75,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x242424,
-        .bar_filled = 0x2AA198,
-        .bar_empty = 0x073642,
-        .hex_primary = "#2AA198",
-        .hex_accent = "#B58900",
-        .hex_muted = "#586E75",
-    },
+// Demo-only extra themes expressed as first-class `phosphor.Theme` values.
+pub const monochrome_white: PhosphorTheme = .{
+    .name = "Monochrome White",
+    .short_name = "Mono",
+    .tagline = "High-contrast studio CRT white with cool slate grays.",
+    .border = 0x4A5564,
+    .accent = 0xF0F6FC,
+    .secondary = 0xBCC8D6,
+    .text = 0xDFE8F2,
+    .muted = 0x6E7B8B,
+    .surface_hover = 0x1A1A1A,
+    .surface_active = 0x262626,
+    .bar_filled = 0xE2ECF5,
+    .bar_empty = 0x2A323C,
+    .success = 0xA7F3D0,
+    .warning = 0xFDE68A,
+    .danger = 0xFCA5A5,
+};
+
+pub const cyberpunk_cyan: PhosphorTheme = .{
+    .name = "Cyberpunk Cyan",
+    .short_name = "Cyber",
+    .tagline = "Electric neon cyan paired with razor-sharp magenta.",
+    .border = 0x1C5D70,
+    .accent = 0x00E5FF,
+    .secondary = 0xFF4D94,
+    .text = 0xDCF6FC,
+    .muted = 0x4C7685,
+    .surface_hover = 0x181818,
+    .surface_active = 0x242424,
+    .bar_filled = 0xFF4D94,
+    .bar_empty = 0x1C323E,
+    .success = 0x00F5A0,
+    .warning = 0xFFE066,
+    .danger = 0xFF4D94,
+};
+
+pub const synthwave_sunset: PhosphorTheme = .{
+    .name = "Synthwave Sunset",
+    .short_name = "Synth",
+    .tagline = "80s outrun horizon: hot pink, ultraviolet, and gold.",
+    .border = 0x6A326E,
+    .accent = 0xFF66CC,
+    .secondary = 0xFFD166,
+    .text = 0xF8E4F4,
+    .muted = 0x8D6196,
+    .surface_hover = 0x1C1C1C,
+    .surface_active = 0x282828,
+    .bar_filled = 0xFFD166,
+    .bar_empty = 0x361E42,
+    .success = 0x72F1B8,
+    .warning = 0xFFD166,
+    .danger = 0xFE4450,
+};
+
+pub const dracula: PhosphorTheme = .{
+    .name = "Dracula",
+    .short_name = "Dracula",
+    .tagline = "Vibrant violet, neon mint, and crisp vampire contrast.",
+    .border = 0x524873,
+    .accent = 0xBD93F9,
+    .secondary = 0x50FA7B,
+    .text = 0xF4F4EE,
+    .muted = 0x6D78A3,
+    .surface_hover = 0x1C1C1C,
+    .surface_active = 0x262626,
+    .bar_filled = 0x50FA7B,
+    .bar_empty = 0x36394D,
+    .success = 0x50FA7B,
+    .warning = 0xF1FA8C,
+    .danger = 0xFF5555,
+};
+
+pub const phosphor_themes = PhosphorTheme.all ++ [_]PhosphorTheme{
+    monochrome_white,
+    cyberpunk_cyan,
+    synthwave_sunset,
+    dracula,
+};
+
+pub const themes = blk: {
+    var list: [phosphor_themes.len]Theme = undefined;
+    for (phosphor_themes, 0..) |base, i| {
+        list[i] = Theme.fromPhosphor(base);
+    }
+    break :blk list;
 };
 
 pub const theme_names = blk: {
     var names: [themes.len][]const u8 = undefined;
     for (themes, 0..) |t, i| {
-        names[i] = t.short_name;
+        names[i] = t.name;
     }
     break :blk names;
 };
