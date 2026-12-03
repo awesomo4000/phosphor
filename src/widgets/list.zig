@@ -162,6 +162,13 @@ pub const List = struct {
         };
     }
 
+    pub fn nodeSized(self: *const List, sizing: layout.Sizing) LayoutNode {
+        return .{
+            .sizing = sizing,
+            .content = .{ .local_widget = self.localWidget() },
+        };
+    }
+
     pub fn measureWidth(self: *const List) u16 {
         const prefix_w = @max(self.prefix_selected.len, self.prefix_normal.len);
         var max_w: usize = 0;
@@ -337,4 +344,13 @@ test "List clamps scroll_offset on viewport resize and clears hover on arrow key
     _ = list.handleKey(.up);
     try std.testing.expectEqual(@as(?usize, null), list.hovered);
     try std.testing.expectEqual(@as(usize, 6), list.selected);
+}
+
+test "List.nodeSized applies custom sizing" {
+    const items = [_][]const u8{ "A", "B" };
+    const list = List.init(&items, .{});
+    const custom: layout.Sizing = .{ .w = .{ .fixed = 24 }, .h = .{ .fixed = 6 } };
+    const n = list.nodeSized(custom);
+    try std.testing.expectEqual(custom, n.sizing);
+    try std.testing.expect(n.content == .local_widget);
 }

@@ -320,6 +320,48 @@ pub const Accordion = struct {
 
     const sliceToCols = layout.sliceToCols;
 
+    const TruncatedSlice = struct {
+        prefix: []const u8,
+        truncated: bool,
+        cols: usize,
+    };
+
+    fn truncateToCols(str: []const u8, max_cols: usize) TruncatedSlice {
+        if (max_cols == 0 or str.len == 0) {
+            return .{ .prefix = "", .truncated = false, .cols = 0 };
+        }
+        const full = sliceToCols(str, max_cols);
+        if (full.slice.len == str.len) {
+            return .{ .prefix = full.slice, .truncated = false, .cols = full.cols };
+        }
+        if (max_cols == 1) {
+            return .{ .prefix = "", .truncated = true, .cols = 1 };
+        }
+        var prefix = sliceToCols(str, max_cols - 1);
+        while (prefix.slice.len > 0 and prefix.slice[prefix.slice.len - 1] == ' ') {
+            prefix.slice = prefix.slice[0 .. prefix.slice.len - 1];
+            prefix.cols -|= 1;
+        }
+        return .{
+            .prefix = prefix.slice,
+            .truncated = true,
+            .cols = prefix.cols + 1,
+        };
+    }
+
+    fn emitTruncated(
+        cmds: *std.ArrayListUnmanaged(DrawCommand),
+        allocator: Allocator,
+        shown: TruncatedSlice,
+    ) !void {
+        if (shown.prefix.len > 0) {
+            try cmds.append(allocator, .{ .draw_text = .{ .text = shown.prefix } });
+        }
+        if (shown.truncated) {
+            try cmds.append(allocator, .{ .draw_text = .{ .text = "…" } });
+        }
+    }
+
     fn emitHorizontalRule(
         cmds: *std.ArrayListUnmanaged(DrawCommand),
         allocator: Allocator,
@@ -404,9 +446,9 @@ pub const Accordion = struct {
 
             const rem_after_prefix: usize = @as(usize, size.w) -| used_cols;
             if (rem_after_prefix > 0 and sec.title.len > 0) {
-                const shown_title = sliceToCols(sec.title, rem_after_prefix);
-                if (shown_title.slice.len > 0) {
-                    try cmds.append(allocator, .{ .draw_text = .{ .text = shown_title.slice } });
+                const shown_title = truncateToCols(sec.title, rem_after_prefix);
+                if (shown_title.cols > 0) {
+                    try emitTruncated(&cmds, allocator, shown_title);
                     used_cols += shown_title.cols;
                 }
             }
@@ -415,12 +457,12 @@ pub const Accordion = struct {
             if (sec.summary) |summary| {
                 if (summary.len > 0 and @as(usize, size.w) > used_cols + 2) {
                     const max_sum_cols = @as(usize, size.w) - (used_cols + 2);
-                    const shown_sum = sliceToCols(summary, max_sum_cols);
+                    const shown_sum = truncateToCols(summary, max_sum_cols);
                     if (shown_sum.cols > 0) {
                         const sum_x: u16 = @intCast(@as(usize, size.w) - shown_sum.cols);
                         try cmds.append(allocator, .{ .move_cursor = .{ .x = sum_x, .y = y } });
                         try emitStyle(&cmds, allocator, self.summary_style);
-                        try cmds.append(allocator, .{ .draw_text = .{ .text = shown_sum.slice } });
+                        try emitTruncated(&cmds, allocator, shown_sum);
                     }
                 }
             }
@@ -709,4 +751,47 @@ test "Accordion handles degenerate sizes 0x0..3x3 and empty sections cleanly wit
             try std.testing.expect(res.commands.len > 0);
         }
     }
+}
+
+test "Accordion narrow-width truncates long title and summary with ellipsis (UTF-8 safe, zero leaks)" {
+    const alloc = std.testing.allocator;
+
+    var sections = [_]AccordionSection{
+        .{ .title = "Very Long Section Heading Name", .summary = "12 active alerts", .expanded = false },
+        .{ .title = "Short", .summary = "extraordinarily verbose summary", .expanded = false },
+        .{ .title = "日本語セクション見出し", .summary = "詳細ステータス", .expanded = false },
+    };
+    const acc = Accordion.init(&sections, .{ .focused = true });
+
+    // Width 16: section 0 truncates title, section 1 truncates summary, section 2 truncates UTF-8 title
+    const res = try acc.localWidget().renderWithPositionsFn.?(acc.localWidget().ptr, .{ .w = 16, .h = 6 }, alloc);
+    defer alloc.free(res.commands);
+    defer alloc.free(res.widget_positions);
+
+    var ellipsis_count: usize = 0;
+    for (res.commands) |cmd| {
+        if (cmd == .draw_text) {
+            try std.testing.expect(std.unicode.utf8ValidateSlice(cmd.draw_text.text));
+            if (std.mem.eql(u8, cmd.draw_text.text, "…")) {
+                ellipsis_count += 1;
+            }
+        }
+    }
+    try std.testing.expect(ellipsis_count >= 2);
+
+    // Extreme narrow width (w=3): "▸ …" without panicking
+    const res_tiny = try acc.localWidget().renderWithPositionsFn.?(acc.localWidget().ptr, .{ .w = 3, .h = 3 }, alloc);
+    defer alloc.free(res_tiny.commands);
+    defer alloc.free(res_tiny.widget_positions);
+
+    var saw_tiny_ellipsis = false;
+    for (res_tiny.commands) |cmd| {
+        if (cmd == .draw_text) {
+            try std.testing.expect(std.unicode.utf8ValidateSlice(cmd.draw_text.text));
+            if (std.mem.eql(u8, cmd.draw_text.text, "…")) {
+                saw_tiny_ellipsis = true;
+            }
+        }
+    }
+    try std.testing.expect(saw_tiny_ellipsis);
 }

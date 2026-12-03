@@ -133,6 +133,13 @@ pub const Tabs = struct {
         };
     }
 
+    pub fn nodeSized(self: *const Tabs, sizing: layout.Sizing) LayoutNode {
+        return .{
+            .sizing = sizing,
+            .content = .{ .local_widget = self.localWidget() },
+        };
+    }
+
     pub fn measureWidth(self: *const Tabs) u16 {
         if (self.labels.len == 0) return 0;
         var total: usize = 0;
@@ -267,4 +274,13 @@ test "Tabs measure and render with active/inactive styles" {
     try std.testing.expect(saw_inactive_style);
     try std.testing.expect(saw_a);
     try std.testing.expect(saw_b);
+}
+
+test "Tabs.nodeSized applies custom sizing" {
+    const labels = [_][]const u8{ "One", "Two" };
+    const tabs = Tabs.init(&labels, .{});
+    const custom: layout.Sizing = .{ .w = .{ .fixed = 30 }, .h = .{ .fixed = 1 } };
+    const n = tabs.nodeSized(custom);
+    try std.testing.expectEqual(custom, n.sizing);
+    try std.testing.expect(n.content == .local_widget);
 }

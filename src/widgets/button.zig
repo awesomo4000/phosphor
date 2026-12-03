@@ -167,6 +167,13 @@ pub const Button = struct {
         };
     }
 
+    pub fn nodeSized(self: *const Button, sizing: layout.Sizing) LayoutNode {
+        return .{
+            .sizing = sizing,
+            .content = .{ .local_widget = self.localWidget() },
+        };
+    }
+
     pub fn measureWidth(self: *const Button) u16 {
         const label_cols: usize = unicode.strWidth(self.label);
         const pad: usize = switch (self.kind) {
@@ -592,4 +599,12 @@ test "Button kinds (textual, rounded, pill, ghost) render cleanly with zero pani
             }
         }
     }
+}
+
+test "Button.nodeSized applies custom sizing" {
+    const btn = Button.init("Run", .{});
+    const custom: layout.Sizing = .{ .w = .{ .fixed = 14 }, .h = .{ .fixed = 1 } };
+    const n = btn.nodeSized(custom);
+    try std.testing.expectEqual(custom, n.sizing);
+    try std.testing.expect(n.content == .local_widget);
 }

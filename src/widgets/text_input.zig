@@ -329,6 +329,13 @@ pub const TextInput = struct {
         };
     }
 
+    pub fn nodeSized(self: *const TextInput, sizing: layout.Sizing) LayoutNode {
+        return .{
+            .sizing = sizing,
+            .content = .{ .local_widget = self.localWidget() },
+        };
+    }
+
     pub fn measureWidth(self: *const TextInput) u16 {
         const len = if (self.buffer.items.len > 0)
             self.displayWidth() + 1
@@ -935,4 +942,13 @@ test "TextInput degenerate widths (0, 1, 2) zero panics and zero leaks" {
             }
         }
     }
+}
+
+test "TextInput.nodeSized applies custom sizing" {
+    var input = TextInput.init(std.testing.allocator, .{ .placeholder = "Search" });
+    defer input.deinit();
+    const custom: layout.Sizing = .{ .w = .{ .fixed = 25 }, .h = .{ .fixed = 1 } };
+    const n = input.nodeSized(custom);
+    try std.testing.expectEqual(custom, n.sizing);
+    try std.testing.expect(n.content == .local_widget);
 }

@@ -195,6 +195,48 @@ pub const Card = struct {
 
     const sliceToCols = layout.sliceToCols;
 
+    const TruncatedSlice = struct {
+        prefix: []const u8,
+        truncated: bool,
+        cols: usize,
+    };
+
+    fn truncateToCols(str: []const u8, max_cols: usize) TruncatedSlice {
+        if (max_cols == 0 or str.len == 0) {
+            return .{ .prefix = "", .truncated = false, .cols = 0 };
+        }
+        const full = sliceToCols(str, max_cols);
+        if (full.slice.len == str.len) {
+            return .{ .prefix = full.slice, .truncated = false, .cols = full.cols };
+        }
+        if (max_cols == 1) {
+            return .{ .prefix = "", .truncated = true, .cols = 1 };
+        }
+        var prefix = sliceToCols(str, max_cols - 1);
+        while (prefix.slice.len > 0 and prefix.slice[prefix.slice.len - 1] == ' ') {
+            prefix.slice = prefix.slice[0 .. prefix.slice.len - 1];
+            prefix.cols -|= 1;
+        }
+        return .{
+            .prefix = prefix.slice,
+            .truncated = true,
+            .cols = prefix.cols + 1,
+        };
+    }
+
+    fn emitTruncated(
+        cmds: *std.ArrayListUnmanaged(DrawCommand),
+        allocator: Allocator,
+        shown: TruncatedSlice,
+    ) !void {
+        if (shown.prefix.len > 0) {
+            try cmds.append(allocator, .{ .draw_text = .{ .text = shown.prefix } });
+        }
+        if (shown.truncated) {
+            try cmds.append(allocator, .{ .draw_text = .{ .text = "…" } });
+        }
+    }
+
     fn emitHorizontalRule(
         cmds: *std.ArrayListUnmanaged(DrawCommand),
         allocator: Allocator,
@@ -259,12 +301,12 @@ pub const Card = struct {
 
             if (inner_span >= badge_block + 5) {
                 const max_title_cols = inner_span - badge_block - 4; // "─ " + title + " " + at least 1 "─"
-                const shown_title = sliceToCols(title_str, max_title_cols);
+                const shown_title = truncateToCols(title_str, max_title_cols);
                 const dashes = inner_span - (3 + shown_title.cols) - badge_block;
 
                 try cmds.append(allocator, .{ .draw_text = .{ .text = "─ " } });
                 try emitStyle(&cmds, allocator, self.title_style);
-                try cmds.append(allocator, .{ .draw_text = .{ .text = shown_title.slice } });
+                try emitTruncated(&cmds, allocator, shown_title);
                 try emitStyle(&cmds, allocator, bstyle);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = " " } });
                 try emitHorizontalRule(&cmds, allocator, dashes);
@@ -276,11 +318,11 @@ pub const Card = struct {
                 try emitStyle(&cmds, allocator, bstyle);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = " ─" } });
             } else if (inner_span >= 4) {
-                const shown_title = sliceToCols(title_str, inner_span - 3);
+                const shown_title = truncateToCols(title_str, inner_span - 3);
                 const dashes = inner_span - (3 + shown_title.cols);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = "─ " } });
                 try emitStyle(&cmds, allocator, self.title_style);
-                try cmds.append(allocator, .{ .draw_text = .{ .text = shown_title.slice } });
+                try emitTruncated(&cmds, allocator, shown_title);
                 try emitStyle(&cmds, allocator, bstyle);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = " " } });
                 try emitHorizontalRule(&cmds, allocator, dashes);
@@ -290,11 +332,11 @@ pub const Card = struct {
         } else if (has_t) {
             const title_str = self.title.?;
             if (inner_span >= 4) {
-                const shown_title = sliceToCols(title_str, inner_span - 3);
+                const shown_title = truncateToCols(title_str, inner_span - 3);
                 const dashes = inner_span - (3 + shown_title.cols);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = "─ " } });
                 try emitStyle(&cmds, allocator, self.title_style);
-                try cmds.append(allocator, .{ .draw_text = .{ .text = shown_title.slice } });
+                try emitTruncated(&cmds, allocator, shown_title);
                 try emitStyle(&cmds, allocator, bstyle);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = " " } });
                 try emitHorizontalRule(&cmds, allocator, dashes);
@@ -305,13 +347,13 @@ pub const Card = struct {
             const badge_str = self.badge.?;
             if (inner_span >= 6) {
                 const max_badge_cols = inner_span - 5;
-                const shown_badge = sliceToCols(badge_str, max_badge_cols);
+                const shown_badge = truncateToCols(badge_str, max_badge_cols);
                 const dashes = inner_span - (5 + shown_badge.cols);
                 try emitHorizontalRule(&cmds, allocator, dashes);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = " " } });
                 try emitStyle(&cmds, allocator, self.badge_style);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = "[" } });
-                try cmds.append(allocator, .{ .draw_text = .{ .text = shown_badge.slice } });
+                try emitTruncated(&cmds, allocator, shown_badge);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = "]" } });
                 try emitStyle(&cmds, allocator, bstyle);
                 try cmds.append(allocator, .{ .draw_text = .{ .text = " ─" } });
@@ -347,11 +389,11 @@ pub const Card = struct {
             const sub_x: u16 = 1 +| self.padding.left;
             const sub_w: u16 = size.w -| (2 +| self.padding.horizontal());
             if (sub_w > 0 and sub_x < size.w - 1) {
-                const shown_sub = sliceToCols(self.subtitle.?, sub_w);
-                if (shown_sub.slice.len > 0) {
+                const shown_sub = truncateToCols(self.subtitle.?, sub_w);
+                if (shown_sub.cols > 0) {
                     try cmds.append(allocator, .{ .move_cursor = .{ .x = sub_x, .y = 1 } });
                     try emitStyle(&cmds, allocator, self.subtitle_style);
-                    try cmds.append(allocator, .{ .draw_text = .{ .text = shown_sub.slice } });
+                    try emitTruncated(&cmds, allocator, shown_sub);
                     try cmds.append(allocator, .reset_attributes);
                 }
             }
@@ -556,4 +598,53 @@ test "Card handles degenerate sizes 0x0..3x3 cleanly with zero leaks" {
             try std.testing.expect(res.commands.len > 0);
         }
     }
+}
+
+test "Card narrow-width truncates long title and subtitle with ellipsis (UTF-8 safe, zero leaks)" {
+    const alloc = std.testing.allocator;
+
+    const child = LayoutNode.text("Body");
+    const card = Card.init(&child, .{
+        .title = "Production Cluster Telemetry",
+        .subtitle = "us-east-1-primary-replica-node",
+        .badge = "LIVE",
+        .padding = Padding.xy(0, 1),
+    });
+
+    // Narrow width: w=14 -> inner_span=12, sub_w=10; both title and subtitle must truncate with "…"
+    const res = try card.localWidget().renderWithPositionsFn.?(card.localWidget().ptr, .{ .w = 14, .h = 4 }, alloc);
+    defer alloc.free(res.commands);
+    defer alloc.free(res.widget_positions);
+
+    var ellipsis_count: usize = 0;
+    for (res.commands) |cmd| {
+        if (cmd == .draw_text) {
+            try std.testing.expect(std.unicode.utf8ValidateSlice(cmd.draw_text.text));
+            if (std.mem.eql(u8, cmd.draw_text.text, "…")) {
+                ellipsis_count += 1;
+            }
+        }
+    }
+    try std.testing.expect(ellipsis_count >= 2);
+
+    // UTF-8 multi-byte title & subtitle truncation
+    const utf8_card = Card.init(&child, .{
+        .title = "日本語カードタイトル",
+        .subtitle = "🚀ステータス監視パネル",
+        .padding = Padding.xy(0, 1),
+    });
+    const res_utf8 = try utf8_card.localWidget().renderWithPositionsFn.?(utf8_card.localWidget().ptr, .{ .w = 10, .h = 4 }, alloc);
+    defer alloc.free(res_utf8.commands);
+    defer alloc.free(res_utf8.widget_positions);
+
+    var utf8_ellipsis: usize = 0;
+    for (res_utf8.commands) |cmd| {
+        if (cmd == .draw_text) {
+            try std.testing.expect(std.unicode.utf8ValidateSlice(cmd.draw_text.text));
+            if (std.mem.eql(u8, cmd.draw_text.text, "…")) {
+                utf8_ellipsis += 1;
+            }
+        }
+    }
+    try std.testing.expect(utf8_ellipsis >= 2);
 }

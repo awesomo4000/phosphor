@@ -18,6 +18,14 @@ pub const Separator = struct {
         };
     }
 
+    /// Create a separator layout node with custom sizing
+    pub fn nodeSized(sizing: layout.Sizing) LayoutNode {
+        return .{
+            .sizing = sizing,
+            .content = .{ .local_widget = vtable() },
+        };
+    }
+
     fn vtable() LocalWidgetVTable {
         return .{
             .ptr = undefined, // Stateless widget
@@ -43,3 +51,15 @@ pub const Separator = struct {
         return commands;
     }
 };
+
+test "Separator.nodeSized applies custom sizing" {
+    const custom: layout.Sizing = .{ .w = .{ .fixed = 12 }, .h = .{ .fixed = 1 } };
+    const n = Separator.nodeSized(custom);
+    try std.testing.expectEqual(custom, n.sizing);
+    try std.testing.expect(n.content == .local_widget);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const cmds = try layout.renderTree(&n, .{ .x = 0, .y = 0, .w = 12, .h = 1 }, arena.allocator());
+    try std.testing.expect(cmds.len > 0);
+}

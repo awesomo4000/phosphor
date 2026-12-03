@@ -69,6 +69,13 @@ pub const ProgressBar = struct {
         };
     }
 
+    pub fn nodeSized(self: *const ProgressBar, sizing: layout.Sizing) LayoutNode {
+        return .{
+            .sizing = sizing,
+            .content = .{ .local_widget = self.localWidget() },
+        };
+    }
+
     pub fn measureWidth(self: *const ProgressBar) u16 {
         var total: usize = 10; // minimum bar width
         if (self.label) |lbl| total += lbl.len + 1;
@@ -250,6 +257,13 @@ pub const Spinner = struct {
         };
     }
 
+    pub fn nodeSized(self: *const Spinner, sizing: layout.Sizing) LayoutNode {
+        return .{
+            .sizing = sizing,
+            .content = .{ .local_widget = self.localWidget() },
+        };
+    }
+
     pub fn measureWidth(self: *const Spinner) u16 {
         const base: usize = 1; // 1 column for spinner glyph
         const extra: usize = if (self.label) |lbl| lbl.len + 1 else 0;
@@ -366,4 +380,18 @@ test "Spinner tick cycles frames and renders with label" {
     }
     try std.testing.expect(saw_frame);
     try std.testing.expect(saw_label);
+}
+
+test "ProgressBar.nodeSized and Spinner.nodeSized apply custom sizing" {
+    const pb = ProgressBar.init(.{ .ratio = 0.5 });
+    const pb_sizing: layout.Sizing = .{ .w = .{ .fixed = 20 }, .h = .{ .fixed = 1 } };
+    const pb_node = pb.nodeSized(pb_sizing);
+    try std.testing.expectEqual(pb_sizing, pb_node.sizing);
+    try std.testing.expect(pb_node.content == .local_widget);
+
+    const sp = Spinner.init(.{ .label = "Work" });
+    const sp_sizing: layout.Sizing = .{ .w = .{ .fixed = 12 }, .h = .{ .fixed = 1 } };
+    const sp_node = sp.nodeSized(sp_sizing);
+    try std.testing.expectEqual(sp_sizing, sp_node.sizing);
+    try std.testing.expect(sp_node.content == .local_widget);
 }
