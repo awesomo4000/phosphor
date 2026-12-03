@@ -150,10 +150,12 @@ pub const Card = widgets.Card;
 pub const Accordion = widgets.Accordion;
 pub const AccordionSection = widgets.AccordionSection;
 
-// Lightweight zero-allocation syntax highlighter
+// Lightweight zero-allocation syntax highlighter & first-class Theme presets
 pub const syntax = @import("syntax.zig");
 pub const SyntaxLanguage = syntax.Language;
 pub const SyntaxTheme = syntax.SyntaxTheme;
+pub const theme = @import("theme.zig");
+pub const Theme = theme.Theme;
 
 // Pure Elm-style animation, widget cell-shaders, RGB gradients, and embedded pixel graphics
 pub const anim = @import("anim.zig");
@@ -236,9 +238,11 @@ test {
     _ = render_commands;
     _ = widgets;
     _ = syntax;
+    _ = theme;
     _ = anim;
     _ = fx;
     _ = gradient;
     _ = gfx;
     _ = chart;
+    _ = @import("torture_test.zig");
 }

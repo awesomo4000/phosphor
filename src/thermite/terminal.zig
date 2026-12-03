@@ -760,11 +760,11 @@ fn parseCSISequence(seq: []const u8) Key {
     // 1~=Home, 2~=Insert, 3~=Delete, 4~=End, 5~=PgUp, 6~=PgDn
     // 11~-15~ = F1-F5, 17~-21~ = F6-F10, 23~-24~ = F11-F12
     if (seq.len >= 2 and seq[seq.len - 1] == '~') {
-        // Parse the number before ~
-        var num: u8 = 0;
+        // Parse the number before ~ (saturating to avoid overflow on malformed sequences like ESC[999~)
+        var num: u16 = 0;
         for (seq[0 .. seq.len - 1]) |c| {
             if (c >= '0' and c <= '9') {
-                num = num * 10 + (c - '0');
+                num = num *| 10 +| (c - '0');
             } else if (c == ';') {
                 // Modifier follows, ignore for now
                 break;

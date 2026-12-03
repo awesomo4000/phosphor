@@ -75,9 +75,34 @@ const Timeline = phosphor.Timeline;
 const TimelineSpan = phosphor.TimelineSpan;
 const Plot = phosphor.Plot;
 
-const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts", "Editor", "Explore" };
-const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer", "PN Diode Lab", "FX Playground", "2D Sprite Sandbox" };
-const chart_demo_names = [_][]const u8{ "Live Telemetry Plot", "Sparklines & Bars", "Heatmap & Candles", "BoxPlot & Timeline" };
+const demo_data = @import("widgets_demo/data.zig");
+const demo_themes = @import("widgets_demo/themes.zig");
+const SpriteSandbox = @import("widgets_demo/sprite_sandbox.zig").SpriteSandbox;
+
+const tab_labels = demo_data.tab_labels;
+const gfx_demo_names = demo_data.gfx_demo_names;
+const chart_demo_names = demo_data.chart_demo_names;
+const key_bindings = demo_data.key_bindings;
+const palette_commands = demo_data.palette_commands;
+const table_columns = demo_data.table_columns;
+const table_rows = demo_data.table_rows;
+const finder_items = demo_data.finder_items;
+const box_api_samples = demo_data.box_api_samples;
+const box_auth_samples = demo_data.box_auth_samples;
+const box_search_samples = demo_data.box_search_samples;
+const box_db_samples = demo_data.box_db_samples;
+const timeline_lanes = demo_data.timeline_lanes;
+const timeline_spans = demo_data.timeline_spans;
+const default_tree_nodes = demo_data.default_tree_nodes;
+
+const Theme = demo_themes.Theme;
+const themes = demo_themes.themes;
+const theme_names = demo_themes.theme_names;
+
+const empty_scroll_child: LayoutNode = .{
+    .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+    .content = .{ .text = "" },
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Async TaskRunner demo helpers (Tab 6 — Progress)
@@ -187,518 +212,6 @@ const FxDemoKind = enum(u8) {
     }
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// BoxPlot & Timeline sample datasets (Tab 8 — Charts)
-// ─────────────────────────────────────────────────────────────────────────────
-
-const box_api_samples = [_]f64{ 8.2, 9.5, 10.1, 11.4, 12.0, 12.8, 13.5, 14.2, 15.6, 16.4, 18.0, 29.5 };
-const box_auth_samples = [_]f64{ 4.1, 4.8, 5.2, 5.5, 6.0, 6.3, 6.8, 7.1, 7.9, 8.4, 13.8 };
-const box_search_samples = [_]f64{ 14.0, 16.5, 18.2, 19.8, 21.0, 22.4, 24.1, 26.0, 28.5, 31.2, 44.0 };
-const box_db_samples = [_]f64{ 10.5, 11.8, 13.0, 14.6, 15.2, 16.9, 18.4, 20.1, 22.0, 36.2 };
-
-const timeline_lanes = [_][]const u8{ "Ingress", "Auth", "VectorDB", "Render" };
-const timeline_spans = [_]TimelineSpan{
-    .{ .lane = 0, .start = 0.0, .end = 4.2, .label = "TLS+HTTP", .color = .{ .rgb = 0x55CCFF } },
-    .{ .lane = 1, .start = 4.0, .end = 11.5, .label = "JWT Verify", .color = .{ .rgb = 0xFFCC44 } },
-    .{ .lane = 2, .start = 11.2, .end = 28.4, .label = "HNSW Search", .color = .{ .rgb = 0xFF6688 } },
-    .{ .lane = 2, .start = 28.8, .end = 36.5, .label = "Rerank", .color = .{ .rgb = 0xBB88FF } },
-    .{ .lane = 3, .start = 36.2, .end = 44.8, .label = "Clay+Diff", .color = .{ .rgb = 0x33FF88 } },
-    .{ .lane = 0, .start = 44.5, .end = 48.0, .label = "Flush", .color = .{ .rgb = 0x55CCFF } },
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 2D Game / Sprite Sandbox Widget (Tab 7 — Graphics, item 5)
-// ─────────────────────────────────────────────────────────────────────────────
-
-const SPRITE_W: u16 = 10;
-const SPRITE_H: u16 = 8;
-
-fn makeBotFrame(comptime frame: u8) [SPRITE_W * SPRITE_H]phosphor.Rgba {
-    const _0 = phosphor.Rgba.transparent;
-    const C = phosphor.Rgba.fromHex(0x44EEFF); // cyan visor
-    const B = phosphor.Rgba.fromHex(0x3B82F6); // body blue
-    const L = phosphor.Rgba.fromHex(0x93C5FD); // highlight
-    const F = if (frame == 0) phosphor.Rgba.fromHex(0xFFAA22) else phosphor.Rgba.fromHex(0xFF5533); // thruster flame
-    const G = phosphor.Rgba.fromHex(0xFFE066); // core glow
-    return .{
-        _0, _0, _0, L,  L,  L,  L,  _0, _0, _0,
-        _0, _0, B,  L,  L,  L,  L,  B,  _0, _0,
-        _0, B,  B,  C,  C,  C,  C,  B,  B,  _0,
-        _0, B,  B,  C,  G,  G,  C,  B,  B,  _0,
-        L,  B,  B,  B,  B,  B,  B,  B,  B,  L,
-        _0, _0, B,  B,  B,  B,  B,  B,  _0, _0,
-        _0, _0, _0, F,  _0, _0, F,  _0, _0, _0,
-        _0, _0, _0, if (frame == 0) G else _0, _0, _0, if (frame == 0) G else _0, _0, _0, _0,
-    };
-}
-
-const BOT_FRAME_0 = makeBotFrame(0);
-const BOT_FRAME_1 = makeBotFrame(1);
-const BOT_SPRITES = [_]Sprite{
-    .{ .width = SPRITE_W, .height = SPRITE_H, .pixels = &BOT_FRAME_0, .anchor_x = 0.5, .anchor_y = 0.5 },
-    .{ .width = SPRITE_W, .height = SPRITE_H, .pixels = &BOT_FRAME_1, .anchor_x = 0.5, .anchor_y = 0.5 },
-};
-
-const SpriteSandbox = struct {
-    surface: phosphor.Surface,
-    post_buffer: phosphor.PostBuffer,
-    post_preset: phosphor.PostPreset = .none,
-    encoder: phosphor.Encoder = .octant,
-    anim: SpriteAnim = .{ .frames = &BOT_SPRITES, .fps = 6.0, .mode = .loop },
-    emitter: ParticleEmitter,
-    camera: Camera2D = .{},
-    elapsed: f32 = 0.0,
-    running: bool = false,
-    burst_count: u32 = 0,
-
-    fn init(allocator: std.mem.Allocator) SpriteSandbox {
-        return .{
-            .surface = phosphor.Surface.init(allocator),
-            .post_buffer = phosphor.PostBuffer.init(allocator),
-            .emitter = ParticleEmitter.init(.{
-                .gravity = 36.0,
-                .drag = 0.96,
-                .min_speed = 16.0,
-                .max_speed = 58.0,
-                .min_life = 0.40,
-                .max_life = 1.05,
-                .palette = .inferno,
-                .size = 2,
-            }),
-        };
-    }
-
-    fn deinit(self: *SpriteSandbox) void {
-        self.post_buffer.deinit();
-        self.surface.deinit();
-    }
-
-    fn tick(self: *SpriteSandbox, dt: f32) void {
-        const step = @min(dt, 0.1);
-        if (self.running) {
-            self.elapsed += step;
-        }
-        self.emitter.tick(step);
-        self.camera.tick(step);
-    }
-
-    fn triggerBurstAtCell(self: *SpriteSandbox, local_x: u16, local_y: u16, cell_w: u16, cell_h: u16) void {
-        if (cell_w == 0 or cell_h == 0) return;
-        const ppc = self.encoder.pixelsPerCell();
-        const px_w: f32 = @floatFromInt(@as(usize, cell_w) * @as(usize, ppc.x));
-        const px_h: f32 = @floatFromInt(@as(usize, cell_h) * @as(usize, ppc.y));
-        const fx = (@as(f32, @floatFromInt(local_x)) + 0.5) / @as(f32, @floatFromInt(cell_w)) * px_w - px_w * 0.5;
-        const fy = (@as(f32, @floatFromInt(local_y)) + 0.5) / @as(f32, @floatFromInt(cell_h)) * px_h - px_h * 0.5;
-        self.emitter.burst(fx, fy, 36);
-        self.camera.triggerShake(3.2, 0.28);
-        self.burst_count += 1;
-        self.running = true;
-    }
-
-    fn localWidget(self: *const SpriteSandbox) LocalWidgetVTable {
-        return .{
-            .ptr = @constCast(@ptrCast(self)),
-            .getPreferredWidthFn = getPrefW,
-            .getPreferredHeightFn = getPrefH,
-            .viewFn = render,
-        };
-    }
-
-    fn node(self: *const SpriteSandbox) LayoutNode {
-        return .{
-            .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
-            .content = .{ .local_widget = self.localWidget() },
-        };
-    }
-
-    fn getPrefW(_: *anyopaque) u16 {
-        return 40;
-    }
-
-    fn getPrefH(_: *anyopaque, _: u16) u16 {
-        return 14;
-    }
-
-    fn render(ptr: *anyopaque, size: LayoutSize, allocator: std.mem.Allocator) ![]DrawCommand {
-        const self: *SpriteSandbox = @ptrCast(@alignCast(ptr));
-        if (size.w == 0 or size.h == 0) return allocator.alloc(DrawCommand, 0);
-        const ppc = self.encoder.pixelsPerCell();
-        const pw: u16 = @intCast(@min(@as(usize, size.w) * @as(usize, ppc.x), 65535));
-        const ph: u16 = @intCast(@min(@as(usize, size.h) * @as(usize, ppc.y), 65535));
-        try self.surface.resize(pw, ph);
-        self.surface.clear(phosphor.Rgba.transparent);
-
-        const fw: f32 = @floatFromInt(pw);
-        const fh: f32 = @floatFromInt(ph);
-
-        // 1. Deep twilight gradient sky
-        draw2d.drawGradientRect(&self.surface, 0, 0, pw, ph, phosphor.Palette.ocean.gradient(), true);
-        // Darken sky slightly for neon contrast
-        for (self.surface.pixels) |*p| {
-            p.r = @intCast(@as(u16, p.r) / 4);
-            p.g = @intCast(@as(u16, p.g) / 4);
-            p.b = @intCast(@as(u16, p.b) / 3);
-        }
-
-        // 2. Glowing moon (fillCircle + soft halo)
-        const moon_pos = self.camera.worldToScreen(fw * 0.28, -fh * 0.26, pw, ph);
-        draw2d.fillCircle(&self.surface, moon_pos.x, moon_pos.y, @max(@as(i32, @intFromFloat(fh * 0.14)), 4), phosphor.Rgba.rgba(255, 220, 120, 55));
-        draw2d.fillCircle(&self.surface, moon_pos.x, moon_pos.y, @max(@as(i32, @intFromFloat(fh * 0.085)), 3), phosphor.Rgba.fromHex(0xFFEEAA));
-
-        // 3. Distant low-poly mountain silhouette (fillPolygon)
-        const m_pts = [_]phosphor.gfx.Point2D{
-            .{ .x = 0.0, .y = fh },
-            .{ .x = fw * 0.18, .y = fh * 0.56 },
-            .{ .x = fw * 0.38, .y = fh * 0.72 },
-            .{ .x = fw * 0.62, .y = fh * 0.48 },
-            .{ .x = fw * 0.84, .y = fh * 0.68 },
-            .{ .x = fw, .y = fh * 0.58 },
-            .{ .x = fw, .y = fh },
-        };
-        draw2d.fillPolygon(&self.surface, &m_pts, phosphor.Rgba.rgba(18, 28, 52, 230));
-
-        // 4. Floating neon platform (fillRoundedRect + Bezier energy arc)
-        const plat_pos = self.camera.worldToScreen(0.0, fh * 0.24, pw, ph);
-        const plat_w: i32 = @max(@as(i32, @intFromFloat(fw * 0.42)), 12);
-        const plat_h: i32 = @max(@as(i32, @intFromFloat(fh * 0.09)), 4);
-        draw2d.fillRoundedRect(&self.surface, plat_pos.x - @divTrunc(plat_w, 2), plat_pos.y, plat_w, plat_h, 3, phosphor.Rgba.fromHex(0x1E3A5F));
-        const px0: f32 = @floatFromInt(plat_pos.x - @divTrunc(plat_w, 2));
-        const px1: f32 = @floatFromInt(plat_pos.x + @divTrunc(plat_w, 2));
-        const py0: f32 = @floatFromInt(plat_pos.y);
-        const pcx: f32 = @floatFromInt(plat_pos.x);
-        const pcy: f32 = py0 - @max(fh * 0.10, 4.0);
-        draw2d.drawQuadraticBezier(
-            &self.surface,
-            px0,
-            py0,
-            pcx,
-            pcy,
-            px1,
-            py0,
-            phosphor.Rgba.rgba(68, 238, 255, 180),
-        );
-
-        // 5. Animated Phosphor Bot Sprite bobbing along a figure-8 flight path
-        const bot_wx = @sin(self.elapsed * 1.45) * (fw * 0.24);
-        const bot_wy = @sin(self.elapsed * 2.9) * (fh * 0.11) - fh * 0.04;
-        const bot_pos = self.camera.worldToScreen(bot_wx, bot_wy, pw, ph);
-        const facing_left = @cos(self.elapsed * 1.45) < 0.0;
-        if (self.anim.frameAt(self.elapsed)) |spr| {
-            spr.blit(&self.surface, bot_pos.x, bot_pos.y, .{
-                .flip_x = facing_left,
-                .scale = if (pw >= 90) 2 else 1,
-            });
-        }
-
-        // 6. ParticleEmitter bursts
-        self.emitter.draw(&self.surface, self.camera);
-
-        if (self.post_preset != .none) {
-            try self.post_buffer.apply(&self.surface, self.post_preset.config());
-        }
-        return phosphor.gfx.encodeToCommands(&self.surface, self.encoder, size.w, size.h, allocator);
-    }
-};
-
-const default_tree_nodes = [_]TreeNode{
-    .{ .label = "phosphor", .depth = 0, .is_branch = true, .expanded = true, .tag = "Zig 0.17" },
-    .{ .label = "src", .depth = 1, .is_branch = true, .expanded = true, .tag = "core" },
-    .{ .label = "app.zig", .depth = 2, .is_branch = false, .tag = "TEA loop" },
-    .{ .label = "fx.zig", .depth = 2, .is_branch = false, .tag = "shaders" },
-    .{ .label = "syntax.zig", .depth = 2, .is_branch = false, .tag = "7 langs" },
-    .{ .label = "widgets", .depth = 2, .is_branch = true, .expanded = true, .tag = "22 widgets" },
-    .{ .label = "button.zig", .depth = 3, .is_branch = false, .tag = "5 kinds" },
-    .{ .label = "card.zig", .depth = 3, .is_branch = false, .tag = "container" },
-    .{ .label = "accordion.zig", .depth = 3, .is_branch = false, .tag = "sections" },
-    .{ .label = "tree.zig", .depth = 3, .is_branch = false, .tag = "guides" },
-    .{ .label = "file_picker.zig", .depth = 3, .is_branch = false, .tag = "Io.Dir" },
-    .{ .label = "gfx", .depth = 2, .is_branch = true, .expanded = false, .tag = "2D + 3D" },
-    .{ .label = "draw.zig", .depth = 3, .is_branch = false, .tag = "shapes" },
-    .{ .label = "sprite.zig", .depth = 3, .is_branch = false, .tag = "game kit" },
-    .{ .label = "obj.zig", .depth = 3, .is_branch = false, .tag = "Blender" },
-    .{ .label = "examples", .depth = 1, .is_branch = true, .expanded = false, .tag = "demos" },
-    .{ .label = "widgets_demo.zig", .depth = 2, .is_branch = false, .tag = "showcase" },
-};
-
-const key_bindings = [_]KeyBinding{
-    .{ .key = "Ctrl+P", .desc = "commands", .group = "General" },
-    .{ .key = "1-9", .desc = "tabs", .group = "Navigation" },
-    .{ .key = "Shift+Tab", .desc = "next tab", .group = "Navigation" },
-    .{ .key = "Tab", .desc = "focus", .group = "Navigation" },
-    .{ .key = "m", .desc = "modal", .group = "General" },
-    .{ .key = "[ / ]", .desc = "split", .group = "Themes" },
-    .{ .key = "a", .desc = "align", .group = "Reader" },
-    .{ .key = "e/c/s/l", .desc = "gfx/chart", .group = "Graphics" },
-    .{ .key = "Space", .desc = "play/pause", .group = "Progress" },
-    .{ .key = "?", .desc = "help", .group = "General" },
-    .{ .key = "q", .desc = "quit", .group = "General" },
-};
-
-const palette_commands = [_]Command{
-    .{ .id = "inputs", .label = "Go to Inputs Tab", .hint = "1" },
-    .{ .id = "themes", .label = "Go to Themes Tab", .hint = "2" },
-    .{ .id = "table", .label = "Go to Table Tab", .hint = "3" },
-    .{ .id = "reader", .label = "Go to Reader Tab (Paragraph + ScrollView)", .hint = "4" },
-    .{ .id = "finder", .label = "Go to Finder Tab (FuzzyList)", .hint = "5" },
-    .{ .id = "progress", .label = "Go to Progress Tab (Spinners & Meters)", .hint = "6" },
-    .{ .id = "graphics", .label = "Go to Graphics Tab (Fractal & 3D)", .hint = "7" },
-    .{ .id = "charts", .label = "Go to Charts Tab (Plots, Bars, Heatmap, Candles)", .hint = "8" },
-    .{ .id = "editor", .label = "Go to Editor Tab (Multi-line Vi TextArea)", .hint = "9" },
-    .{ .id = "open_modal", .label = "Open Modal Dialog", .hint = "m" },
-    .{ .id = "cycle_align", .label = "Cycle Reader Paragraph Alignment", .hint = "a" },
-    .{ .id = "next_theme", .label = "Next Theme", .hint = "↓" },
-    .{ .id = "boost", .label = "Boost Meter Speed +10%", .hint = "=" },
-    .{ .id = "reset", .label = "Reset Demo State", .hint = "Reset" },
-    .{ .id = "toggle_help", .label = "Toggle Expanded Keybindings", .hint = "?" },
-    .{ .id = "quit", .label = "Quit Showcase", .hint = "q" },
-};
-
-const table_columns = [_]Column{
-    .{ .header = "Widget", .width = .{ .fixed = 16 } },
-    .{ .header = "Tier", .width = .{ .fixed = 6 } },
-    .{ .header = "Capabilities & Layout Notes", .width = .{ .grow = 2 } },
-    .{ .header = "Status", .width = .{ .percent = 18 } },
-};
-
-const table_rows = [_][]const []const u8{
-    &.{ "SplitPane", "T1", "Shared rounded single-line border, draggable non-bold │ divider with subtle hover lift", "Ready" },
-    &.{ "Table", "T1", "Fixed/percent/grow/min columns, per-cell word wrapping, scroll clamping, HitMap row clicks", "Ready" },
-    &.{ "Paragraph", "T1", "Inline styled Spans preserved across word-wrapped lines, left/center/right alignment, Clay Pass 2 reflow", "Ready" },
-    &.{ "ScrollView", "T1", "Generic scrollable container with scissor clipping, integrated Scrollbar, and child HitMap bubbling", "Ready" },
-    &.{ "Scrollbar", "T1", "Minimalist vertical or horizontal proportional thumb driven by (total, visible, offset)", "Ready" },
-    &.{ "Modal", "T1", "Centered rounded overlay dialog with backdrop clear, Esc dismiss, and child HitMap bubbling", "Ready" },
-    &.{ "FuzzyList", "T2", "Case-insensitive subsequence matcher with word-boundary bonuses and accent match highlighting", "Ready" },
-    &.{ "CommandPalette", "T2", "Ctrl+P searchable command overlay composing Modal and FuzzyList with keyboard hints", "Ready" },
-    &.{ "KeyMap & Footer", "T2", "Declarative keybindings rendering compact one-line or expanded grouped footer bars", "Ready" },
-    &.{ "TextInput", "T1", "Horizontal scrolling viewport, UTF-8 display-width cursor tracking, Ctrl+A/E/U/K/W, and paste()", "Ready" },
-    &.{ "Tabs & List", "T1", "Layout-driven mouse hover/click, natural wheel scrolling, and arrow-key hover clearing", "Ready" },
-    &.{ "Progress & Spin", "T1", "Clamped 0..100% progress bar and deterministic frame-ticked braille spinner", "Ready" },
-};
-
-const finder_items = [_][]const u8{
-    "SplitPane — shared rounded border & draggable divider",
-    "Table — column constraints & multi-line wrapped cells",
-    "Paragraph — rich inline Spans & Clay Pass 2 reflow",
-    "ScrollView — generic viewport with integrated Scrollbar",
-    "Scrollbar — minimalist proportional vertical/horizontal track",
-    "Modal — centered overlay dialog with backdrop clear",
-    "FuzzyList — subsequence fuzzy scorer & match highlighting",
-    "CommandPalette — Ctrl+P quick-action overlay",
-    "KeyMap & Footer — compact and expanded keybinding bar",
-    "TextInput — horizontal scrolling, UTF-8 cursor & paste",
-    "Button — minimalist focus & hover states",
-    "List — scrollable selection with HitMap row routing",
-    "Tabs — clean tab bar with mouse hover & click",
-    "ProgressBar — sleek 0..100% charge indicator",
-    "Spinner — deterministic braille animation",
-    "Box — single, double, and rounded container borders",
-    "Clay 2-Pass Layout — width pass, height reflow, overlay & clip",
-    "Thermite Renderer — atomic cursor & SGR 1006 mouse tracking",
-};
-
-const empty_scroll_child: LayoutNode = .{
-    .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
-    .content = .{ .text = "" },
-};
-
-const Theme = struct {
-    name: []const u8,
-    short_name: []const u8,
-    tagline: []const u8,
-    border: u32,
-    accent: u32,
-    secondary: u32,
-    text: u32,
-    muted: u32,
-    surface_hover: u32,
-    surface_active: u32,
-    bar_filled: u32,
-    bar_empty: u32,
-    hex_primary: []const u8,
-    hex_accent: []const u8,
-    hex_muted: []const u8,
-};
-
-const themes = [_]Theme{
-    .{
-        .name = "Green Phosphor",
-        .short_name = "Green Phosphor",
-        .tagline = "Classic oscilloscope CRT glow with crisp emerald luminance.",
-        .border = 0x26583E,
-        .accent = 0x33FF88,
-        .secondary = 0x88E8B0,
-        .text = 0xD8F8E6,
-        .muted = 0x568068,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x242424,
-        .bar_filled = 0x33FF88,
-        .bar_empty = 0x1A3324,
-        .hex_primary = "#33FF88",
-        .hex_accent = "#88E8B0",
-        .hex_muted = "#568068",
-    },
-    .{
-        .name = "Amber Phosphor",
-        .short_name = "Amber Phosphor",
-        .tagline = "Warm vintage terminal amber easy on late-night eyes.",
-        .border = 0x6B481E,
-        .accent = 0xFFBB33,
-        .secondary = 0xF0CE78,
-        .text = 0xF8EBD0,
-        .muted = 0x8F6D42,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x242424,
-        .bar_filled = 0xFFAA22,
-        .bar_empty = 0x382610,
-        .hex_primary = "#FFBB33",
-        .hex_accent = "#F0CE78",
-        .hex_muted = "#8F6D42",
-    },
-    .{
-        .name = "Monochrome White",
-        .short_name = "Monochrome White",
-        .tagline = "High-contrast studio CRT white with cool slate grays.",
-        .border = 0x4A5564,
-        .accent = 0xF0F6FC,
-        .secondary = 0xBCC8D6,
-        .text = 0xDFE8F2,
-        .muted = 0x6E7B8B,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x262626,
-        .bar_filled = 0xE2ECF5,
-        .bar_empty = 0x2A323C,
-        .hex_primary = "#F0F6FC",
-        .hex_accent = "#BCC8D6",
-        .hex_muted = "#6E7B8B",
-    },
-    .{
-        .name = "Cyberpunk Cyan",
-        .short_name = "Cyberpunk Cyan",
-        .tagline = "Electric neon cyan paired with razor-sharp magenta.",
-        .border = 0x1C5D70,
-        .accent = 0x00E5FF,
-        .secondary = 0xFF4D94,
-        .text = 0xDCF6FC,
-        .muted = 0x4C7685,
-        .surface_hover = 0x181818,
-        .surface_active = 0x242424,
-        .bar_filled = 0xFF4D94,
-        .bar_empty = 0x1C323E,
-        .hex_primary = "#00E5FF",
-        .hex_accent = "#FF4D94",
-        .hex_muted = "#4C7685",
-    },
-    .{
-        .name = "Synthwave Sunset",
-        .short_name = "Synthwave Sunset",
-        .tagline = "80s outrun horizon: hot pink, ultraviolet, and gold.",
-        .border = 0x6A326E,
-        .accent = 0xFF66CC,
-        .secondary = 0xFFD166,
-        .text = 0xF8E4F4,
-        .muted = 0x8D6196,
-        .surface_hover = 0x1C1C1C,
-        .surface_active = 0x282828,
-        .bar_filled = 0xFFD166,
-        .bar_empty = 0x361E42,
-        .hex_primary = "#FF66CC",
-        .hex_accent = "#FFD166",
-        .hex_muted = "#8D6196",
-    },
-    .{
-        .name = "Nord Frost",
-        .short_name = "Nord Frost",
-        .tagline = "Calm arctic palette inspired by polar twilight.",
-        .border = 0x434C5E,
-        .accent = 0x88C0D0,
-        .secondary = 0xA3BE8C,
-        .text = 0xE5E9F0,
-        .muted = 0x67748C,
-        .surface_hover = 0x1C1C1C,
-        .surface_active = 0x262626,
-        .bar_filled = 0x88C0D0,
-        .bar_empty = 0x333B4A,
-        .hex_primary = "#88C0D0",
-        .hex_accent = "#A3BE8C",
-        .hex_muted = "#67748C",
-    },
-    .{
-        .name = "Dracula",
-        .short_name = "Dracula",
-        .tagline = "Vibrant violet, neon mint, and crisp vampire contrast.",
-        .border = 0x524873,
-        .accent = 0xBD93F9,
-        .secondary = 0x50FA7B,
-        .text = 0xF4F4EE,
-        .muted = 0x6D78A3,
-        .surface_hover = 0x1C1C1C,
-        .surface_active = 0x262626,
-        .bar_filled = 0x50FA7B,
-        .bar_empty = 0x36394D,
-        .hex_primary = "#BD93F9",
-        .hex_accent = "#50FA7B",
-        .hex_muted = "#6D78A3",
-    },
-    .{
-        .name = "Gruvbox Warm",
-        .short_name = "Gruvbox Warm",
-        .tagline = "Earthy retro groove with burnt orange and mustard gold.",
-        .border = 0x665C54,
-        .accent = 0xFABD2F,
-        .secondary = 0xFE8019,
-        .text = 0xEBDBB2,
-        .muted = 0x928374,
-        .surface_hover = 0x1E1E1E,
-        .surface_active = 0x2A2A2A,
-        .bar_filled = 0xFE8019,
-        .bar_empty = 0x3C3836,
-        .hex_primary = "#FABD2F",
-        .hex_accent = "#FE8019",
-        .hex_muted = "#928374",
-    },
-    .{
-        .name = "Tokyo Night",
-        .short_name = "Tokyo Night",
-        .tagline = "Midnight neon indigo and serene rain-washed teal.",
-        .border = 0x3B4261,
-        .accent = 0x7AA2F7,
-        .secondary = 0x73DACA,
-        .text = 0xC0CAF5,
-        .muted = 0x5E6894,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x262626,
-        .bar_filled = 0x73DACA,
-        .bar_empty = 0x262B42,
-        .hex_primary = "#7AA2F7",
-        .hex_accent = "#73DACA",
-        .hex_muted = "#5E6894",
-    },
-    .{
-        .name = "Solarized Dark",
-        .short_name = "Solarized Dark",
-        .tagline = "Precision-engineered Lab color harmony for long sessions.",
-        .border = 0x26525C,
-        .accent = 0x2AA198,
-        .secondary = 0xB58900,
-        .text = 0xA8B8B8,
-        .muted = 0x586E75,
-        .surface_hover = 0x1A1A1A,
-        .surface_active = 0x242424,
-        .bar_filled = 0x2AA198,
-        .bar_empty = 0x073642,
-        .hex_primary = "#2AA198",
-        .hex_accent = "#B58900",
-        .hex_muted = "#586E75",
-    },
-};
-
-const theme_names = blk: {
-    var names: [themes.len][]const u8 = undefined;
-    for (themes, 0..) |t, i| {
-        names[i] = t.short_name;
-    }
-    break :blk names;
-};
 
 const sliceToCols = phosphor.sliceToCols;
 
@@ -2273,7 +1786,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             } else if (ev.kind == .move and model.scroll_cooldown > 0.0) {
                 const dx: u16 = if (ev.x >= model.last_scroll_x) ev.x - model.last_scroll_x else model.last_scroll_x - ev.x;
                 const dy: u16 = if (ev.y >= model.last_scroll_y) ev.y - model.last_scroll_y else model.last_scroll_y - ev.y;
-                if (dx + dy >= 2) {
+                if (dx +| dy >= 2) {
                     model.scroll_cooldown = 0.0;
                     model.updateHover(ev.x, ev.y);
                 }
@@ -5318,4 +4831,104 @@ test "widgets_demo: Tab 7 2D Sprite Sandbox & Tab 10 Explore (TreeView, FilePick
     try t.sendKey(.{ .char = 't' });
     try std.testing.expect(t.model.explore_show_picker);
     try std.testing.expect(t.containsText("FilePicker"));
+}
+
+test "widgets_demo: 500-step full-app DST pathological tape torture (all 10 tabs, rapid resizes, mouse/key/task storms)" {
+    const seed: u64 = 0xDEADBEEF_CAFEBABE;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const rng = prng.random();
+
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 100, .height = 32 });
+    defer t.deinit();
+
+    const tab_keys = [_]u21{ '1', '2', '3', '4', '5', '6', '7', '8', '9', '0' };
+    const action_keys = [_]Key{
+        .up,
+        .down,
+        .left,
+        .right,
+        .tab,
+        .enter,
+        .escape,
+        .backspace,
+        .{ .char = ' ' },
+        .{ .char = 'e' },
+        .{ .char = 's' },
+        .{ .char = 'f' },
+        .{ .char = 'p' },
+        .{ .char = 't' },
+        .{ .char = 'o' },
+        .{ .char = 'n' },
+        .{ .char = 'r' },
+        .{ .char = 'm' },
+        .ctrl_p,
+        .{ .char = 'b' },
+        .{ .char = 'x' },
+    };
+
+    var cur_w: u16 = 100;
+    var cur_h: u16 = 32;
+    for (0..500) |step| {
+        const op = rng.intRangeLessThan(u8, 0, 10);
+        if (op == 0) {
+            // Rapid resize storm including degenerate 0x0..3x3 and extreme aspect ratios
+            cur_w = switch (rng.intRangeLessThan(u8, 0, 8)) {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                3 => 3,
+                4 => 12,
+                5 => 180,
+                else => rng.intRangeAtMost(u16, 4, 140),
+            };
+            cur_h = switch (rng.intRangeLessThan(u8, 0, 8)) {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                3 => 3,
+                4 => 5,
+                5 => 55,
+                else => rng.intRangeAtMost(u16, 4, 48),
+            };
+            try t.sendResize(cur_w, cur_h);
+        } else if (op == 1) {
+            // Jump across all 10 tabs (and close overlays occasionally)
+            t.model.modal_open = false;
+            t.model.palette.close();
+            try t.sendKey(.{ .char = tab_keys[rng.intRangeLessThan(usize, 0, tab_keys.len)] });
+        } else if (op <= 4) {
+            // Mouse storm including out-of-bounds u16 coordinates
+            const oob = rng.intRangeLessThan(u8, 0, 6) == 0;
+            const mx: u16 = if (oob) 65535 else if (cur_w > 0) rng.intRangeLessThan(u16, 0, cur_w) else 0;
+            const my: u16 = if (oob) 65535 else if (cur_h > 0) rng.intRangeLessThan(u16, 0, cur_h) else 0;
+            const kind: phosphor.MouseKind = switch (step % 5) {
+                0 => .move,
+                1 => .press,
+                2 => .drag,
+                3 => .release,
+                else => .scroll,
+            };
+            const btn: phosphor.MouseButton = switch (kind) {
+                .move => .none,
+                .scroll => if (step % 2 == 0) .wheel_up else .wheel_down,
+                else => .left,
+            };
+            try t.sendMouse(.{ .x = mx, .y = my, .button = btn, .kind = kind });
+        } else if (op <= 7) {
+            // Randomized key input (including modal, palette, editor, tasks, FX)
+            try t.sendKey(action_keys[rng.intRangeLessThan(usize, 0, action_keys.len)]);
+        } else {
+            // Tick storm (normal + large dt spikes)
+            const dt: f32 = if (step % 11 == 0) 0.5 else 0.033;
+            try t.tick(dt);
+        }
+    }
+
+    // Cancel any background tasks spawned during the storm & verify clean return to normal render
+    t.model.task_runner.cancelAll();
+    t.model.modal_open = false;
+    t.model.palette.close();
+    try t.sendResize(112, 34);
+    try t.sendKey(.{ .char = '1' });
+    try std.testing.expect(t.containsText("Phosphor Widgets Showcase"));
 }
