@@ -259,6 +259,18 @@ pub const TreeView = struct {
         self.ensureVisible(self.viewport_height);
     }
 
+    /// Rebind the backing node slice safely and clamp `selected`, `scroll_offset`,
+    /// and `hovered` when out of range for the new visible node set.
+    pub fn setNodes(self: *TreeView, nodes: []TreeNode) void {
+        self.nodes = nodes;
+        if (self.hovered) |h| {
+            if (h >= nodes.len or !self.isNodeVisible(h)) {
+                self.hovered = null;
+            }
+        }
+        self.ensureVisible(self.viewport_height);
+    }
+
     /// Return the underlying node index rendered at `local_y` (0-based within widget bounds),
     /// or `null` if `local_y` is below the last visible node.
     pub fn rowAtLocalY(self: *const TreeView, local_y: u16) ?usize {
@@ -866,4 +878,52 @@ test "TreeView handles empty nodes, deep nesting, and degenerate sizes 0x0..3x3 
         _ = try empty_tv.localWidget().view(sz, arena.allocator());
         _ = try deep_tv.localWidget().view(sz, arena.allocator());
     }
+}
+
+test "TreeView setNodes clamps selection/scroll and visibleCount tracks expand/collapse" {
+    var initial = [_]TreeNode{
+        .{ .label = "a", .depth = 0, .is_branch = true, .expanded = true },
+        .{ .label = "a1", .depth = 1 },
+        .{ .label = "a2", .depth = 1 },
+        .{ .label = "b", .depth = 0, .is_branch = true, .expanded = true },
+        .{ .label = "b1", .depth = 1 },
+        .{ .label = "b2", .depth = 1 },
+    };
+
+    var tv = TreeView.init(&initial, .{ .selected = 5, .hovered = 5, .viewport_height = 2 });
+    try std.testing.expectEqual(@as(usize, 6), tv.visibleCount());
+    try std.testing.expectEqual(@as(usize, 5), tv.selected);
+    try std.testing.expectEqual(@as(usize, 4), tv.scroll_offset);
+
+    // Collapse first branch and verify visibleCount drops accordingly
+    try std.testing.expect(tv.toggleNode(0));
+    try std.testing.expectEqual(@as(usize, 4), tv.visibleCount());
+
+    // Expand first branch again and verify visibleCount restores
+    try std.testing.expect(tv.toggleNode(0));
+    try std.testing.expectEqual(@as(usize, 6), tv.visibleCount());
+
+    // Rebind to a shorter slice where one branch is collapsed (only 2 visible rows)
+    var shorter = [_]TreeNode{
+        .{ .label = "root", .depth = 0, .is_branch = true, .expanded = false },
+        .{ .label = "hidden_child", .depth = 1 },
+        .{ .label = "sibling", .depth = 0 },
+    };
+    tv.setNodes(&shorter);
+    try std.testing.expectEqual(@as(usize, 2), tv.visibleCount());
+    try std.testing.expectEqual(@as(usize, 1), tv.selected);
+    try std.testing.expectEqual(@as(usize, 0), tv.scroll_offset);
+    try std.testing.expectEqual(@as(?usize, null), tv.hovered);
+
+    // Expanding root after setNodes updates visibleCount
+    try std.testing.expect(tv.toggleNode(0));
+    try std.testing.expectEqual(@as(usize, 3), tv.visibleCount());
+
+    // Rebind to an empty slice resets selected and scroll_offset to 0
+    var empty = [_]TreeNode{};
+    tv.setNodes(&empty);
+    try std.testing.expectEqual(@as(usize, 0), tv.visibleCount());
+    try std.testing.expectEqual(@as(usize, 0), tv.selected);
+    try std.testing.expectEqual(@as(usize, 0), tv.scroll_offset);
+    try std.testing.expectEqual(@as(?usize, null), tv.selectedNodeIndex());
 }
