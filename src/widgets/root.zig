@@ -18,6 +18,10 @@ pub const modal = @import("modal.zig");
 pub const keymap = @import("keymap.zig");
 pub const fuzzy_list = @import("fuzzy_list.zig");
 pub const command_palette = @import("command_palette.zig");
+pub const tree = @import("tree.zig");
+pub const file_picker = @import("file_picker.zig");
+pub const card = @import("card.zig");
+pub const accordion = @import("accordion.zig");
 
 pub const Separator = separator.Separator;
 pub const Box = box.Box;
@@ -52,6 +56,13 @@ pub const FuzzyList = fuzzy_list.FuzzyList;
 pub const fuzzyScore = fuzzy_list.fuzzyScore;
 pub const Command = command_palette.Command;
 pub const CommandPalette = command_palette.CommandPalette;
+pub const TreeView = tree.TreeView;
+pub const TreeNode = tree.TreeNode;
+pub const FilePicker = file_picker.FilePicker;
+pub const FileEntry = file_picker.FileEntry;
+pub const Card = card.Card;
+pub const Accordion = accordion.Accordion;
+pub const AccordionSection = accordion.AccordionSection;
 
 test {
     _ = separator;
@@ -72,4 +83,8 @@ test {
     _ = keymap;
     _ = fuzzy_list;
     _ = command_palette;
+    _ = tree;
+    _ = file_picker;
+    _ = card;
+    _ = accordion;
 }

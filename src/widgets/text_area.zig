@@ -6,6 +6,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const layout = @import("../layout.zig");
 const render_commands = @import("../render_commands.zig");
+const syntax = @import("../syntax.zig");
 const unicode = @import("unicode");
 const Key = @import("thermite").terminal.Key;
 
@@ -98,6 +99,9 @@ pub const TextArea = struct {
     cursor_normal_style: Style = .{ .reverse = true, .bold = true },
     cursor_insert_style: Style = .{ .reverse = true },
     placeholder_style: Style = .{ .dim = true, .italic = true },
+    /// Optional syntax highlighting language (`.plain` disables highlighting).
+    syntax_lang: syntax.Language = .plain,
+    syntax_theme: syntax.SyntaxTheme = syntax.SyntaxTheme.default,
 
     pub const Options = struct {
         focused: bool = false,
@@ -105,6 +109,8 @@ pub const TextArea = struct {
         show_line_numbers: bool = true,
         tab_width: u8 = 2,
         placeholder: []const u8 = "",
+        syntax_lang: syntax.Language = .plain,
+        syntax_theme: syntax.SyntaxTheme = syntax.SyntaxTheme.default,
         style: Style = .{},
         focused_style: Style = .{},
         gutter_style: Style = .{ .dim = true },
@@ -120,6 +126,8 @@ pub const TextArea = struct {
             .show_line_numbers = opts.show_line_numbers,
             .tab_width = @max(opts.tab_width, 1),
             .placeholder = opts.placeholder,
+            .syntax_lang = opts.syntax_lang,
+            .syntax_theme = opts.syntax_theme,
             .style = opts.style,
             .focused_style = opts.focused_style,
             .gutter_style = opts.gutter_style,
@@ -1106,6 +1114,63 @@ pub const TextArea = struct {
         return @intCast(@min(@max(self.lines.items.len, 3), 24));
     }
 
+    fn emitStyledSlice(
+        self: *const TextArea,
+        cmds: *std.ArrayListUnmanaged(DrawCommand),
+        allocator: Allocator,
+        full_line: []const u8,
+        vis: []const u8,
+        base_style: Style,
+    ) !void {
+        if (vis.len == 0) return;
+        if (self.syntax_lang == .plain) {
+            try cmds.append(allocator, .{ .set_style = base_style });
+            const dup = try allocator.dupe(u8, vis);
+            try cmds.append(allocator, .{ .draw_text = .{ .text = dup } });
+            return;
+        }
+
+        const base_addr = @intFromPtr(full_line.ptr);
+        const vis_addr = @intFromPtr(vis.ptr);
+        if (vis_addr < base_addr or vis_addr + vis.len > base_addr + full_line.len) {
+            try cmds.append(allocator, .{ .set_style = base_style });
+            const dup = try allocator.dupe(u8, vis);
+            try cmds.append(allocator, .{ .draw_text = .{ .text = dup } });
+            return;
+        }
+        const vis_start: usize = vis_addr - base_addr;
+        const vis_end: usize = vis_start + vis.len;
+
+        var tok_buf: [128]syntax.Token = undefined;
+        const tokens = syntax.tokenizeLine(self.syntax_lang, full_line, &tok_buf);
+
+        var emitted_up_to: usize = vis_start;
+        for (tokens) |tok| {
+            if (tok.end <= vis_start) continue;
+            if (tok.start >= vis_end) break;
+
+            const s = @max(tok.start, vis_start);
+            const e = @min(tok.end, vis_end);
+            if (s > emitted_up_to) {
+                try cmds.append(allocator, .{ .set_style = base_style });
+                const gap = try allocator.dupe(u8, full_line[emitted_up_to..s]);
+                try cmds.append(allocator, .{ .draw_text = .{ .text = gap } });
+            }
+            if (e > s) {
+                const st = if (tok.kind == .plain) base_style else self.syntax_theme.styleFor(tok.kind);
+                try cmds.append(allocator, .{ .set_style = st });
+                const seg = try allocator.dupe(u8, full_line[s..e]);
+                try cmds.append(allocator, .{ .draw_text = .{ .text = seg } });
+                emitted_up_to = e;
+            }
+        }
+        if (emitted_up_to < vis_end) {
+            try cmds.append(allocator, .{ .set_style = base_style });
+            const tail = try allocator.dupe(u8, full_line[emitted_up_to..vis_end]);
+            try cmds.append(allocator, .{ .draw_text = .{ .text = tail } });
+        }
+    }
+
     fn render(ptr: *anyopaque, size: LayoutSize, allocator: Allocator) ![]DrawCommand {
         const self: *TextArea = @ptrCast(@alignCast(ptr));
         var cmds: std.ArrayList(DrawCommand) = .empty;
@@ -1169,12 +1234,8 @@ pub const TextArea = struct {
 
             if (!self.focused or row_idx != self.cursor_row) {
                 // Ordinary visible text slice
-                try cmds.append(allocator, .{ .set_style = base_style });
                 const vis = sliceByDisplayCols(line, self.scroll_x, text_w);
-                if (vis.len > 0) {
-                    const dup = try allocator.dupe(u8, vis);
-                    try cmds.append(allocator, .{ .draw_text = .{ .text = dup } });
-                }
+                try self.emitStyledSlice(&cmds, allocator, line, vis, base_style);
             } else {
                 // Active cursor row: render before cursor, reverse-video cursor cell, and after cursor
                 const ccol = self.cursorDisplayCol();
@@ -1186,11 +1247,7 @@ pub const TextArea = struct {
                 const before_cols = ccol -| self.scroll_x;
                 if (before_cols > 0) {
                     const before_slice = sliceByDisplayCols(line, self.scroll_x, @min(before_cols, text_w));
-                    if (before_slice.len > 0) {
-                        try cmds.append(allocator, .{ .set_style = base_style });
-                        const dup = try allocator.dupe(u8, before_slice);
-                        try cmds.append(allocator, .{ .draw_text = .{ .text = dup } });
-                    }
+                    try self.emitStyledSlice(&cmds, allocator, line, before_slice, base_style);
                 }
 
                 if (ccol >= self.scroll_x and ccol < self.scroll_x + text_w) {
@@ -1206,12 +1263,8 @@ pub const TextArea = struct {
                         const after_start_col = ccol + ch_w;
                         const rem_w = (self.scroll_x + text_w) -| after_start_col;
                         if (rem_w > 0 and ch_end < line.len) {
-                            try cmds.append(allocator, .{ .set_style = base_style });
                             const after_slice = sliceByDisplayCols(line, after_start_col, rem_w);
-                            if (after_slice.len > 0) {
-                                const dup2 = try allocator.dupe(u8, after_slice);
-                                try cmds.append(allocator, .{ .draw_text = .{ .text = dup2 } });
-                            }
+                            try self.emitStyledSlice(&cmds, allocator, line, after_slice, base_style);
                         }
                     } else {
                         try cmds.append(allocator, .{ .draw_text = .{ .text = " " } });

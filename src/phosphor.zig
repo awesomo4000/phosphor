@@ -142,6 +142,18 @@ pub const FuzzyList = widgets.FuzzyList;
 pub const fuzzyScore = widgets.fuzzyScore;
 pub const Command = widgets.Command;
 pub const CommandPalette = widgets.CommandPalette;
+pub const TreeView = widgets.TreeView;
+pub const TreeNode = widgets.TreeNode;
+pub const FilePicker = widgets.FilePicker;
+pub const FileEntry = widgets.FileEntry;
+pub const Card = widgets.Card;
+pub const Accordion = widgets.Accordion;
+pub const AccordionSection = widgets.AccordionSection;
+
+// Lightweight zero-allocation syntax highlighter
+pub const syntax = @import("syntax.zig");
+pub const SyntaxLanguage = syntax.Language;
+pub const SyntaxTheme = syntax.SyntaxTheme;
 
 // Pure Elm-style animation, widget cell-shaders, RGB gradients, and embedded pixel graphics
 pub const anim = @import("anim.zig");
@@ -163,6 +175,11 @@ pub const PostBuffer = gfx.PostBuffer;
 pub const PostPreset = gfx.PostPreset;
 pub const PostTint = gfx.PostTint;
 pub const ObjMesh = gfx.ObjMesh;
+pub const Sprite = gfx.Sprite;
+pub const SpriteAnim = gfx.SpriteAnim;
+pub const ParticleEmitter = gfx.ParticleEmitter;
+pub const EmitterConfig = gfx.EmitterConfig;
+pub const Camera2D = gfx.Camera2D;
 pub const PixelView = gfx.PixelView;
 pub const FractalZoomer = gfx.FractalZoomer;
 pub const FractalKind = gfx.FractalKind;
@@ -218,6 +235,7 @@ test {
     _ = hot_reload;
     _ = render_commands;
     _ = widgets;
+    _ = syntax;
     _ = anim;
     _ = fx;
     _ = gradient;

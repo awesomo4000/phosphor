@@ -44,6 +44,17 @@ const KeyBinding = phosphor.KeyBinding;
 const Footer = phosphor.Footer;
 const Command = phosphor.Command;
 const CommandPalette = phosphor.CommandPalette;
+const TreeView = phosphor.TreeView;
+const TreeNode = phosphor.TreeNode;
+const FilePicker = phosphor.FilePicker;
+const Card = phosphor.Card;
+const Accordion = phosphor.Accordion;
+const AccordionSection = phosphor.AccordionSection;
+const draw2d = phosphor.gfx.draw;
+const Sprite = phosphor.Sprite;
+const SpriteAnim = phosphor.SpriteAnim;
+const ParticleEmitter = phosphor.ParticleEmitter;
+const Camera2D = phosphor.Camera2D;
 const FractalZoomer = phosphor.FractalZoomer;
 const ThreeDRenderer = phosphor.ThreeDRenderer;
 const DiodeSim = phosphor.DiodeSim;
@@ -64,8 +75,8 @@ const Timeline = phosphor.Timeline;
 const TimelineSpan = phosphor.TimelineSpan;
 const Plot = phosphor.Plot;
 
-const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts", "Editor" };
-const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer", "PN Diode Lab", "FX Playground" };
+const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts", "Editor", "Explore" };
+const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer", "PN Diode Lab", "FX Playground", "2D Sprite Sandbox" };
 const chart_demo_names = [_][]const u8{ "Live Telemetry Plot", "Sparklines & Bars", "Heatmap & Candles", "BoxPlot & Timeline" };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -193,6 +204,220 @@ const timeline_spans = [_]TimelineSpan{
     .{ .lane = 2, .start = 28.8, .end = 36.5, .label = "Rerank", .color = .{ .rgb = 0xBB88FF } },
     .{ .lane = 3, .start = 36.2, .end = 44.8, .label = "Clay+Diff", .color = .{ .rgb = 0x33FF88 } },
     .{ .lane = 0, .start = 44.5, .end = 48.0, .label = "Flush", .color = .{ .rgb = 0x55CCFF } },
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 2D Game / Sprite Sandbox Widget (Tab 7 — Graphics, item 5)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SPRITE_W: u16 = 10;
+const SPRITE_H: u16 = 8;
+
+fn makeBotFrame(comptime frame: u8) [SPRITE_W * SPRITE_H]phosphor.Rgba {
+    const _0 = phosphor.Rgba.transparent;
+    const C = phosphor.Rgba.fromHex(0x44EEFF); // cyan visor
+    const B = phosphor.Rgba.fromHex(0x3B82F6); // body blue
+    const L = phosphor.Rgba.fromHex(0x93C5FD); // highlight
+    const F = if (frame == 0) phosphor.Rgba.fromHex(0xFFAA22) else phosphor.Rgba.fromHex(0xFF5533); // thruster flame
+    const G = phosphor.Rgba.fromHex(0xFFE066); // core glow
+    return .{
+        _0, _0, _0, L,  L,  L,  L,  _0, _0, _0,
+        _0, _0, B,  L,  L,  L,  L,  B,  _0, _0,
+        _0, B,  B,  C,  C,  C,  C,  B,  B,  _0,
+        _0, B,  B,  C,  G,  G,  C,  B,  B,  _0,
+        L,  B,  B,  B,  B,  B,  B,  B,  B,  L,
+        _0, _0, B,  B,  B,  B,  B,  B,  _0, _0,
+        _0, _0, _0, F,  _0, _0, F,  _0, _0, _0,
+        _0, _0, _0, if (frame == 0) G else _0, _0, _0, if (frame == 0) G else _0, _0, _0, _0,
+    };
+}
+
+const BOT_FRAME_0 = makeBotFrame(0);
+const BOT_FRAME_1 = makeBotFrame(1);
+const BOT_SPRITES = [_]Sprite{
+    .{ .width = SPRITE_W, .height = SPRITE_H, .pixels = &BOT_FRAME_0, .anchor_x = 0.5, .anchor_y = 0.5 },
+    .{ .width = SPRITE_W, .height = SPRITE_H, .pixels = &BOT_FRAME_1, .anchor_x = 0.5, .anchor_y = 0.5 },
+};
+
+const SpriteSandbox = struct {
+    surface: phosphor.Surface,
+    post_buffer: phosphor.PostBuffer,
+    post_preset: phosphor.PostPreset = .none,
+    encoder: phosphor.Encoder = .octant,
+    anim: SpriteAnim = .{ .frames = &BOT_SPRITES, .fps = 6.0, .mode = .loop },
+    emitter: ParticleEmitter,
+    camera: Camera2D = .{},
+    elapsed: f32 = 0.0,
+    running: bool = false,
+    burst_count: u32 = 0,
+
+    fn init(allocator: std.mem.Allocator) SpriteSandbox {
+        return .{
+            .surface = phosphor.Surface.init(allocator),
+            .post_buffer = phosphor.PostBuffer.init(allocator),
+            .emitter = ParticleEmitter.init(.{
+                .gravity = 36.0,
+                .drag = 0.96,
+                .min_speed = 16.0,
+                .max_speed = 58.0,
+                .min_life = 0.40,
+                .max_life = 1.05,
+                .palette = .inferno,
+                .size = 2,
+            }),
+        };
+    }
+
+    fn deinit(self: *SpriteSandbox) void {
+        self.post_buffer.deinit();
+        self.surface.deinit();
+    }
+
+    fn tick(self: *SpriteSandbox, dt: f32) void {
+        const step = @min(dt, 0.1);
+        if (self.running) {
+            self.elapsed += step;
+        }
+        self.emitter.tick(step);
+        self.camera.tick(step);
+    }
+
+    fn triggerBurstAtCell(self: *SpriteSandbox, local_x: u16, local_y: u16, cell_w: u16, cell_h: u16) void {
+        if (cell_w == 0 or cell_h == 0) return;
+        const ppc = self.encoder.pixelsPerCell();
+        const px_w: f32 = @floatFromInt(@as(usize, cell_w) * @as(usize, ppc.x));
+        const px_h: f32 = @floatFromInt(@as(usize, cell_h) * @as(usize, ppc.y));
+        const fx = (@as(f32, @floatFromInt(local_x)) + 0.5) / @as(f32, @floatFromInt(cell_w)) * px_w - px_w * 0.5;
+        const fy = (@as(f32, @floatFromInt(local_y)) + 0.5) / @as(f32, @floatFromInt(cell_h)) * px_h - px_h * 0.5;
+        self.emitter.burst(fx, fy, 36);
+        self.camera.triggerShake(3.2, 0.28);
+        self.burst_count += 1;
+        self.running = true;
+    }
+
+    fn localWidget(self: *const SpriteSandbox) LocalWidgetVTable {
+        return .{
+            .ptr = @constCast(@ptrCast(self)),
+            .getPreferredWidthFn = getPrefW,
+            .getPreferredHeightFn = getPrefH,
+            .viewFn = render,
+        };
+    }
+
+    fn node(self: *const SpriteSandbox) LayoutNode {
+        return .{
+            .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+            .content = .{ .local_widget = self.localWidget() },
+        };
+    }
+
+    fn getPrefW(_: *anyopaque) u16 {
+        return 40;
+    }
+
+    fn getPrefH(_: *anyopaque, _: u16) u16 {
+        return 14;
+    }
+
+    fn render(ptr: *anyopaque, size: LayoutSize, allocator: std.mem.Allocator) ![]DrawCommand {
+        const self: *SpriteSandbox = @ptrCast(@alignCast(ptr));
+        if (size.w == 0 or size.h == 0) return allocator.alloc(DrawCommand, 0);
+        const ppc = self.encoder.pixelsPerCell();
+        const pw: u16 = @intCast(@min(@as(usize, size.w) * @as(usize, ppc.x), 65535));
+        const ph: u16 = @intCast(@min(@as(usize, size.h) * @as(usize, ppc.y), 65535));
+        try self.surface.resize(pw, ph);
+        self.surface.clear(phosphor.Rgba.transparent);
+
+        const fw: f32 = @floatFromInt(pw);
+        const fh: f32 = @floatFromInt(ph);
+
+        // 1. Deep twilight gradient sky
+        draw2d.drawGradientRect(&self.surface, 0, 0, pw, ph, phosphor.Palette.ocean.gradient(), true);
+        // Darken sky slightly for neon contrast
+        for (self.surface.pixels) |*p| {
+            p.r = @intCast(@as(u16, p.r) / 4);
+            p.g = @intCast(@as(u16, p.g) / 4);
+            p.b = @intCast(@as(u16, p.b) / 3);
+        }
+
+        // 2. Glowing moon (fillCircle + soft halo)
+        const moon_pos = self.camera.worldToScreen(fw * 0.28, -fh * 0.26, pw, ph);
+        draw2d.fillCircle(&self.surface, moon_pos.x, moon_pos.y, @max(@as(i32, @intFromFloat(fh * 0.14)), 4), phosphor.Rgba.rgba(255, 220, 120, 55));
+        draw2d.fillCircle(&self.surface, moon_pos.x, moon_pos.y, @max(@as(i32, @intFromFloat(fh * 0.085)), 3), phosphor.Rgba.fromHex(0xFFEEAA));
+
+        // 3. Distant low-poly mountain silhouette (fillPolygon)
+        const m_pts = [_]phosphor.gfx.Point2D{
+            .{ .x = 0.0, .y = fh },
+            .{ .x = fw * 0.18, .y = fh * 0.56 },
+            .{ .x = fw * 0.38, .y = fh * 0.72 },
+            .{ .x = fw * 0.62, .y = fh * 0.48 },
+            .{ .x = fw * 0.84, .y = fh * 0.68 },
+            .{ .x = fw, .y = fh * 0.58 },
+            .{ .x = fw, .y = fh },
+        };
+        draw2d.fillPolygon(&self.surface, &m_pts, phosphor.Rgba.rgba(18, 28, 52, 230));
+
+        // 4. Floating neon platform (fillRoundedRect + Bezier energy arc)
+        const plat_pos = self.camera.worldToScreen(0.0, fh * 0.24, pw, ph);
+        const plat_w: i32 = @max(@as(i32, @intFromFloat(fw * 0.42)), 12);
+        const plat_h: i32 = @max(@as(i32, @intFromFloat(fh * 0.09)), 4);
+        draw2d.fillRoundedRect(&self.surface, plat_pos.x - @divTrunc(plat_w, 2), plat_pos.y, plat_w, plat_h, 3, phosphor.Rgba.fromHex(0x1E3A5F));
+        const px0: f32 = @floatFromInt(plat_pos.x - @divTrunc(plat_w, 2));
+        const px1: f32 = @floatFromInt(plat_pos.x + @divTrunc(plat_w, 2));
+        const py0: f32 = @floatFromInt(plat_pos.y);
+        const pcx: f32 = @floatFromInt(plat_pos.x);
+        const pcy: f32 = py0 - @max(fh * 0.10, 4.0);
+        draw2d.drawQuadraticBezier(
+            &self.surface,
+            px0,
+            py0,
+            pcx,
+            pcy,
+            px1,
+            py0,
+            phosphor.Rgba.rgba(68, 238, 255, 180),
+        );
+
+        // 5. Animated Phosphor Bot Sprite bobbing along a figure-8 flight path
+        const bot_wx = @sin(self.elapsed * 1.45) * (fw * 0.24);
+        const bot_wy = @sin(self.elapsed * 2.9) * (fh * 0.11) - fh * 0.04;
+        const bot_pos = self.camera.worldToScreen(bot_wx, bot_wy, pw, ph);
+        const facing_left = @cos(self.elapsed * 1.45) < 0.0;
+        if (self.anim.frameAt(self.elapsed)) |spr| {
+            spr.blit(&self.surface, bot_pos.x, bot_pos.y, .{
+                .flip_x = facing_left,
+                .scale = if (pw >= 90) 2 else 1,
+            });
+        }
+
+        // 6. ParticleEmitter bursts
+        self.emitter.draw(&self.surface, self.camera);
+
+        if (self.post_preset != .none) {
+            try self.post_buffer.apply(&self.surface, self.post_preset.config());
+        }
+        return phosphor.gfx.encodeToCommands(&self.surface, self.encoder, size.w, size.h, allocator);
+    }
+};
+
+const default_tree_nodes = [_]TreeNode{
+    .{ .label = "phosphor", .depth = 0, .is_branch = true, .expanded = true, .tag = "Zig 0.17" },
+    .{ .label = "src", .depth = 1, .is_branch = true, .expanded = true, .tag = "core" },
+    .{ .label = "app.zig", .depth = 2, .is_branch = false, .tag = "TEA loop" },
+    .{ .label = "fx.zig", .depth = 2, .is_branch = false, .tag = "shaders" },
+    .{ .label = "syntax.zig", .depth = 2, .is_branch = false, .tag = "7 langs" },
+    .{ .label = "widgets", .depth = 2, .is_branch = true, .expanded = true, .tag = "22 widgets" },
+    .{ .label = "button.zig", .depth = 3, .is_branch = false, .tag = "5 kinds" },
+    .{ .label = "card.zig", .depth = 3, .is_branch = false, .tag = "container" },
+    .{ .label = "accordion.zig", .depth = 3, .is_branch = false, .tag = "sections" },
+    .{ .label = "tree.zig", .depth = 3, .is_branch = false, .tag = "guides" },
+    .{ .label = "file_picker.zig", .depth = 3, .is_branch = false, .tag = "Io.Dir" },
+    .{ .label = "gfx", .depth = 2, .is_branch = true, .expanded = false, .tag = "2D + 3D" },
+    .{ .label = "draw.zig", .depth = 3, .is_branch = false, .tag = "shapes" },
+    .{ .label = "sprite.zig", .depth = 3, .is_branch = false, .tag = "game kit" },
+    .{ .label = "obj.zig", .depth = 3, .is_branch = false, .tag = "Blender" },
+    .{ .label = "examples", .depth = 1, .is_branch = true, .expanded = false, .tag = "demos" },
+    .{ .label = "widgets_demo.zig", .depth = 2, .is_branch = false, .tag = "showcase" },
 };
 
 const key_bindings = [_]KeyBinding{
@@ -951,6 +1176,22 @@ pub const Model = struct {
     diode: DiodeSim,
     diode_slider: Slider,
     diode_iv_plot: Plot,
+    sandbox: SpriteSandbox,
+    // Tab 10 (Explore): TreeView, live FilePicker, Cards & Accordion
+    tree_nodes: [default_tree_nodes.len]TreeNode = default_tree_nodes,
+    tree: TreeView,
+    file_picker: FilePicker,
+    explore_show_picker: bool = false,
+    explore_last_file: std.ArrayList(u8) = .empty,
+    explore_toggle_btn: Button,
+    explore_card_btn: Button,
+    explore_card_clicks: u32 = 0,
+    accordion_sections: [3]AccordionSection = .{
+        .{ .title = "Zero-Alloc Syntax Highlighter", .summary = "7 languages · live in Tab 9", .expanded = true, .content_height = 2 },
+        .{ .title = "TreeView & FilePicker", .summary = "std.Io.Dir · HitMap click/toggle", .expanded = false, .content_height = 2 },
+        .{ .title = "2D Sprite & Particle Kit", .summary = "gfx.draw + SpriteAnim + Camera2D", .expanded = false, .content_height = 2 },
+    },
+    accordion: Accordion,
     editor_snap_buf: std.ArrayList(u8) = .empty,
     // Charts tab (8) state — POD buffers + reusable Plot widget
     chart_list: List,
@@ -1059,6 +1300,7 @@ pub const Model = struct {
                 .focused = false,
                 .vi_enabled = true,
                 .show_line_numbers = true,
+                .syntax_lang = .zig,
                 .placeholder = "Multi-line editor (Vi mode: i/a/o/h/j/k/l/w/b/dd/yy/p/u)...",
             }) catch @panic("editor init failed"),
             .boost_btn = Button.init("+10% Speed", .{}),
@@ -1117,6 +1359,12 @@ pub const Model = struct {
                 .show_grid = true,
                 .show_legend = true,
             }),
+            .sandbox = SpriteSandbox.init(allocator),
+            .tree = TreeView.init(&.{}, .{}),
+            .file_picker = FilePicker.init(allocator, demo_task_io.io(), ".", .{}) catch @panic("file_picker init failed"),
+            .explore_toggle_btn = Button.init("Switch: FilePicker", .{ .kind = .pill, .variant = .primary }),
+            .explore_card_btn = Button.init("Card Action +1", .{ .kind = .rounded, .variant = .success }),
+            .accordion = Accordion.init(&.{}, .{ .allow_multiple = false }),
             .chart_list = List.init(&chart_demo_names, .{
                 .page_size = 8,
                 .prefix_selected = "▸ ",
@@ -1222,6 +1470,9 @@ pub const Model = struct {
 
     pub fn deinit(self: *Model) void {
         self.task_runner.deinit();
+        self.sandbox.deinit();
+        self.file_picker.deinit();
+        self.explore_last_file.deinit(self.allocator);
         self.diode_iv_plot.deinit();
         self.diode.deinit();
         self.telemetry_plot.deinit();
@@ -1417,7 +1668,8 @@ pub const Model = struct {
                 0 => self.fractal.auto_zoom or self.fractal.julia_morph or self.fractal.color_cycle,
                 1 => self.three_d.auto_rotate or self.three_d.surface_fx != .none,
                 2 => self.diode.running,
-                else => self.fx_playing and self.currentFx().isActive(),
+                3 => self.fx_playing and self.currentFx().isActive(),
+                else => self.sandbox.running or self.sandbox.emitter.activeCount() > 0 or self.sandbox.camera.shake_time > 0.0,
             },
             7 => self.chart_live,
             else => false,
@@ -1850,7 +2102,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     0 => model.fractal.tick(dt),
                     1 => model.three_d.tick(dt),
                     2 => model.diode.tick(dt),
-                    else => {
+                    3 => {
                         if (model.fx_playing) {
                             model.fx_elapsed += dt;
                             if (!model.currentFx().isActive()) {
@@ -1858,6 +2110,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             }
                         }
                     },
+                    else => model.sandbox.tick(dt),
                 }
             } else if (model.tabs.active == 7) {
                 model.advanceChartTelemetry(dt);
@@ -2164,6 +2417,45 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 } else if (model.tabs.active == 6 and model.gfx_list.selected == 3 and hits.contains(&model.fx_ping_btn, ev.x, ev.y)) {
                     model.fx_ping_count += 1;
                     model.click_count += 1;
+                } else if (model.tabs.active == 6 and model.gfx_list.selected == 4 and hits.localPos(&model.sandbox, ev.x, ev.y) != null) {
+                    if (hits.localPos(&model.sandbox, ev.x, ev.y)) |pos| {
+                        if (hits.boundsOf(&model.sandbox)) |sb| {
+                            model.sandbox.triggerBurstAtCell(pos.x, pos.y, sb.w, sb.h);
+                            model.click_count += 1;
+                        }
+                    }
+                } else if (model.tabs.active == 9 and hits.contains(&model.explore_toggle_btn, ev.x, ev.y)) {
+                    model.explore_show_picker = !model.explore_show_picker;
+                    model.explore_toggle_btn.label = if (model.explore_show_picker) "Switch: TreeView" else "Switch: FilePicker";
+                    model.click_count += 1;
+                } else if (model.tabs.active == 9 and hits.contains(&model.explore_card_btn, ev.x, ev.y)) {
+                    model.explore_card_clicks += 1;
+                    model.click_count += 1;
+                } else if (model.tabs.active == 9 and !model.explore_show_picker and hits.localPos(&model.tree, ev.x, ev.y) != null) {
+                    model.tree.nodes = &model.tree_nodes;
+                    if (hits.localPos(&model.tree, ev.x, ev.y)) |pos| {
+                        if (model.tree.rowAtLocalY(pos.y)) |node_idx| {
+                            _ = model.tree.toggleNode(node_idx);
+                            model.click_count += 1;
+                        }
+                    }
+                } else if (model.tabs.active == 9 and model.explore_show_picker and hits.localPos(&model.file_picker, ev.x, ev.y) != null) {
+                    if (hits.localPos(&model.file_picker, ev.x, ev.y)) |pos| {
+                        const act = model.file_picker.clickRow(pos.y) catch .none;
+                        if (act == .selected_file) {
+                            model.explore_last_file.clearRetainingCapacity();
+                            model.explore_last_file.appendSlice(model.allocator, act.selected_file) catch {};
+                        }
+                        model.click_count += 1;
+                    }
+                } else if (model.tabs.active == 9 and hits.localPos(&model.accordion, ev.x, ev.y) != null) {
+                    model.accordion.sections = &model.accordion_sections;
+                    if (hits.localPos(&model.accordion, ev.x, ev.y)) |pos| {
+                        if (model.accordion.headerAtLocalY(pos.y)) |sec_idx| {
+                            model.accordion.toggle(sec_idx);
+                            model.click_count += 1;
+                        }
+                    }
                 } else if (hits.contains(&model.input, ev.x, ev.y)) {
                     model.focus = .input;
                     model.syncFocus();
@@ -2407,6 +2699,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.syncFocus();
                             return .none;
                         },
+                        '0' => {
+                            model.tabs.active = 9;
+                            model.syncFocus();
+                            return .none;
+                        },
                         'm' => {
                             if (model.tabs.active == 6 and model.gfx_list.selected == 1) {
                                 model.three_d.nextTorusDetail();
@@ -2435,7 +2732,14 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                     0 => model.fractal.toggleAutoZoom(),
                                     1 => model.three_d.toggleAutoRotate(),
                                     2 => model.diode.toggleRunning(),
-                                    else => model.replayFx(),
+                                    3 => model.replayFx(),
+                                    else => {
+                                        model.sandbox.running = !model.sandbox.running;
+                                        if (model.sandbox.running) {
+                                            model.sandbox.emitter.burst(0.0, 0.0, 24);
+                                            model.sandbox.camera.triggerShake(2.0, 0.22);
+                                        }
+                                    },
                                 }
                                 return .none;
                             } else if (model.tabs.active == 7) {
@@ -2553,6 +2857,22 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     .vi_btn => return model.vi_btn.handleKeyEffect(Msg, key, .toggle_vi),
                     else => {},
                 },
+                9 => {
+                    model.tree.nodes = &model.tree_nodes;
+                    model.accordion.sections = &model.accordion_sections;
+                    if (key == .char and key.char == 't') {
+                        model.explore_show_picker = !model.explore_show_picker;
+                        model.explore_toggle_btn.label = if (model.explore_show_picker) "Switch: TreeView" else "Switch: FilePicker";
+                    } else if (model.explore_show_picker) {
+                        const act = model.file_picker.handleKey(key) catch .none;
+                        if (act == .selected_file) {
+                            model.explore_last_file.clearRetainingCapacity();
+                            model.explore_last_file.appendSlice(model.allocator, act.selected_file) catch {};
+                        }
+                    } else {
+                        _ = model.tree.handleKey(key);
+                    }
+                },
                 1 => {
                     model.list.setViewportHeight(model.splitInnerHeight());
                     _ = model.list.handleKey(key);
@@ -2669,7 +2989,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 },
                                 else => {},
                             }
-                        } else {
+                        } else if (model.gfx_list.selected == 3) {
                             switch (key.char) {
                                 'n', 'e' => {
                                     model.fx_kind = model.fx_kind.next();
@@ -2680,6 +3000,19 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                     model.replayFx();
                                 },
                                 'r' => model.replayFx(),
+                                else => {},
+                            }
+                        } else {
+                            switch (key.char) {
+                                'e' => model.sandbox.encoder = model.sandbox.encoder.next(),
+                                'E' => model.sandbox.encoder = model.sandbox.encoder.prev(),
+                                'p' => model.sandbox.post_preset = model.sandbox.post_preset.next(),
+                                'b' => {
+                                    model.sandbox.emitter.burst(0.0, 0.0, 36);
+                                    model.sandbox.camera.triggerShake(3.0, 0.25);
+                                    model.sandbox.burst_count += 1;
+                                    model.sandbox.running = true;
+                                },
                                 else => {},
                             }
                         }
@@ -2761,7 +3094,8 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         5 => buildProgressTab(model, ui),
         6 => buildGraphicsTab(model, ui),
         7 => buildChartsTab(model, ui),
-        else => buildEditorTab(model, ui),
+        8 => buildEditorTab(model, ui),
+        else => buildExploreTab(model, ui),
     };
 
     const mouse_status = if (model.last_mouse) |m|
@@ -2986,6 +3320,114 @@ fn buildEditorTab(model: *Model, ui: *Ui) LayoutNode {
         editor_sizer.node(),
         editor_node,
         ui.text(hint_line),
+    });
+}
+
+fn buildExploreTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+
+    // Keep slice pointers bound to the live model struct address
+    model.tree.nodes = &model.tree_nodes;
+    model.tree.focused = !model.explore_show_picker;
+    model.tree.selected_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    model.tree.guide_style = .{ .fg = .{ .rgb = th.border } };
+    model.tree.tag_style = .{ .fg = .{ .rgb = th.muted }, .dim = true };
+
+    model.file_picker.focused = model.explore_show_picker;
+    model.file_picker.selected_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    model.file_picker.dir_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+    model.file_picker.size_style = .{ .fg = .{ .rgb = th.muted }, .dim = true };
+
+    var left_hdr = ui.hbox(.{
+        model.explore_toggle_btn.node(),
+        ui.text("  [t] toggle · click rows"),
+    });
+    left_hdr.sizing.h = .{ .fixed = 1 };
+
+    const left_body = if (model.explore_show_picker)
+        model.file_picker.node()
+    else
+        model.tree.node();
+
+    const picked_str = if (model.explore_last_file.items.len > 0)
+        std.fmt.allocPrint(ui.ally, "Picked: {s}", .{model.explore_last_file.items}) catch ""
+    else
+        "Picked: (click a file in FilePicker or toggle tree branches)";
+
+    const left_pane = ui.boxSized(
+        ui.vbox(.{
+            left_hdr,
+            ui.text(""),
+            left_body,
+            ui.text(picked_str),
+        }),
+        .{ .w = .{ .grow = .{ .weight = 1 } }, .h = .{ .grow = .{} } },
+        .{
+            .border = .rounded,
+            .title = if (model.explore_show_picker) "FilePicker (std.Io.Dir)" else "TreeView (Project Hierarchy)",
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.accent } },
+        },
+    );
+
+    // Right pane: Composable Card + Collapsible Accordion
+    const card_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
+    card_inner.* = ui.vbox(.{
+        ui.textFmt("Clicks inside Card (HitMap bubbled): {d}", .{model.explore_card_clicks}),
+        model.explore_card_btn.node(),
+    });
+
+    const card = ui.ally.create(Card) catch @panic("OOM");
+    card.* = Card.init(card_inner, .{
+        .title = "Composable Surface Card",
+        .subtitle = "Rounded border · badge · child HitMap bubbling",
+        .badge = "LIVE",
+        .selected = model.explore_card_clicks > 0,
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .selected_border_style = .{ .fg = .{ .rgb = th.accent }, .bold = true },
+        .title_style = .{ .fg = .{ .rgb = th.text }, .bold = true },
+        .subtitle_style = .{ .fg = .{ .rgb = th.muted } },
+        .badge_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true },
+    });
+
+    const sec0_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    sec0_node.* = ui.text("Zig, Rust, Python, JSON, Markdown & Shell tokenized with 0 heap allocs.");
+    const sec1_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    sec1_node.* = ui.text("Click any folder in TreeView or toggle FilePicker to browse real files.");
+    const sec2_node = ui.ally.create(LayoutNode) catch @panic("OOM");
+    sec2_node.* = ui.text("Open Tab 7 -> 2D Sprite Sandbox to fire particle bursts & camera shake!");
+
+    model.accordion_sections[0].content = sec0_node;
+    model.accordion_sections[1].content = sec1_node;
+    model.accordion_sections[2].content = sec2_node;
+    model.accordion.sections = &model.accordion_sections;
+    model.accordion.header_style = .{ .fg = .{ .rgb = th.text } };
+    model.accordion.active_header_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    model.accordion.summary_style = .{ .fg = .{ .rgb = th.muted }, .dim = true };
+    model.accordion.border_style = .{ .fg = .{ .rgb = th.border } };
+
+    const acc_box = ui.boxSized(
+        model.accordion.node(),
+        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+        .{
+            .border = .rounded,
+            .title = "Accordion (Click Headers to Collapse/Expand)",
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        },
+    );
+
+    const right_pane = ui.vbox(.{
+        card.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 8 } }),
+        acc_box,
+    });
+
+    return ui.hbox(.{
+        left_pane,
+        ui.text(" "),
+        right_pane,
     });
 }
 
@@ -3389,10 +3831,14 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
             model.diode.bias_v,
             DiodeSim.currentMa(model.diode.bias_v),
         }) catch "PN Diode Lab",
-        else => std.fmt.allocPrint(ui.ally, "FX Playground · {s} ({d:.0}%)", .{
+        3 => std.fmt.allocPrint(ui.ally, "FX Playground · {s} ({d:.0}%)", .{
             model.fx_kind.label(),
             model.currentFx().progress() * 100.0,
         }) catch "FX Playground",
+        else => std.fmt.allocPrint(ui.ally, "2D Sprite Sandbox ({s} · Particles: {d})", .{
+            model.sandbox.encoder.name(),
+            model.sandbox.emitter.activeCount(),
+        }) catch "2D Sprite Sandbox",
     };
 
     const zoom_str = if (model.fractal.zoom >= 1.0e5)
@@ -3492,7 +3938,7 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
                 ui.text(hud_line),
             });
         },
-        else => blk: {
+        3 => blk: {
             var ctrl_row = ui.hbox(.{
                 ui.widget(&model.fx_next_btn),
                 ui.text("   "),
@@ -3550,6 +3996,22 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
                 ctrl_row,
                 ui.text(""),
                 fx_card,
+                ui.text(hud_line),
+            });
+        },
+        else => blk: {
+            const hud_line = std.fmt.allocPrint(
+                ui.ally,
+                "[click/b] burst+shake ({d}) · [Space] {s: <6} · [e] {s: <10} · [p] fx:{s: <12} · gfx.draw + SpriteAnim + Camera2D",
+                .{
+                    model.sandbox.burst_count,
+                    if (model.sandbox.running) "live" else "paused",
+                    model.sandbox.encoder.name(),
+                    model.sandbox.post_preset.label(),
+                },
+            ) catch "";
+            break :blk ui.vbox(.{
+                model.sandbox.node(),
                 ui.text(hud_line),
             });
         },
@@ -4819,4 +5281,41 @@ test "widgets_demo: Tab 1 Button Styles Gallery (Textual, Rounded, Pill, Ghost) 
     t.model.three_d.encoder = .octant;
     try t.render();
     try std.testing.expect(t.containsText("Octant"));
+}
+
+test "widgets_demo: Tab 7 2D Sprite Sandbox & Tab 10 Explore (TreeView, FilePicker, Card, Accordion)" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 112, .height = 34 });
+    defer t.deinit();
+
+    // Tab 9 Editor has Zig syntax highlighting enabled
+    try std.testing.expectEqual(phosphor.SyntaxLanguage.zig, t.model.editor.syntax_lang);
+
+    // Tab 7 -> 2D Sprite Sandbox (item 4): click triggers particle burst + camera shake
+    try t.sendKey(.{ .char = '7' });
+    t.model.gfx_list.selected = 4;
+    try t.render();
+    try std.testing.expect(t.containsText("2D Sprite Sandbox"));
+    const sb = t.widgetBounds(&t.model.sandbox).?;
+    try t.sendMouse(.{ .x = sb.x + sb.w / 2, .y = sb.y + sb.h / 2, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(u32, 1), t.model.sandbox.burst_count);
+    try std.testing.expect(t.model.sandbox.emitter.activeCount() > 0);
+    try std.testing.expect(t.model.isAnimating());
+    try t.tick(0.05);
+
+    // Tab 10 -> Explore (key '0'): TreeView, Card HitMap bubbling, Accordion toggle, FilePicker toggle
+    try t.sendKey(.{ .char = '0' });
+    try std.testing.expectEqual(@as(usize, 9), t.model.tabs.active);
+    try std.testing.expect(t.containsText("TreeView"));
+    try std.testing.expect(t.containsText("Composable Surface Card"));
+    try std.testing.expect(t.containsText("Accordion"));
+
+    // Click button INSIDE Card -> proves child HitMap bubbling
+    const cb = t.widgetBounds(&t.model.explore_card_btn).?;
+    try t.sendMouse(.{ .x = cb.x + 2, .y = cb.y + 1, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(u32, 1), t.model.explore_card_clicks);
+
+    // Toggle to live FilePicker via 't'
+    try t.sendKey(.{ .char = 't' });
+    try std.testing.expect(t.model.explore_show_picker);
+    try std.testing.expect(t.containsText("FilePicker"));
 }
