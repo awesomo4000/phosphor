@@ -85,6 +85,18 @@ pub fn Subs(comptime Msg: type) type {
             return .{ .keyboard = wrapper };
         }
 
+        /// Convenience for bracketed-paste-only subscription
+        pub fn pasteOnly(wrapper: *const fn ([]const u8) Msg) Self {
+            return .{ .paste = wrapper };
+        }
+
+        /// Return a copy of this subscription set with a bracketed-paste handler attached
+        pub fn withPaste(self: Self, wrapper: *const fn ([]const u8) Msg) Self {
+            var copy = self;
+            copy.paste = wrapper;
+            return copy;
+        }
+
         /// Convenience for keyboard + resize
         pub fn interactive(
             key_wrapper: *const fn (Key) Msg,
@@ -160,4 +172,33 @@ test "subs mouse wrapper" {
     const ev = MouseEvent{ .x = 10, .y = 5, .button = .left, .kind = .press };
     const msg = s.mouse.?(ev);
     try std.testing.expectEqual(Msg{ .mouse = ev }, msg);
+}
+
+test "subs paste wrapper and constructors" {
+    const Msg = union(enum) {
+        key: Key,
+        pasted: []const u8,
+    };
+
+    const wrapKey = struct {
+        fn f(k: Key) Msg {
+            return .{ .key = k };
+        }
+    }.f;
+    const wrapPaste = struct {
+        fn f(text: []const u8) Msg {
+            return .{ .pasted = text };
+        }
+    }.f;
+
+    const s1 = Subs(Msg).pasteOnly(wrapPaste);
+    try std.testing.expect(s1.keyboard == null);
+    try std.testing.expect(s1.paste != null);
+    try std.testing.expectEqualStrings("hello\nworld", s1.paste.?("hello\nworld").pasted);
+
+    const s2 = Subs(Msg).keyboardOnly(wrapKey).withPaste(wrapPaste);
+    try std.testing.expect(s2.keyboard != null);
+    try std.testing.expect(s2.paste != null);
+    try std.testing.expectEqual(Msg{ .key = .enter }, s2.keyboard.?(.enter));
+    try std.testing.expectEqualStrings("clip", s2.paste.?("clip").pasted);
 }

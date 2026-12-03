@@ -78,6 +78,116 @@ pub const Theme = struct {
         return SyntaxTheme.fromAccent(self.accent, self.secondary, self.text, self.muted);
     }
 
+    /// Look up a built-in theme preset by full `name` or `short_name` (ASCII case-insensitive).
+    pub fn byName(name: []const u8) ?Theme {
+        for (Theme.all) |t| {
+            if (std.ascii.eqlIgnoreCase(t.name, name) or std.ascii.eqlIgnoreCase(t.short_name, name)) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    /// Zero-allocation comptime theme applier for any mutable widget pointer `*T`.
+    ///
+    /// If `T` declares `applyTheme`, delegates directly to `widget_ptr.applyTheme(self)`.
+    /// Otherwise inspects `T` at comptime via `@hasField` and `@TypeOf` to populate
+    /// matching `Style`/`?Style`, `u32`, `SyntaxTheme`, and nested `markdown_options`
+    /// fields without circular imports or heap allocations.
+    pub fn apply(self: Theme, widget_ptr: anytype) void {
+        const PtrT = @TypeOf(widget_ptr);
+        const ptr_info = @typeInfo(PtrT);
+        if (comptime ptr_info != .pointer or ptr_info.pointer.size != .one) {
+            @compileError("Theme.apply expects a single-item mutable pointer to a widget struct");
+        }
+        const T = ptr_info.pointer.child;
+        if (comptime @typeInfo(T) != .@"struct") {
+            @compileError("Theme.apply expects a pointer to a struct");
+        }
+
+        if (comptime @hasDecl(T, "applyTheme")) {
+            widget_ptr.applyTheme(self);
+            return;
+        }
+
+        assignStyle(widget_ptr, "border_style", self.borderStyle());
+        assignStyle(widget_ptr, "focused_border_style", self.focusBorderStyle());
+        assignStyle(widget_ptr, "selected_border_style", self.focusBorderStyle());
+        assignStyle(widget_ptr, "title_style", self.accentStyle());
+        assignStyle(widget_ptr, "text_style", self.textStyle());
+        assignStyle(widget_ptr, "muted_style", self.mutedStyle());
+        assignStyle(widget_ptr, "selected_style", self.accentStyle());
+        assignStyle(widget_ptr, "active_style", self.accentStyle());
+        assignStyle(widget_ptr, "hover_style", self.secondaryStyle());
+        assignStyle(widget_ptr, "focused_style", self.accentStyle());
+        assignStyle(widget_ptr, "style", self.textStyle());
+        assignStyle(widget_ptr, "guide_style", self.borderStyle());
+        assignStyle(widget_ptr, "tag_style", self.mutedStyle());
+        assignStyle(widget_ptr, "prefix_style", self.accentStyle());
+        assignStyle(widget_ptr, "placeholder_style", .{
+            .fg = .{ .rgb = self.muted & 0x00FFFFFF },
+            .italic = true,
+        });
+        assignStyle(widget_ptr, "filled_style", .{ .fg = .{ .rgb = self.bar_filled & 0x00FFFFFF } });
+        assignStyle(widget_ptr, "empty_style", .{ .fg = .{ .rgb = self.bar_empty & 0x00FFFFFF } });
+        assignStyle(widget_ptr, "user_bar_style", self.accentStyle());
+        assignStyle(widget_ptr, "user_text_style", self.textStyle());
+
+        assignSyntaxTheme(widget_ptr, "syntax_theme", self.toSyntaxTheme());
+
+        if (comptime @hasField(T, "markdown_options")) {
+            const MT = @TypeOf(widget_ptr.markdown_options);
+            if (comptime @typeInfo(MT) == .@"struct") {
+                assignSyntaxTheme(&widget_ptr.markdown_options, "syntax_theme", self.toSyntaxTheme());
+                assignStyle(&widget_ptr.markdown_options, "h1_style", .{
+                    .fg = .{ .rgb = self.accent & 0x00FFFFFF },
+                    .bold = true,
+                    .underline = true,
+                });
+                assignStyle(&widget_ptr.markdown_options, "h2_style", .{
+                    .fg = .{ .rgb = self.secondary & 0x00FFFFFF },
+                    .bold = true,
+                });
+                assignStyle(&widget_ptr.markdown_options, "text_style", self.textStyle());
+            }
+        }
+
+        assignRgb(widget_ptr, "accent_rgb", self.accent);
+        assignRgb(widget_ptr, "warning_rgb", self.warning);
+        assignRgb(widget_ptr, "danger_rgb", self.danger);
+        assignRgb(widget_ptr, "muted_rgb", self.muted);
+    }
+
+    inline fn assignStyle(ptr: anytype, comptime field_name: []const u8, value: Style) void {
+        const T = @TypeOf(ptr.*);
+        if (comptime @hasField(T, field_name)) {
+            const FT = @TypeOf(@field(ptr.*, field_name));
+            if (comptime FT == Style or FT == ?Style) {
+                @field(ptr.*, field_name) = value;
+            }
+        }
+    }
+
+    inline fn assignSyntaxTheme(ptr: anytype, comptime field_name: []const u8, value: SyntaxTheme) void {
+        const T = @TypeOf(ptr.*);
+        if (comptime @hasField(T, field_name)) {
+            const FT = @TypeOf(@field(ptr.*, field_name));
+            if (comptime FT == SyntaxTheme or FT == ?SyntaxTheme) {
+                @field(ptr.*, field_name) = value;
+            }
+        }
+    }
+
+    inline fn assignRgb(ptr: anytype, comptime field_name: []const u8, value: u32) void {
+        const T = @TypeOf(ptr.*);
+        if (comptime @hasField(T, field_name)) {
+            const FT = @TypeOf(@field(ptr.*, field_name));
+            if (comptime FT == u32 or FT == ?u32) {
+                @field(ptr.*, field_name) = value & 0x00FFFFFF;
+            }
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────
     // Built-in Presets
     // ─────────────────────────────────────────────────────────────
@@ -190,7 +300,7 @@ pub const Theme = struct {
         .danger = 0xF38BA8,
     };
 
-    pub const presets = [_]Theme{
+    pub const all = [_]Theme{
         Theme.green_phosphor,
         Theme.amber_phosphor,
         Theme.ice_blue,
@@ -198,6 +308,8 @@ pub const Theme = struct {
         Theme.tokyo_night,
         Theme.catppuccin_mocha,
     };
+
+    pub const presets = Theme.all;
 };
 
 pub const green_phosphor = Theme.green_phosphor;
@@ -206,7 +318,9 @@ pub const ice_blue = Theme.ice_blue;
 pub const nord = Theme.nord;
 pub const tokyo_night = Theme.tokyo_night;
 pub const catppuccin_mocha = Theme.catppuccin_mocha;
+pub const all = Theme.all;
 pub const presets = Theme.presets;
+pub const byName = Theme.byName;
 
 // ─────────────────────────────────────────────────────────────
 // Tests
@@ -273,4 +387,151 @@ test "Theme helper style methods and toSyntaxTheme" {
     try std.testing.expectEqual(t.accent, syn.keyword);
     try std.testing.expectEqual(t.secondary, syn.type_name);
     try std.testing.expectEqual(t.muted, syn.comment);
+}
+
+test "Theme.all and Theme.byName case-insensitive matching" {
+    try std.testing.expectEqual(@as(usize, 6), Theme.all.len);
+    try std.testing.expectEqual(@as(usize, 6), all.len);
+    try std.testing.expectEqualStrings("Green Phosphor", Theme.all[0].name);
+    try std.testing.expectEqualStrings("Amber Phosphor", Theme.all[1].name);
+    try std.testing.expectEqualStrings("Ice Blue", Theme.all[2].name);
+    try std.testing.expectEqualStrings("Nord", Theme.all[3].name);
+    try std.testing.expectEqualStrings("Tokyo Night", Theme.all[4].name);
+    try std.testing.expectEqualStrings("Catppuccin Mocha", Theme.all[5].name);
+
+    // Full name matches (exact and mixed case)
+    try std.testing.expectEqual(Theme.green_phosphor.accent, Theme.byName("Green Phosphor").?.accent);
+    try std.testing.expectEqual(Theme.green_phosphor.accent, Theme.byName("green phosphor").?.accent);
+    try std.testing.expectEqual(Theme.tokyo_night.accent, Theme.byName("TOKYO NIGHT").?.accent);
+    try std.testing.expectEqual(Theme.catppuccin_mocha.accent, byName("cAtPpUcCiN mOcHa").?.accent);
+
+    // Short name matches (exact and mixed case)
+    try std.testing.expectEqual(Theme.amber_phosphor.accent, Theme.byName("Amber").?.accent);
+    try std.testing.expectEqual(Theme.amber_phosphor.accent, Theme.byName("AMBER").?.accent);
+    try std.testing.expectEqual(Theme.ice_blue.accent, Theme.byName("ice").?.accent);
+    try std.testing.expectEqual(Theme.nord.accent, Theme.byName("nord").?.accent);
+    try std.testing.expectEqual(Theme.tokyo_night.accent, Theme.byName("tokyo").?.accent);
+    try std.testing.expectEqual(Theme.catppuccin_mocha.accent, Theme.byName("mocha").?.accent);
+
+    // Unknown or empty names return null
+    try std.testing.expectEqual(@as(?Theme, null), Theme.byName(""));
+    try std.testing.expectEqual(@as(?Theme, null), Theme.byName("nonexistent"));
+    try std.testing.expectEqual(@as(?Theme, null), Theme.byName("dracula"));
+}
+
+test "Theme.apply populates Style, ?Style, u32, SyntaxTheme, and nested markdown_options" {
+    const t = Theme.catppuccin_mocha;
+
+    const FullStyleWidget = struct {
+        border_style: Style = .{},
+        focused_border_style: Style = .{},
+        selected_border_style: Style = .{},
+        title_style: Style = .{},
+        text_style: Style = .{},
+        muted_style: Style = .{},
+        selected_style: Style = .{},
+        active_style: Style = .{},
+        hover_style: Style = .{},
+        focused_style: Style = .{},
+        style: Style = .{},
+        guide_style: Style = .{},
+        tag_style: Style = .{},
+        prefix_style: Style = .{},
+        placeholder_style: Style = .{},
+        filled_style: Style = .{},
+        empty_style: Style = .{},
+        user_bar_style: Style = .{},
+        user_text_style: Style = .{},
+        syntax_theme: SyntaxTheme = SyntaxTheme.default,
+        accent_rgb: u32 = 0,
+        warning_rgb: u32 = 0,
+        danger_rgb: u32 = 0,
+        muted_rgb: u32 = 0,
+    };
+
+    var w: FullStyleWidget = .{};
+    t.apply(&w);
+
+    try std.testing.expectEqual(t.borderStyle(), w.border_style);
+    try std.testing.expectEqual(t.focusBorderStyle(), w.focused_border_style);
+    try std.testing.expectEqual(t.focusBorderStyle(), w.selected_border_style);
+    try std.testing.expectEqual(t.accentStyle(), w.title_style);
+    try std.testing.expectEqual(t.textStyle(), w.text_style);
+    try std.testing.expectEqual(t.mutedStyle(), w.muted_style);
+    try std.testing.expectEqual(t.accentStyle(), w.selected_style);
+    try std.testing.expectEqual(t.accentStyle(), w.active_style);
+    try std.testing.expectEqual(t.secondaryStyle(), w.hover_style);
+    try std.testing.expectEqual(t.accentStyle(), w.focused_style);
+    try std.testing.expectEqual(t.textStyle(), w.style);
+    try std.testing.expectEqual(t.borderStyle(), w.guide_style);
+    try std.testing.expectEqual(t.mutedStyle(), w.tag_style);
+    try std.testing.expectEqual(t.accentStyle(), w.prefix_style);
+    try std.testing.expectEqual(Style{ .fg = .{ .rgb = t.muted }, .italic = true }, w.placeholder_style);
+    try std.testing.expectEqual(Style{ .fg = .{ .rgb = t.bar_filled } }, w.filled_style);
+    try std.testing.expectEqual(Style{ .fg = .{ .rgb = t.bar_empty } }, w.empty_style);
+    try std.testing.expectEqual(t.accentStyle(), w.user_bar_style);
+    try std.testing.expectEqual(t.textStyle(), w.user_text_style);
+    try std.testing.expectEqual(t.toSyntaxTheme(), w.syntax_theme);
+    try std.testing.expectEqual(t.accent, w.accent_rgb);
+    try std.testing.expectEqual(t.warning, w.warning_rgb);
+    try std.testing.expectEqual(t.danger, w.danger_rgb);
+    try std.testing.expectEqual(t.muted, w.muted_rgb);
+
+    // Optional fields (?Style, ?SyntaxTheme, ?u32) + nested markdown_options
+    const OptionalAndNestedWidget = struct {
+        border_style: ?Style = null,
+        title_style: ?Style = null,
+        syntax_theme: ?SyntaxTheme = null,
+        accent_rgb: ?u32 = null,
+        markdown_options: struct {
+            syntax_theme: SyntaxTheme = SyntaxTheme.default,
+            h1_style: Style = .{},
+            h2_style: Style = .{},
+            text_style: Style = .{},
+        } = .{},
+        // Non-matching field types with overlapping names must be ignored cleanly
+        style: u8 = 42,
+        muted_rgb: []const u8 = "untouched",
+    };
+
+    var opt_w: OptionalAndNestedWidget = .{};
+    t.apply(&opt_w);
+
+    try std.testing.expectEqual(@as(?Style, t.borderStyle()), opt_w.border_style);
+    try std.testing.expectEqual(@as(?Style, t.accentStyle()), opt_w.title_style);
+    try std.testing.expectEqual(@as(?SyntaxTheme, t.toSyntaxTheme()), opt_w.syntax_theme);
+    try std.testing.expectEqual(@as(?u32, t.accent), opt_w.accent_rgb);
+    try std.testing.expectEqual(t.toSyntaxTheme(), opt_w.markdown_options.syntax_theme);
+    try std.testing.expectEqual(
+        Style{ .fg = .{ .rgb = t.accent }, .bold = true, .underline = true },
+        opt_w.markdown_options.h1_style,
+    );
+    try std.testing.expectEqual(
+        Style{ .fg = .{ .rgb = t.secondary }, .bold = true },
+        opt_w.markdown_options.h2_style,
+    );
+    try std.testing.expectEqual(t.textStyle(), opt_w.markdown_options.text_style);
+    try std.testing.expectEqual(@as(u8, 42), opt_w.style);
+    try std.testing.expectEqualStrings("untouched", opt_w.muted_rgb);
+}
+
+test "Theme.apply delegates to custom applyTheme method when declared" {
+    const CustomWidget = struct {
+        border_style: Style = .{},
+        custom_called: bool = false,
+        received_accent: u32 = 0,
+
+        pub fn applyTheme(self: *@This(), theme: Theme) void {
+            self.custom_called = true;
+            self.received_accent = theme.accent;
+            // Intentionally leave border_style untouched to verify generic fallback is skipped.
+        }
+    };
+
+    var cw: CustomWidget = .{};
+    Theme.nord.apply(&cw);
+
+    try std.testing.expect(cw.custom_called);
+    try std.testing.expectEqual(Theme.nord.accent, cw.received_accent);
+    try std.testing.expectEqual(Style{}, cw.border_style);
 }

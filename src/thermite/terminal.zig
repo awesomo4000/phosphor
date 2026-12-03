@@ -18,6 +18,8 @@ pub const ENABLE_BRACKETED_PASTE = "\x1b[?2004h";
 pub const DISABLE_BRACKETED_PASTE = "\x1b[?2004l";
 pub const PASTE_START = "\x1b[200~";
 pub const PASTE_END = "\x1b[201~";
+pub const ENABLE_KITTY_KEYBOARD = "\x1b[>1u";
+pub const DISABLE_KITTY_KEYBOARD = "\x1b[<u";
 
 pub const TerminalInfo = struct {
     fd: i32,
@@ -37,6 +39,7 @@ var terminal_fd: ?i32 = null;
 var resize_pending: bool = false;
 var cont_pending: bool = false;
 var reload_pending: bool = false;
+var kitty_keyboard_enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
 /// Write all bytes to a terminal fd
 pub fn writeAll(io: Io, fd: std.posix.fd_t, bytes: []const u8) Io.File.Writer.Error!void {
@@ -143,6 +146,11 @@ pub fn exitRawMode(io: Io, fd: i32) !void {
     }
 
     // Thorough cleanup sequence to ensure terminal is in good state:
+    // 0. Disable Kitty keyboard protocol if it was enabled
+    if (kitty_keyboard_enabled.swap(false, .acq_rel)) {
+        writeAll(io, fd, DISABLE_KITTY_KEYBOARD) catch {};
+    }
+
     // 0a. Disable bracketed paste mode (?2004l) so terminal never wraps future shell pastes
     writeAll(io, fd, DISABLE_BRACKETED_PASTE) catch {};
 
@@ -194,6 +202,100 @@ pub fn enableBracketedPaste(io: Io, fd: i32) !void {
 pub fn disableBracketedPaste(io: Io, fd: i32) !void {
     if (system == .windows) return;
     try writeAll(io, fd, DISABLE_BRACKETED_PASTE);
+}
+
+/// Enable opt-in Kitty keyboard protocol (`\x1b[>1u`, disambiguate escape codes).
+/// Sets an async-signal-safe flag so `exitRawMode` and cleanup signal handlers
+/// always restore the terminal keyboard mode on exit or crash.
+pub fn enableKittyKeyboard(io: Io, fd: i32) !void {
+    if (system == .windows) return;
+    try writeAll(io, fd, ENABLE_KITTY_KEYBOARD);
+    kitty_keyboard_enabled.store(true, .release);
+}
+
+/// Disable opt-in Kitty keyboard protocol (`\x1b[<u`) if currently enabled.
+pub fn disableKittyKeyboard(io: Io, fd: i32) void {
+    if (system == .windows) return;
+    if (kitty_keyboard_enabled.swap(false, .acq_rel)) {
+        writeAll(io, fd, DISABLE_KITTY_KEYBOARD) catch {};
+    }
+}
+
+/// Return whether the opt-in Kitty keyboard protocol is currently enabled.
+pub fn isKittyKeyboardEnabled() bool {
+    return kitty_keyboard_enabled.load(.acquire);
+}
+
+// ============================================================================
+// OSC 52 Clipboard & OSC 8 Hyperlink Helpers
+// ============================================================================
+
+/// Encode `text` into an OSC 52 clipboard sequence (`\x1b]52;c;<base64>\x07`).
+/// Caller owns the returned slice and must free it with `allocator`.
+pub fn encodeOsc52Alloc(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    const prefix = "\x1b]52;c;";
+    const suffix = "\x07";
+    const encoded_len = std.base64.standard.Encoder.calcSize(text.len);
+    const buf = try allocator.alloc(u8, prefix.len + encoded_len + suffix.len);
+    @memcpy(buf[0..prefix.len], prefix);
+    _ = std.base64.standard.Encoder.encode(buf[prefix.len .. prefix.len + encoded_len], text);
+    @memcpy(buf[prefix.len + encoded_len ..], suffix);
+    return buf;
+}
+
+/// Write an OSC 52 clipboard sequence (`\x1b]52;c;<base64>\x07`) directly to `writer`
+/// using a fixed stack buffer (zero heap allocations for any payload size).
+pub fn writeOsc52(writer: anytype, text: []const u8) !void {
+    try writer.writeAll("\x1b]52;c;");
+    var enc_buf: [256]u8 = undefined;
+    // 192 = 64 * 3 input bytes -> 256 base64 bytes with no intermediate '=' padding
+    const chunk_in: usize = 192;
+    var offset: usize = 0;
+    while (offset < text.len) {
+        const end = @min(offset + chunk_in, text.len);
+        const encoded = std.base64.standard.Encoder.encode(&enc_buf, text[offset..end]);
+        try writer.writeAll(encoded);
+        offset = end;
+    }
+    try writer.writeAll("\x07");
+}
+
+/// Copy `text` to the host terminal clipboard via OSC 52 (`\x1b]52;c;<base64>\x07`).
+pub fn copyToClipboard(io: Io, fd: i32, allocator: std.mem.Allocator, text: []const u8) !void {
+    const seq = try encodeOsc52Alloc(allocator, text);
+    defer allocator.free(seq);
+    try writeAll(io, fd, seq);
+}
+
+/// Format an OSC 8 clickable terminal hyperlink (`\x1b]8;;<url>\x07<label>\x1b]8;;\x07`).
+/// Caller owns the returned slice and must free it with `allocator`.
+pub fn formatOsc8Alloc(allocator: std.mem.Allocator, url: []const u8, label: []const u8) ![]u8 {
+    const prefix = "\x1b]8;;";
+    const mid = "\x07";
+    const suffix = "\x1b]8;;\x07";
+    const total = prefix.len + url.len + mid.len + label.len + suffix.len;
+    const buf = try allocator.alloc(u8, total);
+    var pos: usize = 0;
+    @memcpy(buf[pos .. pos + prefix.len], prefix);
+    pos += prefix.len;
+    @memcpy(buf[pos .. pos + url.len], url);
+    pos += url.len;
+    @memcpy(buf[pos .. pos + mid.len], mid);
+    pos += mid.len;
+    @memcpy(buf[pos .. pos + label.len], label);
+    pos += label.len;
+    @memcpy(buf[pos .. pos + suffix.len], suffix);
+    return buf;
+}
+
+/// Write an OSC 8 clickable terminal hyperlink (`\x1b]8;;<url>\x07<label>\x1b]8;;\x07`)
+/// directly to `writer` without allocating.
+pub fn writeOsc8(writer: anytype, url: []const u8, label: []const u8) !void {
+    try writer.writeAll("\x1b]8;;");
+    try writer.writeAll(url);
+    try writer.writeAll("\x07");
+    try writer.writeAll(label);
+    try writer.writeAll("\x1b]8;;\x07");
 }
 
 pub fn clearScreen(io: Io, fd: i32) !void {
@@ -848,6 +950,9 @@ fn handleSigusr1(_: std.posix.SIG) callconv(.c) void {
 fn handleCleanupSignal(sig: std.posix.SIG) callconv(.c) void {
     if (terminal_fd) |fd| {
         // Restore terminal state (signal-safe writes only)
+        if (kitty_keyboard_enabled.swap(false, .acq_rel)) {
+            _ = std.posix.system.write(fd, DISABLE_KITTY_KEYBOARD, DISABLE_KITTY_KEYBOARD.len);
+        }
         const restore = DISABLE_BRACKETED_PASTE ++ DISABLE_MOUSE ++ "\x1b[?2026l" ++ EXIT_ALT_SCREEN ++ SHOW_CURSOR ++ RESET_ALL;
         _ = std.posix.system.write(fd, restore, restore.len);
         if (original_termios) |tios| {
@@ -1622,4 +1727,125 @@ test "PasteBuffer: multi-KB paste, false-alarm ESC sequences, and unterminated p
     try testing.expectEqual(@as(?PasteBuffer.StepResult, null), try pb2.feedStep(PASTE_START ++ "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"));
     try testing.expect(pb2.isPasting());
     try testing.expectEqual(@as(usize, 32), pb2.currentPaste().len);
+}
+
+test "OSC 52 clipboard encoding: alloc and zero-alloc chunked writer" {
+    const testing = std.testing;
+
+    // Basic ASCII
+    const hello = try encodeOsc52Alloc(testing.allocator, "hello");
+    defer testing.allocator.free(hello);
+    try testing.expectEqualStrings("\x1b]52;c;aGVsbG8=\x07", hello);
+
+    // Empty string clears clipboard
+    const empty = try encodeOsc52Alloc(testing.allocator, "");
+    defer testing.allocator.free(empty);
+    try testing.expectEqualStrings("\x1b]52;c;\x07", empty);
+
+    // UTF-8 + newlines
+    const utf8_text = "line1\n日本語 🚀";
+    const utf8_osc = try encodeOsc52Alloc(testing.allocator, utf8_text);
+    defer testing.allocator.free(utf8_osc);
+
+    // Compare writeOsc52 against encodeOsc52Alloc across multiple sizes (including > 192 bytes multi-chunk)
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(testing.allocator);
+
+    const Writer = struct {
+        list: *std.ArrayListUnmanaged(u8),
+        ally: std.mem.Allocator,
+        pub fn writeAll(self: @This(), bytes: []const u8) !void {
+            try self.list.appendSlice(self.ally, bytes);
+        }
+    };
+    const w = Writer{ .list = &out, .ally = testing.allocator };
+
+    try writeOsc52(w, utf8_text);
+    try testing.expectEqualStrings(utf8_osc, out.items);
+
+    // Multi-chunk payload (600 bytes = 3 full 192-byte chunks + 24-byte tail, and 601 bytes with padding)
+    for ([_]usize{ 0, 1, 2, 3, 191, 192, 193, 600, 601, 602 }) |len| {
+        const payload = try testing.allocator.alloc(u8, len);
+        defer testing.allocator.free(payload);
+        for (payload, 0..) |*b, idx| {
+            b.* = @intCast((idx * 37 + 13) & 0xFF);
+        }
+
+        const expected = try encodeOsc52Alloc(testing.allocator, payload);
+        defer testing.allocator.free(expected);
+
+        out.clearRetainingCapacity();
+        try writeOsc52(w, payload);
+        try testing.expectEqualStrings(expected, out.items);
+    }
+}
+
+test "OSC 8 hyperlink formatting: alloc and writer" {
+    const testing = std.testing;
+
+    const url = "https://example.com/docs?a=1&b=2";
+    const label = "Example Docs";
+    const formatted = try formatOsc8Alloc(testing.allocator, url, label);
+    defer testing.allocator.free(formatted);
+    try testing.expectEqualStrings("\x1b]8;;https://example.com/docs?a=1&b=2\x07Example Docs\x1b]8;;\x07", formatted);
+
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    const Writer = struct {
+        list: *std.ArrayListUnmanaged(u8),
+        ally: std.mem.Allocator,
+        pub fn writeAll(self: @This(), bytes: []const u8) !void {
+            try self.list.appendSlice(self.ally, bytes);
+        }
+    };
+    try writeOsc8(Writer{ .list = &out, .ally = testing.allocator }, url, label);
+    try testing.expectEqualStrings(formatted, out.items);
+
+    // Empty url/label edge case
+    const empty_link = try formatOsc8Alloc(testing.allocator, "", "");
+    defer testing.allocator.free(empty_link);
+    try testing.expectEqualStrings("\x1b]8;;\x07\x1b]8;;\x07", empty_link);
+}
+
+test "Kitty keyboard protocol constants and atomic state flag" {
+    const testing = std.testing;
+
+    try testing.expectEqualStrings("\x1b[>1u", ENABLE_KITTY_KEYBOARD);
+    try testing.expectEqualStrings("\x1b[<u", DISABLE_KITTY_KEYBOARD);
+    try testing.expect(!isKittyKeyboardEnabled());
+
+    // Verify enable/disable through a pipe (no real /dev/tty needed)
+    var pipe_fds: [2]std.posix.fd_t = undefined;
+    try testing.expectEqual(@as(c_int, 0), std.c.pipe(&pipe_fds));
+    defer {
+        _ = std.c.close(pipe_fds[0]);
+        _ = std.c.close(pipe_fds[1]);
+    }
+
+    try enableKittyKeyboard(testing.io, pipe_fds[1]);
+    try testing.expect(isKittyKeyboardEnabled());
+
+    disableKittyKeyboard(testing.io, pipe_fds[1]);
+    try testing.expect(!isKittyKeyboardEnabled());
+
+    // Second disable is a no-op (does not double-emit DISABLE_KITTY_KEYBOARD)
+    disableKittyKeyboard(testing.io, pipe_fds[1]);
+
+    var buf: [64]u8 = undefined;
+    const n = try std.posix.read(pipe_fds[0], &buf);
+    try testing.expectEqualStrings(ENABLE_KITTY_KEYBOARD ++ DISABLE_KITTY_KEYBOARD, buf[0..n]);
+
+    // Verify copyToClipboard writes OSC 52 to fd
+    try copyToClipboard(testing.io, pipe_fds[1], testing.allocator, "zig");
+    const n2 = try std.posix.read(pipe_fds[0], &buf);
+    try testing.expectEqualStrings("\x1b]52;c;emln\x07", buf[0..n2]);
+
+    // Verify exitRawMode emits DISABLE_KITTY_KEYBOARD when enabled and clears the flag
+    try enableKittyKeyboard(testing.io, pipe_fds[1]);
+    try testing.expect(isKittyKeyboardEnabled());
+    try exitRawMode(testing.io, pipe_fds[1]);
+    try testing.expect(!isKittyKeyboardEnabled());
+    var exit_buf: [256]u8 = undefined;
+    const n3 = try std.posix.read(pipe_fds[0], &exit_buf);
+    try testing.expect(std.mem.indexOf(u8, exit_buf[0..n3], ENABLE_KITTY_KEYBOARD ++ DISABLE_KITTY_KEYBOARD) != null);
 }
