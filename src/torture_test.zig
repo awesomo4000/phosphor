@@ -17,6 +17,7 @@ const layout = @import("layout.zig");
 const render_commands = @import("render_commands.zig");
 const hit_test = @import("hit_test.zig");
 const syntax = @import("syntax.zig");
+const anim_mod = @import("anim.zig");
 const fx_mod = @import("fx.zig");
 const gradient = @import("gradient.zig");
 const gfx = @import("gfx/root.zig");
@@ -1168,4 +1169,123 @@ test "DST 6: TaskRunner rapid spawn + immediate cancel storm (zero leaked thread
     runner.cancelAll();
     _ = runner.drainMessages(&msg_buf);
     _ = runner.reapFinished();
+}
+
+test "DST 7: Phase 2 widgets (Checkbox, Switch, RadioGroup, Dropdown, ToastStack, ConfirmDialog, Markdown, Grid) + ColorTween/Keyframes storm" {
+    const seed: u64 = 0xD570_0007_FA5E_2002;
+    var rng = Rng.init(seed);
+    const r = rng.random();
+
+    const radio_opts = [_][]const u8{ "Fast", "Balanced", "Ultra 🚀", "日本語" };
+    const drop_opts = [_][]const u8{ "Octant (2x4)", "Sextant (2x3)", "HalfBlock", "" };
+
+    var cb = widgets.Checkbox.init("Enable CRT", .{ .checked = true, .focused = true });
+    var sw = widgets.Switch.init("60 FPS", .{ .checked = false, .focused = true });
+    var rg = widgets.RadioGroup.init(&radio_opts, .{ .selected = 1, .focused = true });
+    var dd = widgets.Dropdown.init(&drop_opts, .{ .selected = 0, .open = true, .focused = true });
+    var toasts = widgets.ToastStack.init(.{});
+    var confirm = widgets.ConfirmDialog.init("Proceed?", "Destructive DST action.", .{});
+
+    const md_payload =
+        "# Heading 🚀\n\n" ++
+        "Inline **bold**, *italic*, `code`, and broken **unclosed\n\n" ++
+        "> Blockquote with 日本語\n\n" ++
+        "- Bullet 1\n- Bullet 2\n\n" ++
+        "```zig\nconst x: u32 = 42;\n```\n\n" ++
+        "```unclosed\nfn orphan() {}\n";
+    var md = widgets.Markdown.init(md_payload, .{});
+
+    var card_inner_btn = widgets.Button.init("Grid Btn", .{});
+    const card_inner = card_inner_btn.node();
+    var card1 = widgets.Card.init(&card_inner, .{ .title = "Card 1", .badge = "OK" });
+    var card2 = widgets.Card.init(&card_inner, .{ .title = "Card 2", .subtitle = "Wide" });
+    var card3 = widgets.Card.init(&card_inner, .{ .title = "Card 3" });
+    const grid_items = [_]LayoutNode{ card1.node(), card2.node(), card3.node() };
+    var grid = widgets.Grid.init(&grid_items, .{ .min_col_width = 18, .col_gap = 1, .row_gap = 1, .row_height = 6 });
+
+    // Exercise ColorTween & Keyframes with normal, negative, NaN, and Inf inputs
+    const ct = anim_mod.ColorTween{
+        .from = 0x102030,
+        .to = 0xF0783C,
+        .duration_s = 0.5,
+        .easing = .in_out_cubic,
+    };
+    const kf = anim_mod.Keyframes(3){
+        .stops = .{
+            .{ .time_s = 0.0, .value = 0.0, .easing = .linear },
+            .{ .time_s = 0.5, .value = 100.0, .easing = .out_back },
+            .{ .time_s = 1.0, .value = 25.0, .easing = .in_out_quad },
+        },
+    };
+    _ = ct.valueAt(std.math.nan(f32));
+    _ = ct.valueAt(std.math.inf(f32));
+    _ = ct.valueAt(-1.0);
+    _ = ct.valueAt(0.25);
+    _ = kf.valueAt(std.math.nan(f32));
+    _ = kf.valueAt(-5.0);
+    _ = kf.valueAt(0.25);
+    _ = kf.valueAt(5.0);
+
+    // Push overflow + NaN dt into ToastStack
+    for (0..12) |i| {
+        const lvl: widgets.ToastLevel = switch (i % 4) {
+            0 => .info,
+            1 => .success,
+            2 => .warning,
+            else => .danger,
+        };
+        toasts.push(lvl, "Storm payload message", 1.5);
+    }
+    toasts.tick(std.math.nan(f32));
+    toasts.tick(-0.5);
+
+    const keys = [_]Key{ .up, .down, .left, .right, .enter, .escape, .{ .char = ' ' }, .tab };
+    for (0..120) |step| {
+        const w: u16 = switch (r.uintLessThan(u8, 6)) {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 140,
+            else => r.intRangeAtMost(u16, 4, 100),
+        };
+        const h: u16 = switch (r.uintLessThan(u8, 6)) {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 45,
+            else => r.intRangeAtMost(u16, 4, 36),
+        };
+        const bounds = Rect{ .x = 0, .y = 0, .w = w, .h = h };
+
+        const k = keys[r.uintLessThan(usize, keys.len)];
+        _ = cb.handleKey(k);
+        _ = sw.handleKey(k);
+        _ = rg.handleKey(k);
+        _ = dd.handleKey(k);
+        _ = confirm.handleKey(k);
+        toasts.tick(0.05);
+        if (step % 15 == 0) {
+            toasts.push(.info, "Ping re-push", 1.0);
+        }
+
+        const nodes = [_]LayoutNode{
+            cb.node(),
+            sw.node(),
+            rg.node(),
+            dd.node(),
+            toasts.node(),
+            confirm.node(),
+            md.node(),
+            grid.node(),
+        };
+        for (&nodes) |*n| {
+            var arena = std.heap.ArenaAllocator.init(testing.allocator);
+            defer arena.deinit();
+            const res = try layout.renderTreeWithPositions(n, bounds, arena.allocator());
+            try verifyDrawCommandsInBounds(res.commands, bounds, seed, step);
+            probeHitMap(res.widget_positions, w, h);
+        }
+    }
 }

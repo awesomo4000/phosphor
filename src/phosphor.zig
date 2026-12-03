@@ -149,6 +149,16 @@ pub const FileEntry = widgets.FileEntry;
 pub const Card = widgets.Card;
 pub const Accordion = widgets.Accordion;
 pub const AccordionSection = widgets.AccordionSection;
+pub const Checkbox = widgets.Checkbox;
+pub const Switch = widgets.Switch;
+pub const RadioGroup = widgets.RadioGroup;
+pub const Dropdown = widgets.Dropdown;
+pub const Toast = widgets.Toast;
+pub const ToastLevel = widgets.ToastLevel;
+pub const ToastStack = widgets.ToastStack;
+pub const ConfirmDialog = widgets.ConfirmDialog;
+pub const Markdown = widgets.Markdown;
+pub const Grid = widgets.Grid;
 
 // Lightweight zero-allocation syntax highlighter & first-class Theme presets
 pub const syntax = @import("syntax.zig");
@@ -159,6 +169,9 @@ pub const Theme = theme.Theme;
 
 // Pure Elm-style animation, widget cell-shaders, RGB gradients, and embedded pixel graphics
 pub const anim = @import("anim.zig");
+pub const ColorTween = anim.ColorTween;
+pub const Keyframe = anim.Keyframe;
+pub const Keyframes = anim.Keyframes;
 pub const fx = @import("fx.zig");
 pub const Fx = fx.Fx;
 pub const FxNode = fx.FxNode;

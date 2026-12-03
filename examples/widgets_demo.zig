@@ -50,6 +50,15 @@ const FilePicker = phosphor.FilePicker;
 const Card = phosphor.Card;
 const Accordion = phosphor.Accordion;
 const AccordionSection = phosphor.AccordionSection;
+const Checkbox = phosphor.Checkbox;
+const Switch = phosphor.Switch;
+const RadioGroup = phosphor.RadioGroup;
+const Dropdown = phosphor.Dropdown;
+const ToastStack = phosphor.ToastStack;
+const ToastLevel = phosphor.ToastLevel;
+const ConfirmDialog = phosphor.ConfirmDialog;
+const Markdown = phosphor.Markdown;
+const Grid = phosphor.Grid;
 const draw2d = phosphor.gfx.draw;
 const Sprite = phosphor.Sprite;
 const SpriteAnim = phosphor.SpriteAnim;
@@ -103,6 +112,34 @@ const empty_scroll_child: LayoutNode = .{
     .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
     .content = .{ .text = "" },
 };
+
+const radio_perf_options = [_][]const u8{ "60Hz", "120Hz", "Uncapped" };
+const dropdown_enc_options = [_][]const u8{ "Octant (2x4)", "Sextant (2x3)", "Quadrant (2x2)", "Braille (2x4)" };
+const sample_markdown =
+    \\# Phosphor Markdown Viewer
+    \\
+    \\Zero-dependency **Markdown** rendering inside `ScrollView` with *live syntax highlighting* powered by `src/syntax.zig`!
+    \\
+    \\## Features
+    \\- Headings (`#`, `##`, `###`), **bold**, *italic*, and `inline code`
+    \\- Bullet & numbered lists with wrapped hanging indents
+    \\- Blockquotes, horizontal rules, and fenced code blocks
+    \\
+    \\> Pure TEA widgets with zero hidden terminal I/O and layout-driven HitMap routing.
+    \\
+    \\---
+    \\
+    \\### Live Highlighted Zig Example
+    \\```zig
+    \\const phosphor = @import("phosphor");
+    \\
+    \\pub fn update(model: *Model, msg: Msg) phosphor.Effect(Msg) {
+    \\    // Fire an animated out_back toast with 0 heap allocations!
+    \\    model.toasts.push(.success, "Saved cleanly!", 2.8);
+    \\    return .none;
+    \\}
+    \\```
+;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Async TaskRunner demo helpers (Tab 6 — Progress)
@@ -682,6 +719,18 @@ pub const Model = struct {
     ghost_cancel_btn: Button,
     ghost_disabled_btn: Button,
     last_button_clicked: []const u8 = "(click any button below to test hover, bevel press & HitMap)",
+    // Phase 2 Form Controls, ToastStack, ConfirmDialog & Markdown toggle
+    form_checkbox: Checkbox,
+    form_switch: Switch,
+    form_radio: RadioGroup,
+    form_dropdown: Dropdown,
+    toast_btn: Button,
+    confirm_btn: Button,
+    toasts: ToastStack = .{},
+    toast_seq: u32 = 0,
+    confirm_dialog: ConfirmDialog,
+    confirm_open: bool = false,
+    reader_markdown: bool = false,
     list: List,
     gfx_list: List,
     fractal: FractalZoomer,
@@ -841,6 +890,17 @@ pub const Model = struct {
             .ghost_info_btn = Button.init("Learn More", .{ .kind = .ghost, .variant = .primary }),
             .ghost_cancel_btn = Button.init("Cancel", .{ .kind = .ghost, .variant = .default }),
             .ghost_disabled_btn = Button.init("Locked", .{ .kind = .ghost, .variant = .default, .disabled = true }),
+            .form_checkbox = Checkbox.init("Telemetry", .{ .checked = true }),
+            .form_switch = Switch.init("CRT Bloom", .{ .checked = false }),
+            .form_radio = RadioGroup.init(&radio_perf_options, .{ .orientation = .horizontal, .selected = 1 }),
+            .form_dropdown = Dropdown.init(&dropdown_enc_options, .{ .selected = 0 }),
+            .toast_btn = Button.init("Toast!", .{ .kind = .pill, .variant = .primary }),
+            .confirm_btn = Button.init("Confirm?", .{ .kind = .pill, .variant = .danger }),
+            .confirm_dialog = ConfirmDialog.init(
+                "Reset Showcase State?",
+                "This confirms destructive actions using Textual beveled buttons with HitMap routing and Esc dismiss.",
+                .{ .confirm_label = "Confirm", .cancel_label = "Cancel", .confirm_variant = .danger },
+            ),
             .list = List.init(&theme_names, .{
                 .page_size = 8,
                 .prefix_selected = "▸ ",
@@ -1173,6 +1233,7 @@ pub const Model = struct {
     /// so idle tabs/paused demos render on demand with 0% CPU and zero idle frame spam).
     pub fn isAnimating(self: *const Model) bool {
         if (@constCast(&self.task_runner).activeCount() > 0) return true;
+        if (self.toasts.hasActive()) return true;
         if (self.modal_open and self.modal_fx_elapsed < 0.28) return true;
         if (self.palette.is_open and self.palette_fx_elapsed < 0.28) return true;
         return switch (self.tabs.active) {
@@ -1403,6 +1464,11 @@ pub const Model = struct {
         self.paste_btn.hovered = hits.contains(&self.paste_btn, x, y);
         self.reset_btn.hovered = hits.contains(&self.reset_btn, x, y);
         self.modal_btn.hovered = hits.contains(&self.modal_btn, x, y);
+        self.form_checkbox.hovered = self.tabs.active == 0 and hits.contains(&self.form_checkbox, x, y);
+        self.form_switch.hovered = self.tabs.active == 0 and hits.contains(&self.form_switch, x, y);
+        self.form_dropdown.hovered = self.tabs.active == 0 and hits.contains(&self.form_dropdown, x, y);
+        self.toast_btn.hovered = self.tabs.active == 0 and hits.contains(&self.toast_btn, x, y);
+        self.confirm_btn.hovered = self.tabs.active == 0 and hits.contains(&self.confirm_btn, x, y);
         self.vi_btn.hovered = self.tabs.active == 8 and hits.contains(&self.vi_btn, x, y);
         for (self.galleryButtons()) |btn| {
             btn.hovered = self.tabs.active == 0 and !btn.disabled and hits.contains(btn, x, y);
@@ -1603,6 +1669,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             }
             // Drain async background TaskRunner messages (non-blocking across all tabs)
             model.drainTaskEvents();
+            model.toasts.tick(dt);
             // Advance Modal / CommandPalette FX transitions (auto-stop at 0.28s for 0% idle CPU)
             if (model.modal_open and model.modal_fx_elapsed < 0.28) {
                 model.modal_fx_elapsed = @min(0.28, model.modal_fx_elapsed + dt);
@@ -1795,6 +1862,26 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 model.updateHover(ev.x, ev.y);
             }
 
+            // When ConfirmDialog overlay is open, route clicks only to its buttons
+            if (model.confirm_open) {
+                model.confirm_dialog.updateHover(hits, ev.x, ev.y);
+                if (ev.kind == .press and ev.button == .left) {
+                    const act = model.confirm_dialog.handleClick(hits, ev.x, ev.y);
+                    switch (act) {
+                        .confirmed => {
+                            model.confirm_open = false;
+                            model.toasts.push(.success, "Confirmed action via ConfirmDialog!", 2.8);
+                        },
+                        .cancelled => {
+                            model.confirm_open = false;
+                            model.toasts.push(.info, "Cancelled dialog", 2.2);
+                        },
+                        .none => {},
+                    }
+                }
+                return .none;
+            }
+
             // When Modal overlay is open, route clicks only to modal buttons
             if (model.modal_open) {
                 if (ev.kind == .press and ev.button == .left) {
@@ -1902,6 +1989,37 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.focus = .vi_btn;
                     model.syncFocus();
                     return .{ .dispatch = .toggle_vi };
+                } else if (model.tabs.active == 0 and hits.contains(&model.form_checkbox, ev.x, ev.y)) {
+                    _ = model.form_checkbox.handleClick();
+                    model.click_count += 1;
+                } else if (model.tabs.active == 0 and hits.contains(&model.form_switch, ev.x, ev.y)) {
+                    _ = model.form_switch.handleClick();
+                    model.click_count += 1;
+                } else if (model.tabs.active == 0 and hits.localPos(&model.form_radio, ev.x, ev.y) != null) {
+                    if (hits.localPos(&model.form_radio, ev.x, ev.y)) |pos| {
+                        _ = model.form_radio.handleClick(pos.x, pos.y);
+                        model.click_count += 1;
+                    }
+                } else if (model.tabs.active == 0 and hits.localPos(&model.form_dropdown, ev.x, ev.y) != null) {
+                    if (hits.localPos(&model.form_dropdown, ev.x, ev.y)) |pos| {
+                        _ = model.form_dropdown.handleClick(pos.y);
+                        model.click_count += 1;
+                    }
+                } else if (model.tabs.active == 0 and hits.contains(&model.toast_btn, ev.x, ev.y)) {
+                    const levels = [_]ToastLevel{ .info, .success, .warning, .danger };
+                    const msgs = [_][]const u8{
+                        "Phosphor TEA frame synced (0% idle CPU)",
+                        "Build complete — 0 leaks verified!",
+                        "Narrow viewport detected — reflowing Grid",
+                        "Simulated alert — auto-dismissing soon",
+                    };
+                    const idx = model.toast_seq % levels.len;
+                    model.toasts.push(levels[idx], msgs[idx], 3.0);
+                    model.toast_seq += 1;
+                    model.click_count += 1;
+                } else if (model.tabs.active == 0 and hits.contains(&model.confirm_btn, ev.x, ev.y)) {
+                    model.confirm_open = true;
+                    model.click_count += 1;
                 } else if (model.tabs.active == 0 and blk_gal: {
                     for (model.galleryButtons()) |btn| {
                         if (!btn.disabled and hits.contains(btn, ev.x, ev.y)) {
@@ -2113,6 +2231,22 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         return .none;
                     },
                 }
+            }
+
+            // When ConfirmDialog overlay is open, route keys to ConfirmDialog
+            if (model.confirm_open) {
+                switch (model.confirm_dialog.handleKey(key)) {
+                    .confirmed => {
+                        model.confirm_open = false;
+                        model.toasts.push(.success, "Confirmed! Dialog action executed.", 2.6);
+                    },
+                    .cancelled => {
+                        model.confirm_open = false;
+                        model.toasts.push(.info, "Cancelled: Dialog dismissed safely.", 2.2);
+                    },
+                    .none => {},
+                }
+                return .none;
             }
 
             // When Modal overlay is open, Esc dismisses it
@@ -2401,7 +2535,12 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     }
                 },
                 3 => {
-                    _ = model.reader_scroll.handleKey(key);
+                    if (key == .char and key.char == 'd') {
+                        model.reader_markdown = !model.reader_markdown;
+                        model.reader_scroll.offset_y = 0;
+                    } else {
+                        _ = model.reader_scroll.handleKey(key);
+                    }
                 },
                 4 => {
                     const action = model.finder.handleKey(key) catch .none;
@@ -2637,21 +2776,26 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         ui.widget(&model.footer),
     });
 
+    var out = base;
     if (model.palette.is_open) {
         const pal_node = if (model.palette_fx_elapsed < 0.28)
             ui.fx(model.palette.node(), Fx.fadeIn(0.28, model.palette_fx_elapsed))
         else
             model.palette.node();
-        return ui.overlay(base, pal_node);
-    }
-    if (model.modal_open) {
+        out = ui.overlay(out, pal_node);
+    } else if (model.confirm_open) {
+        out = ui.overlayTransparent(out, model.confirm_dialog.node());
+    } else if (model.modal_open) {
         const modal_node = if (model.modal_fx_elapsed < 0.28)
             ui.fx(buildModalOverlay(model, ui), Fx.fadeIn(0.28, model.modal_fx_elapsed))
         else
             buildModalOverlay(model, ui);
-        return ui.overlay(base, modal_node);
+        out = ui.overlay(out, modal_node);
     }
-    return base;
+    if (model.toasts.hasActive()) {
+        out = ui.overlayTransparent(out, model.toasts.node());
+    }
+    return out;
 }
 
 fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
@@ -2730,9 +2874,44 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
     });
     inline_row.sizing.h = .{ .fixed = 1 };
 
+    var form_row1 = ui.hbox(.{
+        model.form_checkbox.node(),
+        ui.text("   "),
+        model.form_switch.node(),
+        ui.text("   "),
+        model.form_radio.node(),
+    });
+    form_row1.sizing.h = .{ .fixed = 1 };
+
+    const drop_h: u16 = if (model.form_dropdown.open) model.form_dropdown.measureHeight() else 1;
+    var form_row2 = ui.hbox(.{
+        model.form_dropdown.node(),
+        ui.text("   "),
+        model.toast_btn.node(),
+        ui.text("  "),
+        model.confirm_btn.node(),
+    });
+    form_row2.sizing.h = .{ .fixed = drop_h };
+
+    const form_box_h: u16 = 1 + drop_h + 2;
+    const form_box = ui.boxSized(
+        ui.vbox(.{
+            form_row1,
+            form_row2,
+        }),
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = form_box_h } },
+        .{
+            .border = .rounded,
+            .title = "Form Controls & Overlays (Checkbox · Switch · Radio · Dropdown · Toast · Confirm)",
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.accent } },
+        },
+    );
+
     const gallery_status = std.fmt.allocPrint(
         ui.ally,
-        "Last button: {s}  ·  Editor moved to dedicated Tab 9 (press 9)",
+        "Last button: {s}  ·  Editor: Tab 9  ·  Explore Grid: Tab 0",
         .{model.last_button_clicked},
     ) catch "";
 
@@ -2740,20 +2919,17 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
         ui.vbox(.{
             ui.text("Textual Beveled (3-row half-block ▀/▄ bevels · tactile press inversion):"),
             textual_row,
-            ui.text(""),
             ui.text("Minimalist Rounded (3-row thin ╭─╮ border · transparent background):"),
             rounded_row,
-            ui.text(""),
             ui.text("Inline Pills & Ghost Actions (1-row):"),
             inline_row,
-            ui.text(""),
             ui.text(gallery_status),
         }),
         .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
         .{
             .border = .rounded,
             .title = "Button Styles Gallery (Hover & Click to Test States)",
-            .padding = Padding.xy(1, 2),
+            .padding = Padding.xy(0, 2),
             .style = .{ .fg = .{ .rgb = th.border } },
             .title_style = .{ .fg = .{ .rgb = th.secondary } },
         },
@@ -2763,6 +2939,7 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
         btn_row,
         input_node,
         ui.text(submitted_line),
+        form_box,
         buttons_gallery,
     });
 }
@@ -2884,17 +3061,17 @@ fn buildExploreTab(model: *Model, ui: *Ui) LayoutNode {
         },
     );
 
-    // Right pane: Composable Card + Collapsible Accordion
+    // Right pane: Responsive Grid of Composable Cards + Collapsible Accordion
     const card_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
     card_inner.* = ui.vbox(.{
         ui.textFmt("Clicks inside Card (HitMap bubbled): {d}", .{model.explore_card_clicks}),
         model.explore_card_btn.node(),
     });
 
-    const card = ui.ally.create(Card) catch @panic("OOM");
-    card.* = Card.init(card_inner, .{
-        .title = "Composable Surface Card",
-        .subtitle = "Rounded border · badge · child HitMap bubbling",
+    const card1 = ui.ally.create(Card) catch @panic("OOM");
+    card1.* = Card.init(card_inner, .{
+        .title = "Surface Card",
+        .subtitle = "HitMap bubbling",
         .badge = "LIVE",
         .selected = model.explore_card_clicks > 0,
         .border_style = .{ .fg = .{ .rgb = th.border } },
@@ -2902,6 +3079,30 @@ fn buildExploreTab(model: *Model, ui: *Ui) LayoutNode {
         .title_style = .{ .fg = .{ .rgb = th.text }, .bold = true },
         .subtitle_style = .{ .fg = .{ .rgb = th.muted } },
         .badge_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true },
+    });
+
+    const card2_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
+    card2_inner.* = ui.text("Auto-reflows 1..4 cols on resize!");
+    const card2 = ui.ally.create(Card) catch @panic("OOM");
+    card2.* = Card.init(card2_inner, .{
+        .title = "Grid Layout",
+        .subtitle = "min_col_width: 24",
+        .badge = "GRID",
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.text }, .bold = true },
+        .subtitle_style = .{ .fg = .{ .rgb = th.muted } },
+        .badge_style = .{ .fg = .{ .rgb = th.accent }, .bold = true },
+    });
+
+    const grid_items = ui.ally.alloc(LayoutNode, 2) catch @panic("OOM");
+    grid_items[0] = card1.node();
+    grid_items[1] = card2.node();
+    const card_grid = ui.ally.create(Grid) catch @panic("OOM");
+    card_grid.* = Grid.init(grid_items, .{
+        .min_col_width = 24,
+        .col_gap = 1,
+        .row_gap = 1,
+        .row_height = 8,
     });
 
     const sec0_node = ui.ally.create(LayoutNode) catch @panic("OOM");
@@ -2933,7 +3134,7 @@ fn buildExploreTab(model: *Model, ui: *Ui) LayoutNode {
     );
 
     const right_pane = ui.vbox(.{
-        card.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .fixed = 8 } }),
+        card_grid.node(),
         acc_box,
     });
 
@@ -3022,13 +3223,6 @@ fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
         .{ .text = "You made it to the bottom of the Reader! Use Up/Down, PageUp/PageDown, Home/End, or 2-finger trackpad scrolling to glide smoothly through this document, and press 'a' anytime to cycle left, center, and right paragraph alignment.\n", .style = .{ .fg = .{ .rgb = th.muted }, .italic = true } },
     };
 
-    const para = ui.ally.create(Paragraph) catch @panic("OOM");
-    para.* = Paragraph.init(spans, .{
-        .alignment = model.reader_align,
-        .wrap = true,
-        .style = .{ .fg = .{ .rgb = th.text } },
-    });
-
     const scroll_bounds = phosphor.hitMap().boundsOf(&model.reader_scroll);
     const avail_w: u16 = if (scroll_bounds) |sb|
         @max(sb.w -| 1, 8)
@@ -3039,12 +3233,31 @@ fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
     else
         @intCast(@max(model.size.h -| 11, 1));
 
-    const content_h: usize = @as(usize, para.measureHeight(avail_w));
+    const scroll_child = ui.ally.create(LayoutNode) catch @panic("OOM");
+    var content_h: usize = 1;
+    if (model.reader_markdown) {
+        const md = ui.ally.create(Markdown) catch @panic("OOM");
+        md.* = Markdown.init(sample_markdown, .{
+            .h1_style = .{ .fg = .{ .rgb = th.accent }, .bold = true },
+            .h2_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true },
+            .text_style = .{ .fg = .{ .rgb = th.text } },
+            .inline_code_style = .{ .fg = .{ .rgb = th.secondary }, .bg = .{ .rgb = 0x1E2631 } },
+            .syntax_theme = phosphor.syntax.SyntaxTheme.fromAccent(th.accent, th.secondary, th.text, th.muted),
+        });
+        content_h = @as(usize, md.measureHeight(avail_w));
+        scroll_child.* = md.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } });
+    } else {
+        const para = ui.ally.create(Paragraph) catch @panic("OOM");
+        para.* = Paragraph.init(spans, .{
+            .alignment = model.reader_align,
+            .wrap = true,
+            .style = .{ .fg = .{ .rgb = th.text } },
+        });
+        content_h = @as(usize, para.measureHeight(avail_w));
+        scroll_child.* = para.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } });
+    }
     model.reader_scroll.setViewportHeight(view_h);
     model.reader_scroll.setContentHeight(content_h);
-
-    const scroll_child = ui.ally.create(LayoutNode) catch @panic("OOM");
-    scroll_child.* = para.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } });
     model.reader_scroll.child = scroll_child;
 
     const sv_node = ui.ally.create(LayoutNode) catch @panic("OOM");
@@ -3053,7 +3266,10 @@ fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
     const reader_box = ui.ally.create(Box) catch @panic("OOM");
     reader_box.* = Box.init(sv_node, .{
         .border = .rounded,
-        .title = "Reader · Paragraph (Spans) + ScrollView + Scrollbar",
+        .title = if (model.reader_markdown)
+            "Reader · Markdown Viewer (Syntax-Highlighted Fenced Code · 'd' Prose)"
+        else
+            "Reader · Paragraph (Spans) + ScrollView + Scrollbar ('d' Markdown)",
         .padding = Padding.xy(1, 0),
         .style = .{ .fg = .{ .rgb = th.border } },
         .title_style = .{ .fg = .{ .rgb = th.accent } },
@@ -3061,8 +3277,13 @@ fn buildReaderTab(model: *Model, ui: *Ui) LayoutNode {
 
     const status = std.fmt.allocPrint(
         ui.ally,
-        "Scroll: {d: >3}/{d: >3}  ·  Align: {s: <6} (press 'a')  ·  Up/Down/PgUp/PgDn/Wheel",
-        .{ model.reader_scroll.offset_y, model.reader_scroll.maxOffset(), @tagName(model.reader_align) },
+        "Scroll: {d: >3}/{d: >3}  ·  Mode: {s: <8} ('d')  ·  Align: {s: <6} ('a')  ·  Up/Down/PgUp/PgDn/Wheel",
+        .{
+            model.reader_scroll.offset_y,
+            model.reader_scroll.maxOffset(),
+            if (model.reader_markdown) "Markdown" else "Prose",
+            @tagName(model.reader_align),
+        },
     ) catch "";
 
     return ui.vbox(.{
@@ -4819,7 +5040,7 @@ test "widgets_demo: Tab 7 2D Sprite Sandbox & Tab 10 Explore (TreeView, FilePick
     try t.sendKey(.{ .char = '0' });
     try std.testing.expectEqual(@as(usize, 9), t.model.tabs.active);
     try std.testing.expect(t.containsText("TreeView"));
-    try std.testing.expect(t.containsText("Composable Surface Card"));
+    try std.testing.expect(t.containsText("Surface Card"));
     try std.testing.expect(t.containsText("Accordion"));
 
     // Click button INSIDE Card -> proves child HitMap bubbling
@@ -4931,4 +5152,59 @@ test "widgets_demo: 500-step full-app DST pathological tape torture (all 10 tabs
     try t.sendResize(112, 34);
     try t.sendKey(.{ .char = '1' });
     try std.testing.expect(t.containsText("Phosphor Widgets Showcase"));
+}
+
+test "widgets_demo: Phase 2 Form Controls, ToastStack, ConfirmDialog, Markdown & Grid" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 112, .height = 34 });
+    defer t.deinit();
+
+    // 1. Tab 1: Form controls rendered & clickable via HitMap
+    try std.testing.expect(t.containsText("Form Controls"));
+    const cb_before = t.model.form_checkbox.checked;
+    const cb_b = t.widgetBounds(&t.model.form_checkbox).?;
+    try t.sendMouse(.{ .x = cb_b.x + 1, .y = cb_b.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.form_checkbox.checked != cb_before);
+
+    const sw_before = t.model.form_switch.checked;
+    const sw_b = t.widgetBounds(&t.model.form_switch).?;
+    try t.sendMouse(.{ .x = sw_b.x + 1, .y = sw_b.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.form_switch.checked != sw_before);
+
+    // 2. Click Toast! button -> ToastStack animates and then auto-dismisses to 0% idle CPU
+    const tb_b = t.widgetBounds(&t.model.toast_btn).?;
+    try t.sendMouse(.{ .x = tb_b.x + 1, .y = tb_b.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.toasts.hasActive());
+    try std.testing.expect(t.model.isAnimating());
+    try t.tick(0.30);
+    try std.testing.expect(t.containsText("Phosphor TEA"));
+    // Advance past toast TTL so it cleanly dismisses
+    for (0..30) |_| try t.tick(0.15);
+    try std.testing.expect(!t.model.toasts.hasActive());
+
+    // 3. Click Confirm? button -> ConfirmDialog opens, Enter confirms & pushes success toast
+    const cf_b = t.widgetBounds(&t.model.confirm_btn).?;
+    try t.sendMouse(.{ .x = cf_b.x + 1, .y = cf_b.y, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.confirm_open);
+    try std.testing.expect(t.containsText("Reset Showcase State?"));
+    try t.sendKey(.enter);
+    try std.testing.expect(!t.model.confirm_open);
+    try std.testing.expect(t.model.toasts.hasActive());
+
+    // 4. Tab 4 (Reader): toggle Markdown mode with 'd'
+    try t.sendKey(.{ .char = '4' });
+    try std.testing.expect(!t.model.reader_markdown);
+    try t.sendKey(.{ .char = 'd' });
+    try std.testing.expect(t.model.reader_markdown);
+    try std.testing.expect(t.containsText("Markdown Viewer"));
+    try std.testing.expect(t.containsText("Phosphor Markdown Viewer"));
+
+    // 5. Tab 10 (Explore): let toast finish, then verify Responsive Grid of Cards + HitMap bubbling
+    for (0..25) |_| try t.tick(0.15);
+    try std.testing.expect(!t.model.toasts.hasActive());
+    try t.sendKey(.{ .char = '0' });
+    try std.testing.expect(t.containsText("Grid Layout"));
+    try std.testing.expect(t.containsText("Surface Card"));
+    const ec_b = t.widgetBounds(&t.model.explore_card_btn).?;
+    try t.sendMouse(.{ .x = ec_b.x + 1, .y = ec_b.y, .button = .left, .kind = .press });
+    try std.testing.expectEqual(@as(u32, 1), t.model.explore_card_clicks);
 }

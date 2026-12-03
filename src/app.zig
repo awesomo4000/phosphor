@@ -387,6 +387,19 @@ pub const Ui = struct {
         return LayoutNode.overlay(base_ptr, floating_ptr);
     }
 
+    /// Render `floating` on top of `base` without clearing the full floating bounding box.
+    /// Ideal for full-screen transparent overlay containers (such as `ToastStack` or
+    /// `ConfirmDialog`) that draw and clear only their own floating card rectangles.
+    pub fn overlayTransparent(self: *Ui, base: LayoutNode, floating: LayoutNode) LayoutNode {
+        const base_ptr = self.ally.create(LayoutNode) catch @panic("OOM");
+        base_ptr.* = base;
+        const floating_ptr = self.ally.create(LayoutNode) catch @panic("OOM");
+        floating_ptr.* = floating;
+        var node = LayoutNode.overlay(base_ptr, floating_ptr);
+        node.content.overlay.clear_floating = false;
+        return node;
+    }
+
     /// Center `child` both horizontally and vertically inside available space
     pub fn center(self: *Ui, child: LayoutNode) LayoutNode {
         const nodes = self.ally.alloc(LayoutNode, 1) catch @panic("OOM");
