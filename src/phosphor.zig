@@ -134,6 +134,7 @@ pub const Scrollbar = widgets.Scrollbar;
 pub const ScrollView = widgets.ScrollView;
 pub const Viewport = widgets.Viewport;
 pub const SplitPane = widgets.SplitPane;
+pub const SplitState = widgets.SplitState;
 pub const Modal = widgets.Modal;
 pub const KeyBinding = widgets.KeyBinding;
 pub const KeyMap = widgets.KeyMap;

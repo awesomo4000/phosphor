@@ -437,6 +437,34 @@ pub const Ui = struct {
         return b.nodeSized(sizing);
     }
 
+    /// Create a horizontal `SplitPane` (left | right) sharing a single draggable divider.
+    pub fn splitH(self: *Ui, left: LayoutNode, right: LayoutNode, state: *const @import("widgets/split_pane.zig").SplitState, opts: @import("widgets/split_pane.zig").SplitPane.Options) LayoutNode {
+        const sp_mod = @import("widgets/split_pane.zig");
+        const l = self.ally.create(LayoutNode) catch @panic("OOM");
+        l.* = left;
+        const r = self.ally.create(LayoutNode) catch @panic("OOM");
+        r.* = right;
+        const sp = self.ally.create(sp_mod.SplitPane) catch @panic("OOM");
+        var o = opts;
+        o.orientation = .horizontal;
+        sp.* = sp_mod.SplitPane.initWithState(l, r, state, o);
+        return sp.node();
+    }
+
+    /// Create a vertical `SplitPane` (top / bottom) sharing a single draggable divider.
+    pub fn splitV(self: *Ui, top: LayoutNode, bottom: LayoutNode, state: *const @import("widgets/split_pane.zig").SplitState, opts: @import("widgets/split_pane.zig").SplitPane.Options) LayoutNode {
+        const sp_mod = @import("widgets/split_pane.zig");
+        const t = self.ally.create(LayoutNode) catch @panic("OOM");
+        t.* = top;
+        const b = self.ally.create(LayoutNode) catch @panic("OOM");
+        b.* = bottom;
+        const sp = self.ally.create(sp_mod.SplitPane) catch @panic("OOM");
+        var o = opts;
+        o.orientation = .vertical;
+        sp.* = sp_mod.SplitPane.initWithState(t, b, state, o);
+        return sp.node();
+    }
+
     /// Wrap `child` in a centered `Modal` overlay dialog (use with `ui.overlay(base, ui.modal(...))`).
     pub fn modal(self: *Ui, child: LayoutNode, opts: ModalWidget.Options) LayoutNode {
         const inner = self.ally.create(LayoutNode) catch @panic("OOM");

@@ -32,6 +32,7 @@ const ProgressBar = phosphor.ProgressBar;
 const Slider = phosphor.Slider;
 const Spinner = phosphor.Spinner;
 const SplitPane = phosphor.SplitPane;
+const SplitState = phosphor.SplitState;
 const Table = phosphor.Table;
 const Column = phosphor.Column;
 const Paragraph = phosphor.Paragraph;
@@ -803,6 +804,9 @@ pub const Model = struct {
     harness_popup: PopupMenu = PopupMenu.init(&harness_slash_items, .{ .title = "Commands" }),
     harness_tokens_used: u64 = 42_100,
     harness_spinner: u8 = 0,
+    harness_hsplit: SplitState = .{ .orientation = .horizontal, .pos = 34, .min_first = 34, .min_second = 20, .from_end = true },
+    harness_vsplit: SplitState = .{ .orientation = .vertical, .pos = 3, .min_first = 6, .min_second = 1, .from_end = true },
+    explore_hsplit: SplitState = .{ .orientation = .horizontal, .pos = 50, .min_first = 24, .min_second = 26 },
     editor_snap_buf: std.ArrayList(u8) = .empty,
     // Charts tab (8) state — POD buffers + reusable Plot widget
     chart_list: List,
@@ -1926,6 +1930,17 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             } else {
                 model.scroll_cooldown = 0.0;
                 model.updateHover(ev.x, ev.y);
+            }
+
+            // Phase 3 & Explore shared-border draggable sizers (hover lift + grip + drag)
+            if (model.tabs.active == 10) {
+                if (model.harness_hsplit.handleMouse(hits, ev) or model.harness_vsplit.handleMouse(hits, ev)) {
+                    return .none;
+                }
+            } else if (model.tabs.active == 9) {
+                if (model.explore_hsplit.handleMouse(hits, ev)) {
+                    return .none;
+                }
             }
 
             // When ConfirmDialog overlay is open, route clicks only to its buttons
@@ -3156,22 +3171,12 @@ fn buildExploreTab(model: *Model, ui: *Ui) LayoutNode {
     else
         "Picked: (click a file in FilePicker or toggle tree branches)";
 
-    const left_pane = ui.boxSized(
-        ui.vbox(.{
-            left_hdr,
-            ui.text(""),
-            left_body,
-            ui.text(picked_str),
-        }),
-        .{ .w = .{ .grow = .{ .weight = 1 } }, .h = .{ .grow = .{} } },
-        .{
-            .border = .rounded,
-            .title = if (model.explore_show_picker) "FilePicker (std.Io.Dir)" else "TreeView (Project Hierarchy)",
-            .padding = Padding.xy(0, 1),
-            .style = .{ .fg = .{ .rgb = th.border } },
-            .title_style = .{ .fg = .{ .rgb = th.accent } },
-        },
-    );
+    const left_pane = ui.vbox(.{
+        left_hdr,
+        ui.text(""),
+        left_body,
+        ui.text(picked_str),
+    });
 
     // Right pane: Responsive Grid of Composable Cards + Collapsible Accordion
     const card_inner = ui.ally.create(LayoutNode) catch @panic("OOM");
@@ -3250,10 +3255,12 @@ fn buildExploreTab(model: *Model, ui: *Ui) LayoutNode {
         acc_box,
     });
 
-    return ui.hbox(.{
-        left_pane,
-        ui.text(" "),
-        right_pane,
+    return ui.splitH(left_pane, right_pane, &model.explore_hsplit, .{
+        .left_title = if (model.explore_show_picker) "FilePicker (std.Io.Dir)" else "TreeView (Project Hierarchy)",
+        .right_title = "Cards Grid & Accordion",
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.accent } },
+        .divider_style = model.explore_hsplit.dividerStyle(th.border, th.accent),
     });
 }
 
@@ -3265,36 +3272,9 @@ fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
     model.harness_chat.user_text_style = .{ .fg = .{ .rgb = th.text } };
     model.harness_chat.markdown_options.syntax_theme = phosphor.syntax.SyntaxTheme.fromAccent(th.accent, th.secondary, th.text, th.muted);
 
-    const chat_box = ui.boxSized(
-        model.harness_chat.node(),
-        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
-        .{
-            .border = .rounded,
-            .title = "ChatView (Streaming Markdown · Collapsible Thinking & ToolCall · Sticky Auto-Scroll)",
-            .padding = Padding.xy(0, 1),
-            .style = .{ .fg = .{ .rgb = th.border } },
-            .title_style = .{ .fg = .{ .rgb = th.accent } },
-        },
-    );
-
     model.harness_prompt.prefix_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
     model.harness_prompt.style = .{ .fg = .{ .rgb = th.text } };
     model.harness_prompt.focused_style = .{ .fg = .{ .rgb = th.text } };
-    const prompt_h: u16 = model.harness_prompt.localWidget().getPreferredHeight(80) + 2;
-    const prompt_box = ui.boxSized(
-        model.harness_prompt.node(),
-        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = prompt_h } },
-        .{
-            .border = .rounded,
-            .title = if (model.harness_prompt.focused)
-                "PromptInput (Enter: send · Shift+Enter: newline · / cmd · @ file · Bracketed Paste)"
-            else
-                "PromptInput (Click or press '-' to focus)",
-            .padding = Padding.xy(0, 1),
-            .style = .{ .fg = .{ .rgb = if (model.harness_prompt.focused) th.accent else th.border } },
-            .title_style = .{ .fg = .{ .rgb = th.secondary } },
-        },
-    );
 
     const has_trigger = model.harness_prompt.activeTrigger() != null;
     if (model.harness_prompt.activeTrigger()) |trig| {
@@ -3305,30 +3285,34 @@ fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
         model.harness_popup.selected_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
     }
 
-    var left_pane = if (has_trigger)
+    const chat_top = if (has_trigger)
         ui.vbox(.{
-            chat_box,
+            model.harness_chat.node(),
             model.harness_popup.node(),
-            prompt_box,
         })
     else
-        ui.vbox(.{
-            chat_box,
-            prompt_box,
-        });
-    left_pane.sizing.w = .{ .grow = .{ .weight = 2 } };
+        model.harness_chat.node();
 
-    const log_box = ui.boxSized(
-        model.harness_log.node(),
-        .{ .w = .{ .grow = .{ .weight = 1 } }, .h = .{ .grow = .{} } },
-        .{
-            .border = .rounded,
-            .title = "Tool Output (AnsiLogView · SGR)",
-            .padding = Padding.xy(0, 1),
-            .style = .{ .fg = .{ .rgb = th.border } },
-            .title_style = .{ .fg = .{ .rgb = th.secondary } },
-        },
-    );
+    // Nested borderless vertical split: ChatView (top) / shared draggable divider / PromptInput (bottom)
+    const left_split = ui.splitV(chat_top, model.harness_prompt.node(), &model.harness_vsplit, .{
+        .outer_border = false,
+        .right_title = if (model.harness_prompt.focused)
+            "PromptInput (Enter: send · Shift+Enter: newline · / cmd · @ file)"
+        else
+            "PromptInput (Click or press 'h' to focus)",
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = if (model.harness_prompt.focused) th.accent else th.secondary } },
+        .divider_style = model.harness_vsplit.dividerStyle(th.border, th.accent),
+    });
+
+    // Outer horizontal split: (ChatView / PromptInput) | shared draggable divider | AnsiLogView
+    const main_split = ui.splitH(left_split, model.harness_log.node(), &model.harness_hsplit, .{
+        .left_title = "ChatView (Streaming Markdown · Collapsible Thinking & ToolCall)",
+        .right_title = "Tool Output (AnsiLogView · SGR)",
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.accent } },
+        .divider_style = model.harness_hsplit.dividerStyle(th.border, th.accent),
+    });
 
     const left_segs = ui.ally.alloc(StatusBar.Segment, 2) catch @panic("OOM");
     left_segs[0] = .{ .text = "gemini-4-neon", .badge = true, .priority = 3, .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } };
@@ -3346,14 +3330,8 @@ fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
         },
     });
 
-    const main_row = ui.hbox(.{
-        left_pane,
-        ui.text(" "),
-        log_box,
-    });
-
     return ui.vbox(.{
-        main_row,
+        main_split,
         status_bar.node(),
     });
 }

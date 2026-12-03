@@ -60,6 +60,7 @@ pub const Scrollbar = scrollbar.Scrollbar;
 pub const ScrollView = scroll_view.ScrollView;
 pub const Viewport = scroll_view.Viewport;
 pub const SplitPane = split_pane.SplitPane;
+pub const SplitState = split_pane.SplitState;
 pub const Modal = modal.Modal;
 pub const KeyBinding = keymap.KeyBinding;
 pub const KeyMap = keymap.KeyMap;
