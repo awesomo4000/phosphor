@@ -59,6 +59,13 @@ const ToastLevel = phosphor.ToastLevel;
 const ConfirmDialog = phosphor.ConfirmDialog;
 const Markdown = phosphor.Markdown;
 const Grid = phosphor.Grid;
+const ChatView = phosphor.ChatView;
+const ChatMessage = phosphor.ChatMessage;
+const AnsiLogView = phosphor.AnsiLogView;
+const StatusBar = phosphor.StatusBar;
+const TokenMeter = phosphor.TokenMeter;
+const PopupMenu = phosphor.PopupMenu;
+const PromptInput = phosphor.PromptInput;
 const draw2d = phosphor.gfx.draw;
 const Sprite = phosphor.Sprite;
 const SpriteAnim = phosphor.SpriteAnim;
@@ -115,6 +122,18 @@ const empty_scroll_child: LayoutNode = .{
 
 const radio_perf_options = [_][]const u8{ "60Hz", "120Hz", "Uncapped" };
 const dropdown_enc_options = [_][]const u8{ "Octant (2x4)", "Sextant (2x3)", "Quadrant (2x2)", "Braille (2x4)" };
+const harness_slash_items = [_]PopupMenu.Item{
+    .{ .label = "/compact", .detail = "Summarize context window", .tag = "cmd" },
+    .{ .label = "/clear", .detail = "Start fresh conversation", .tag = "cmd" },
+    .{ .label = "/test", .detail = "Run zig build test", .tag = "cmd" },
+    .{ .label = "/model", .detail = "Switch active LLM", .tag = "cmd" },
+};
+const harness_mention_items = [_]PopupMenu.Item{
+    .{ .label = "@src/phosphor.zig", .detail = "Public API exports", .tag = "file" },
+    .{ .label = "@src/widgets/chat.zig", .detail = "Streaming ChatView", .tag = "file" },
+    .{ .label = "@src/widgets/prompt_input.zig", .detail = "Prompt composer", .tag = "file" },
+    .{ .label = "@src/thermite/terminal.zig", .detail = "Bracketed paste & SGR", .tag = "file" },
+};
 const sample_markdown =
     \\# Phosphor Markdown Viewer
     \\
@@ -754,6 +773,36 @@ pub const Model = struct {
         .{ .title = "2D Sprite & Particle Kit", .summary = "gfx.draw + SpriteAnim + Camera2D", .expanded = false, .content_height = 2 },
     },
     accordion: Accordion,
+    // Tab 11 (Harness) — Phase 3 AI Agent Harness Kit
+    harness_msgs: [4]ChatMessage = .{
+        .{ .role = .user, .text = "Add bracketed paste & sticky-bottom ChatView for our AI harness." },
+        .{
+            .role = .thinking,
+            .title = "Planning architecture",
+            .text = "Using TextArea + ?2004h/?2004l in terminal.zig and Markdown inside ChatView.",
+            .collapsed = false,
+            .tool_status = .ok,
+            .elapsed_s = 1.2,
+        },
+        .{
+            .role = .tool,
+            .title = "zig build test --summary all",
+            .text = "455/455 tests passed · 0 leaks under std.testing.allocator",
+            .collapsed = false,
+            .tool_status = .ok,
+            .elapsed_s = 2.4,
+        },
+        .{
+            .role = .assistant,
+            .text = "## Ready for Streaming\nWired **ChatView**, **AnsiLogView**, **PromptInput** (bracketed paste), and **StatusBar**:\n```zig\nconst trig = prompt.activeTrigger();\nchat.onContentGrown(width);\n```",
+        },
+    },
+    harness_chat: ChatView = ChatView.init(&.{}, .{}),
+    harness_log: AnsiLogView = undefined,
+    harness_prompt: PromptInput = undefined,
+    harness_popup: PopupMenu = PopupMenu.init(&harness_slash_items, .{ .title = "Commands" }),
+    harness_tokens_used: u64 = 42_100,
+    harness_spinner: u8 = 0,
     editor_snap_buf: std.ArrayList(u8) = .empty,
     // Charts tab (8) state — POD buffers + reusable Plot widget
     chart_list: List,
@@ -1020,7 +1069,21 @@ pub const Model = struct {
                 .max_width = 58,
                 .max_height = 16,
             }) catch @panic("palette init failed"),
+            .harness_log = AnsiLogView.init(allocator, .{ .max_lines = 128 }),
+            .harness_prompt = PromptInput.init(allocator, .{
+                .min_rows = 1,
+                .max_rows = 4,
+                .focused = false,
+            }) catch @panic("prompt init failed"),
         };
+        m.harness_log.appendChunk(
+            "\x1b[1;36m$ mise exec -- zig build test\x1b[0m\n" ++
+                "\x1b[32m  ✓\x1b[0m chat.zig         (49/49)\n" ++
+                "\x1b[32m  ✓\x1b[0m log_view.zig     (30/30)\n" ++
+                "\x1b[32m  ✓\x1b[0m status_bar.zig   (31/31)\n" ++
+                "\x1b[32m  ✓\x1b[0m prompt_input.zig (35/35)\n" ++
+                "\x1b[38;2;51;255;136m[PASS] 455/455 · 0 leaks\x1b[0m\n",
+        ) catch {};
         m.editor.setText(
             \\// Phosphor Multi-Line Editor (Vi Mode enabled!)
             \\// Normal: h/j/k/l  w/b/e  0/^/$  gg/G  dd/yy/p  x/D/C  J  u / Ctrl+R
@@ -1042,6 +1105,8 @@ pub const Model = struct {
     }
 
     pub fn deinit(self: *Model) void {
+        self.harness_prompt.deinit();
+        self.harness_log.deinit();
         self.task_runner.deinit();
         self.sandbox.deinit();
         self.file_picker.deinit();
@@ -1442,6 +1507,7 @@ pub const Model = struct {
         self.finder.setFocused(self.tabs.active == 4);
         self.gfx_list.focused = (self.tabs.active == 6);
         self.chart_list.focused = (self.tabs.active == 7);
+        self.harness_prompt.focused = (self.tabs.active == 10);
     }
 
     /// Pure layout-driven hover detection via `phosphor.hitMap()` — zero hardcoded coordinates!
@@ -2267,7 +2333,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 return .none;
             }
 
-            const typing = model.isTextInputFocused();
+            const typing = model.isTextInputFocused() or (model.tabs.active == 10 and model.harness_prompt.focused);
 
             if (key == .char and key.char == 'q' and !typing) {
                 if (model.footer.expanded) {
@@ -2348,6 +2414,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         },
                         '0' => {
                             model.tabs.active = 9;
+                            model.syncFocus();
+                            return .none;
+                        },
+                        'h' => {
+                            model.tabs.active = 10;
                             model.syncFocus();
                             return .none;
                         },
@@ -2451,7 +2522,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 }
             }
 
-            if (key == .tab) {
+            if (key == .tab and !(model.tabs.active == 10 and model.harness_prompt.focused)) {
                 if (model.tabs.active == 0) {
                     model.focus = switch (model.focus) {
                         .boost_btn => .paste_btn,
@@ -2716,6 +2787,46 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         }
                     }
                 },
+                10 => {
+                    if (key == .escape) {
+                        model.harness_prompt.focused = false;
+                        return .none;
+                    }
+                    if (model.harness_prompt.activeTrigger()) |trig| {
+                        model.harness_popup.items = if (trig.kind == .slash) &harness_slash_items else &harness_mention_items;
+                        model.harness_popup.title = if (trig.kind == .slash) "Slash Commands" else "Files (@mention)";
+                        model.harness_popup.setQuery(trig.query);
+                        if (key == .up or key == .down or key == .tab or key == .enter) {
+                            switch (model.harness_popup.handleKey(key)) {
+                                .selected => |idx| {
+                                    if (idx < model.harness_popup.items.len) {
+                                        model.harness_prompt.applyCompletion(model.harness_popup.items[idx].label) catch {};
+                                        _ = model.harness_prompt.handleKey(.{ .char = ' ' }) catch .none;
+                                    }
+                                    return .none;
+                                },
+                                .dismissed => return .none,
+                                .none => if (key == .up or key == .down) return .none,
+                            }
+                        }
+                    }
+                    const act = model.harness_prompt.handleKey(key) catch .none;
+                    if (act == .submit) {
+                        const txt = model.harness_prompt.getTextAlloc(model.allocator) catch null;
+                        if (txt) |t| {
+                            defer model.allocator.free(t);
+                            if (t.len > 0) {
+                                model.harness_prompt.pushHistory(t) catch {};
+                                model.harness_tokens_used += @as(u64, @intCast(t.len * 4 + 250));
+                                model.harness_log.appendChunk("\x1b[36m[USER]\x1b[0m ") catch {};
+                                model.harness_log.appendChunk(t) catch {};
+                                model.harness_log.appendChunk("\n") catch {};
+                                model.harness_prompt.clear() catch {};
+                                model.toasts.push(.success, "Prompt submitted to AI Harness!", 2.4);
+                            }
+                        }
+                    }
+                },
                 else => {},
             }
         },
@@ -2747,7 +2858,8 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         6 => buildGraphicsTab(model, ui),
         7 => buildChartsTab(model, ui),
         8 => buildEditorTab(model, ui),
-        else => buildExploreTab(model, ui),
+        9 => buildExploreTab(model, ui),
+        else => buildHarnessTab(model, ui),
     };
 
     const mouse_status = if (model.last_mouse) |m|
@@ -3142,6 +3254,107 @@ fn buildExploreTab(model: *Model, ui: *Ui) LayoutNode {
         left_pane,
         ui.text(" "),
         right_pane,
+    });
+}
+
+fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+
+    model.harness_chat.messages = &model.harness_msgs;
+    model.harness_chat.user_bar_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    model.harness_chat.user_text_style = .{ .fg = .{ .rgb = th.text } };
+    model.harness_chat.markdown_options.syntax_theme = phosphor.syntax.SyntaxTheme.fromAccent(th.accent, th.secondary, th.text, th.muted);
+
+    const chat_box = ui.boxSized(
+        model.harness_chat.node(),
+        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+        .{
+            .border = .rounded,
+            .title = "ChatView (Streaming Markdown · Collapsible Thinking & ToolCall · Sticky Auto-Scroll)",
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.accent } },
+        },
+    );
+
+    model.harness_prompt.prefix_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    model.harness_prompt.style = .{ .fg = .{ .rgb = th.text } };
+    model.harness_prompt.focused_style = .{ .fg = .{ .rgb = th.text } };
+    const prompt_h: u16 = model.harness_prompt.localWidget().getPreferredHeight(80) + 2;
+    const prompt_box = ui.boxSized(
+        model.harness_prompt.node(),
+        .{ .w = .{ .grow = .{} }, .h = .{ .fixed = prompt_h } },
+        .{
+            .border = .rounded,
+            .title = if (model.harness_prompt.focused)
+                "PromptInput (Enter: send · Shift+Enter: newline · / cmd · @ file · Bracketed Paste)"
+            else
+                "PromptInput (Click or press '-' to focus)",
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = if (model.harness_prompt.focused) th.accent else th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        },
+    );
+
+    const has_trigger = model.harness_prompt.activeTrigger() != null;
+    if (model.harness_prompt.activeTrigger()) |trig| {
+        model.harness_popup.items = if (trig.kind == .slash) &harness_slash_items else &harness_mention_items;
+        model.harness_popup.title = if (trig.kind == .slash) "Slash Commands" else "Files (@mention)";
+        model.harness_popup.setQuery(trig.query);
+        model.harness_popup.border_style = .{ .fg = .{ .rgb = th.accent } };
+        model.harness_popup.selected_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    }
+
+    var left_pane = if (has_trigger)
+        ui.vbox(.{
+            chat_box,
+            model.harness_popup.node(),
+            prompt_box,
+        })
+    else
+        ui.vbox(.{
+            chat_box,
+            prompt_box,
+        });
+    left_pane.sizing.w = .{ .grow = .{ .weight = 2 } };
+
+    const log_box = ui.boxSized(
+        model.harness_log.node(),
+        .{ .w = .{ .grow = .{ .weight = 1 } }, .h = .{ .grow = .{} } },
+        .{
+            .border = .rounded,
+            .title = "Tool Output (AnsiLogView · SGR)",
+            .padding = Padding.xy(0, 1),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        },
+    );
+
+    const left_segs = ui.ally.alloc(StatusBar.Segment, 2) catch @panic("OOM");
+    left_segs[0] = .{ .text = "gemini-4-neon", .badge = true, .priority = 3, .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } };
+    left_segs[1] = .{ .text = "git:main", .priority = 2, .style = .{ .fg = .{ .rgb = th.muted } } };
+
+    const status_bar = ui.ally.create(StatusBar) catch @panic("OOM");
+    status_bar.* = StatusBar.init(.{
+        .left = left_segs,
+        .streaming_label = "Ready",
+        .spinner_frame = model.harness_spinner,
+        .token_meter = TokenMeter{
+            .used_tokens = model.harness_tokens_used,
+            .max_tokens = 200_000,
+            .accent_rgb = th.accent,
+        },
+    });
+
+    const main_row = ui.hbox(.{
+        left_pane,
+        ui.text(" "),
+        log_box,
+    });
+
+    return ui.vbox(.{
+        main_row,
+        status_bar.node(),
     });
 }
 
@@ -5207,4 +5420,41 @@ test "widgets_demo: Phase 2 Form Controls, ToastStack, ConfirmDialog, Markdown &
     const ec_b = t.widgetBounds(&t.model.explore_card_btn).?;
     try t.sendMouse(.{ .x = ec_b.x + 1, .y = ec_b.y, .button = .left, .kind = .press });
     try std.testing.expectEqual(@as(u32, 1), t.model.explore_card_clicks);
+}
+
+test "widgets_demo: Phase 3 AI Harness Tab (ChatView, AnsiLogView, PromptInput, PopupMenu, StatusBar)" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 112, .height = 34 });
+    defer t.deinit();
+
+    // Jump to Tab 11 (Harness) via 'h'
+    try t.sendKey(.{ .char = 'h' });
+    try std.testing.expectEqual(@as(usize, 10), t.model.tabs.active);
+    try std.testing.expect(t.containsText("Planning architecture"));
+    try std.testing.expect(t.containsText("Ready for Streaming"));
+    try std.testing.expect(t.containsText("gemini-4-neon"));
+    try std.testing.expect(t.containsText("455/455"));
+
+    // Type "/co" into PromptInput -> PopupMenu triggers with "/compact"
+    try t.sendKey(.{ .char = '/' });
+    try t.sendKey(.{ .char = 'c' });
+    try t.sendKey(.{ .char = 'o' });
+    try std.testing.expect(t.model.harness_prompt.activeTrigger() != null);
+    try std.testing.expect(t.containsText("Slash Commands"));
+    try std.testing.expect(t.containsText("/compact"));
+
+    // Tab completes "/compact"
+    try t.sendKey(.tab);
+    try std.testing.expect(t.model.harness_prompt.activeTrigger() == null);
+
+    // Bracketed paste inside PromptInput must NOT submit on Enter!
+    try t.sendKey(.paste_start);
+    try t.sendKey(.{ .char = 'a' });
+    try t.sendKey(.enter);
+    try t.sendKey(.{ .char = 'b' });
+    try t.sendKey(.paste_end);
+    try std.testing.expect(!t.model.toasts.hasActive());
+
+    // Now real Enter submits cleanly!
+    try t.sendKey(.enter);
+    try std.testing.expect(t.model.toasts.hasActive());
 }

@@ -159,6 +159,16 @@ pub const ToastStack = widgets.ToastStack;
 pub const ConfirmDialog = widgets.ConfirmDialog;
 pub const Markdown = widgets.Markdown;
 pub const Grid = widgets.Grid;
+pub const ChatView = widgets.ChatView;
+pub const ChatMessage = widgets.ChatMessage;
+pub const ChatRole = widgets.ChatRole;
+pub const ToolStatus = widgets.ToolStatus;
+pub const AnsiLogView = widgets.AnsiLogView;
+pub const AnsiSpan = widgets.AnsiSpan;
+pub const StatusBar = widgets.StatusBar;
+pub const TokenMeter = widgets.TokenMeter;
+pub const PopupMenu = widgets.PopupMenu;
+pub const PromptInput = widgets.PromptInput;
 
 // Lightweight zero-allocation syntax highlighter & first-class Theme presets
 pub const syntax = @import("syntax.zig");

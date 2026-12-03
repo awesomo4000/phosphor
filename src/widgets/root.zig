@@ -29,6 +29,11 @@ pub const toast = @import("toast.zig");
 pub const confirm = @import("confirm.zig");
 pub const markdown = @import("markdown.zig");
 pub const grid = @import("grid.zig");
+pub const chat = @import("chat.zig");
+pub const log_view = @import("log_view.zig");
+pub const status_bar = @import("status_bar.zig");
+pub const popup_menu = @import("popup_menu.zig");
+pub const prompt_input = @import("prompt_input.zig");
 
 pub const Separator = separator.Separator;
 pub const Box = box.Box;
@@ -80,6 +85,16 @@ pub const ToastStack = toast.ToastStack;
 pub const ConfirmDialog = confirm.ConfirmDialog;
 pub const Markdown = markdown.Markdown;
 pub const Grid = grid.Grid;
+pub const ChatView = chat.ChatView;
+pub const ChatMessage = chat.ChatMessage;
+pub const ChatRole = chat.Role;
+pub const ToolStatus = chat.ToolStatus;
+pub const AnsiLogView = log_view.LogView;
+pub const AnsiSpan = log_view.AnsiSpan;
+pub const StatusBar = status_bar.StatusBar;
+pub const TokenMeter = status_bar.TokenMeter;
+pub const PopupMenu = popup_menu.PopupMenu;
+pub const PromptInput = prompt_input.PromptInput;
 
 test {
     _ = separator;
@@ -111,4 +126,9 @@ test {
     _ = confirm;
     _ = markdown;
     _ = grid;
+    _ = chat;
+    _ = log_view;
+    _ = status_bar;
+    _ = popup_menu;
+    _ = prompt_input;
 }

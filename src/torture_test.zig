@@ -1289,3 +1289,131 @@ test "DST 7: Phase 2 widgets (Checkbox, Switch, RadioGroup, Dropdown, ToastStack
         }
     }
 }
+
+test "DST 8: Phase 3 AI Harness Kit (ChatView, AnsiLogView, StatusBar, TokenMeter, PopupMenu, PromptInput, PasteBuffer) storm" {
+    const seed: u64 = 0xD570_0008_A14A_22E5;
+    var rng = Rng.init(seed);
+    const r = rng.random();
+
+    // 1. Pathological Bracketed PasteBuffer fuzzing (1-byte splits, unterminated ESC[200~, embedded ESC, UTF-8)
+    var pbuf = thermite.terminal.PasteBuffer.init(testing.allocator);
+    defer pbuf.deinit();
+    const paste_payloads = [_][]const u8{
+        "\x1b[200~hello\r\nworld 🚀\x1b[201~",
+        "\x1b[200~unterminated paste with \x1b[31mANSI\x1b[0m and \x00 NUL",
+        "\x1b[200~\x1b[201~",
+        "normal\x1b[200~mid\nline\x1b[201~tail",
+    };
+    for (paste_payloads) |payload| {
+        for (payload) |byte| {
+            const chunk = [1]u8{byte};
+            var off: usize = 0;
+            while (off < chunk.len) : (off += 1) {
+                _ = try pbuf.feedStep(chunk[off..]);
+            }
+        }
+        _ = try pbuf.flush();
+    }
+
+    // 2. ChatView with heterogeneous messages + NaN elapsed_s + CJK/emoji
+    var chat_msgs = [_]widgets.ChatMessage{
+        .{ .role = .user, .text = "Refactor allocator hygiene 🚀 日本語" },
+        .{ .role = .thinking, .title = "Analyzing", .text = "Checking borrows...", .collapsed = false, .elapsed_s = std.math.nan(f32) },
+        .{ .role = .tool, .title = "zig build test", .text = "455/455 passed", .tool_status = .running, .elapsed_s = 1.4, .spinner_frame = 2 },
+        .{ .role = .assistant, .text = "# Done\n\n```zig\nconst x: u32 = 42;\n```\n" },
+        .{ .role = .system, .text = "Context compacted." },
+    };
+    var chat = widgets.ChatView.init(&chat_msgs, .{ .sticky_bottom = true });
+
+    // 3. AnsiLogView ring-buffer + malformed ANSI SGR/OSC/CSI storm
+    var log_view = widgets.AnsiLogView.init(testing.allocator, .{ .max_lines = 16 });
+    defer log_view.deinit();
+    const ansi_chunks = [_][]const u8{
+        "\x1b[1;32m[PASS]\x1b[0m test_one\r\n",
+        "\x1b[38;5;208m[WARN]\x1b[0m 256-color\n",
+        "\x1b[38;2;51;255;136m[RGB]\x1b[0m truecolor 🚀\n",
+        "\x1b]0;osc title\x07after osc\rprogress 50%\rprogress 100%\n",
+        "\x1b[999999;999;m\x1b[truncated",
+        "bad-utf8:\xff\xfe\xfd\n",
+    };
+    for (0..24) |i| {
+        try log_view.appendChunk(ansi_chunks[i % ansi_chunks.len]);
+    }
+
+    // 4. StatusBar + TokenMeter + PopupMenu + PromptInput
+    const left_segs = [_]widgets.StatusBar.Segment{
+        .{ .text = "gemini-4-neon", .badge = true, .priority = 3 },
+        .{ .text = "main", .priority = 2 },
+    };
+    const right_segs = [_]widgets.StatusBar.Segment{
+        .{ .text = "0.04$", .priority = 1 },
+    };
+    var status_bar = widgets.StatusBar.init(.{
+        .left = &left_segs,
+        .right = &right_segs,
+        .streaming_label = "Streaming",
+        .token_meter = .{ .used_tokens = 152_000, .max_tokens = 200_000 },
+    });
+    const popup_items = [_]widgets.PopupMenu.Item{
+        .{ .label = "/compact", .detail = "Summarize context", .tag = "cmd" },
+        .{ .label = "/clear", .detail = "Reset chat", .tag = "cmd" },
+        .{ .label = "@src/phosphor.zig", .detail = "Core exports", .tag = "file" },
+    };
+    var popup = widgets.PopupMenu.init(&popup_items, .{ .query = "c", .title = "Commands" });
+
+    var prompt = try widgets.PromptInput.init(testing.allocator, .{ .min_rows = 1, .max_rows = 5 });
+    defer prompt.deinit();
+    try prompt.handlePaste("line 1\r\nline 2\rline 3 🚀");
+    try prompt.pushHistory("previous prompt");
+    _ = try prompt.handleKey(.paste_start);
+    _ = try prompt.handleKey(.enter); // must NOT submit inside paste!
+    _ = try prompt.handleKey(.paste_end);
+
+    const keys = [_]Key{ .up, .down, .left, .right, .enter, .escape, .tab, .{ .char = '/' }, .{ .char = 'c' }, .backspace };
+    for (0..100) |step| {
+        const w: u16 = switch (r.uintLessThan(u8, 6)) {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 140,
+            else => r.intRangeAtMost(u16, 4, 100),
+        };
+        const h: u16 = switch (r.uintLessThan(u8, 6)) {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 40,
+            else => r.intRangeAtMost(u16, 4, 30),
+        };
+        const bounds = Rect{ .x = 0, .y = 0, .w = w, .h = h };
+
+        const k = keys[r.uintLessThan(usize, keys.len)];
+        _ = chat.handleKey(k);
+        _ = log_view.handleKey(k);
+        _ = popup.handleKey(k);
+        _ = try prompt.handleKey(k);
+        _ = prompt.activeTrigger();
+        if (step % 10 == 0) {
+            chat_msgs[1].collapsed = !chat_msgs[1].collapsed;
+            chat.onContentGrown(@max(w, 1));
+            status_bar.spinner_frame +%= 1;
+        }
+
+        const nodes = [_]LayoutNode{
+            chat.node(),
+            log_view.node(),
+            status_bar.node(),
+            popup.node(),
+            prompt.node(),
+        };
+        for (&nodes) |*n| {
+            var arena = std.heap.ArenaAllocator.init(testing.allocator);
+            defer arena.deinit();
+            const res = try layout.renderTreeWithPositions(n, bounds, arena.allocator());
+            try verifyDrawCommandsInBounds(res.commands, bounds, seed, step);
+            probeHitMap(res.widget_positions, w, h);
+        }
+    }
+}
