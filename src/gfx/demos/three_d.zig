@@ -12,7 +12,10 @@ const surface_mod = @import("../surface.zig");
 const encoders_mod = @import("../encoders.zig");
 const dither_mod = @import("../dither.zig");
 const post_mod = @import("../post.zig");
+const obj_mod = @import("../obj.zig");
 const gradient_mod = @import("../../gradient.zig");
+
+const STARFIGHTER_OBJ_BYTES = @embedFile("../meshes/starfighter.obj");
 const layout = @import("../../layout.zig");
 const render_commands = @import("../../render_commands.zig");
 
@@ -30,17 +33,21 @@ pub const Size = layout.Size;
 pub const Sizing = layout.Sizing;
 pub const DrawCommand = render_commands.DrawCommand;
 
-/// Selectable 3D mesh geometry.
+/// Selectable 3D mesh geometry (built-in comptime meshes + embedded/custom Wavefront `.obj`).
 pub const MeshKind = enum {
     cube,
     octahedron,
     torus,
+    starfighter,
+    custom,
 
     pub fn name(self: MeshKind) []const u8 {
         return switch (self) {
             .cube => "Cube",
             .octahedron => "Octahedron",
             .torus => "Torus",
+            .starfighter => "Starfighter (OBJ)",
+            .custom => "Custom (OBJ)",
         };
     }
 
@@ -48,15 +55,19 @@ pub const MeshKind = enum {
         return switch (self) {
             .cube => .octahedron,
             .octahedron => .torus,
-            .torus => .cube,
+            .torus => .starfighter,
+            .starfighter => .cube,
+            .custom => .cube,
         };
     }
 
     pub fn prev(self: MeshKind) MeshKind {
         return switch (self) {
-            .cube => .torus,
+            .cube => .starfighter,
             .octahedron => .cube,
             .torus => .octahedron,
+            .starfighter => .torus,
+            .custom => .starfighter,
         };
     }
 };
@@ -329,7 +340,7 @@ fn meshData(kind: MeshKind, torus_detail: u8) MeshData {
             .edges = &OCTA_EDGES,
             .bound_radius = OCTA_R,
         },
-        .torus => switch (@min(torus_detail, TORUS_DETAIL_LEVELS - 1)) {
+        .torus, .starfighter, .custom => switch (@min(torus_detail, TORUS_DETAIL_LEVELS - 1)) {
             0 => TorusLow.data,
             1 => TorusMed.data,
             2 => TorusSmooth.data,
@@ -427,6 +438,11 @@ pub const ThreeDRenderer = struct {
     wash: dither_mod.WashBuffer,
     post_buffer: post_mod.PostBuffer,
     post_preset: post_mod.Preset = .none,
+    allocator: Allocator,
+    starfighter_mesh: ?obj_mod.ObjMesh = null,
+    custom_mesh: ?obj_mod.ObjMesh = null,
+    proj_scratch: std.ArrayListUnmanaged(ProjectedVertex) = .empty,
+    edge_scratch: std.ArrayListUnmanaged(DepthEdge) = .empty,
     encoder: Encoder = .quadrant,
     mesh: MeshKind = .torus,
     torus_detail: u8 = 1,
@@ -451,14 +467,53 @@ pub const ThreeDRenderer = struct {
             .depth = DepthBuffer.init(allocator),
             .wash = dither_mod.WashBuffer.init(allocator),
             .post_buffer = post_mod.PostBuffer.init(allocator),
+            .allocator = allocator,
+            .starfighter_mesh = obj_mod.ObjMesh.parse(allocator, STARFIGHTER_OBJ_BYTES) catch null,
         };
     }
 
     pub fn deinit(self: *ThreeDRenderer) void {
+        if (self.custom_mesh) |*m| m.deinit(self.allocator);
+        if (self.starfighter_mesh) |*m| m.deinit(self.allocator);
+        self.proj_scratch.deinit(self.allocator);
+        self.edge_scratch.deinit(self.allocator);
         self.post_buffer.deinit();
         self.wash.deinit();
         self.surface.deinit();
         self.depth.deinit();
+    }
+
+    /// Parse and attach any Wavefront `.obj` mesh (e.g. exported from Blender) and switch to `.custom`.
+    pub fn loadObj(self: *ThreeDRenderer, obj_source: []const u8) !void {
+        const parsed = try obj_mod.ObjMesh.parse(self.allocator, obj_source);
+        if (self.custom_mesh) |*old| old.deinit(self.allocator);
+        self.custom_mesh = parsed;
+        self.mesh = .custom;
+    }
+
+    fn resolveMeshData(self: *const ThreeDRenderer) MeshData {
+        switch (self.mesh) {
+            .starfighter => if (self.starfighter_mesh) |*m| {
+                return .{
+                    .verts = @ptrCast(m.verts),
+                    .uvs = m.uvs,
+                    .tris = m.tris,
+                    .edges = m.edges,
+                    .bound_radius = m.bound_radius,
+                };
+            },
+            .custom => if (self.custom_mesh) |*m| {
+                return .{
+                    .verts = @ptrCast(m.verts),
+                    .uvs = m.uvs,
+                    .tris = m.tris,
+                    .edges = m.edges,
+                    .bound_radius = m.bound_radius,
+                };
+            },
+            else => {},
+        }
+        return meshData(if (self.mesh == .cube or self.mesh == .octahedron) self.mesh else .torus, self.torus_detail);
     }
 
     pub fn nextPostPreset(self: *ThreeDRenderer) void {
@@ -601,7 +656,7 @@ pub const ThreeDRenderer = struct {
             self.wash.clear();
         }
 
-        const data = meshData(self.mesh, self.torus_detail);
+        const data = self.resolveMeshData();
         const rot = RotMatrix.fromEuler(self.rot_x, self.rot_y, self.rot_z);
 
         // Compute aspect-corrected projection scale in physical cell units (1 cell = 1.0w x 2.0h).
@@ -615,8 +670,9 @@ pub const ThreeDRenderer = struct {
         const scale_x = base_scale * @as(f32, @floatFromInt(ppc.x));
         const scale_y = base_scale * (@as(f32, @floatFromInt(ppc.y)) / CELL_ASPECT);
 
-        // Transform and perspective-project all vertices into stack storage (zero heap allocs).
-        var projected: [MAX_VERTS]ProjectedVertex = undefined;
+        // Transform and perspective-project all vertices into reusable scratch storage (zero per-frame allocs).
+        try self.proj_scratch.resize(self.allocator, data.verts.len);
+        const projected = self.proj_scratch.items;
         for (data.verts, 0..) |v, idx| {
             const world = rot.apply(v);
             const z_cam = @max(CAMERA_DIST - world.z, 0.25);
@@ -704,7 +760,8 @@ pub const ThreeDRenderer = struct {
             },
             .wireframe => {
                 const edge_count = data.edges.len;
-                var sorted: [MAX_EDGES]DepthEdge = undefined;
+                try self.edge_scratch.resize(self.allocator, edge_count);
+                const sorted = self.edge_scratch.items;
                 for (data.edges, 0..) |edge, i| {
                     const pa = projected[edge[0]];
                     const pb = projected[edge[1]];
@@ -971,7 +1028,9 @@ test "ThreeDRenderer defaults, cycling helpers, tick, orbitBy, and reset" {
     try std.testing.expect(!r.auto_rotate);
     try std.testing.expect(!r.dragging);
 
-    // Mesh cycling
+    // Mesh cycling: torus -> starfighter -> cube -> octahedron -> torus
+    r.nextMesh();
+    try std.testing.expectEqual(MeshKind.starfighter, r.mesh);
     r.nextMesh();
     try std.testing.expectEqual(MeshKind.cube, r.mesh);
     r.nextMesh();
@@ -979,11 +1038,13 @@ test "ThreeDRenderer defaults, cycling helpers, tick, orbitBy, and reset" {
     r.prevMesh();
     try std.testing.expectEqual(MeshKind.cube, r.mesh);
     r.prevMesh();
+    try std.testing.expectEqual(MeshKind.starfighter, r.mesh);
+    r.prevMesh();
     try std.testing.expectEqual(MeshKind.torus, r.mesh);
 
     // Encoder cycling
     r.nextEncoder();
-    try std.testing.expectEqual(Encoder.braille, r.encoder);
+    try std.testing.expectEqual(Encoder.sextant, r.encoder);
     r.prevEncoder();
     try std.testing.expectEqual(Encoder.quadrant, r.encoder);
 

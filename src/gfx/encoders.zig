@@ -18,6 +18,8 @@ const Sizing = layout.Sizing;
 pub const Encoder = enum {
     half_block,
     quadrant,
+    sextant,
+    octant,
     braille,
     shade,
     ascii,
@@ -26,6 +28,8 @@ pub const Encoder = enum {
         return switch (self) {
             .half_block => "Half-Block",
             .quadrant => "Quadrant",
+            .sextant => "Sextant",
+            .octant => "Octant",
             .braille => "Braille",
             .shade => "Shade",
             .ascii => "ASCII",
@@ -35,7 +39,9 @@ pub const Encoder = enum {
     pub fn next(self: Encoder) Encoder {
         return switch (self) {
             .half_block => .quadrant,
-            .quadrant => .braille,
+            .quadrant => .sextant,
+            .sextant => .octant,
+            .octant => .braille,
             .braille => .shade,
             .shade => .ascii,
             .ascii => .half_block,
@@ -46,7 +52,9 @@ pub const Encoder = enum {
         return switch (self) {
             .half_block => .ascii,
             .quadrant => .half_block,
-            .braille => .quadrant,
+            .sextant => .quadrant,
+            .octant => .sextant,
+            .braille => .octant,
             .shade => .braille,
             .ascii => .shade,
         };
@@ -56,6 +64,8 @@ pub const Encoder = enum {
         return switch (self) {
             .half_block => .{ .x = 1, .y = 2 },
             .quadrant => .{ .x = 2, .y = 2 },
+            .sextant => .{ .x = 2, .y = 3 },
+            .octant => .{ .x = 2, .y = 4 },
             .braille => .{ .x = 2, .y = 4 },
             .shade => .{ .x = 1, .y = 1 },
             .ascii => .{ .x = 1, .y = 1 },
@@ -115,6 +125,331 @@ const BRAILLE_TABLE: [256][3]u8 = blk: {
 };
 
 const BRAILLE_LUMINANCE_THRESHOLD: f32 = 0.2;
+
+const Utf8Entry = struct {
+    bytes: [4]u8,
+    len: u8,
+};
+
+fn encodeComptimeUtf8(comptime cp: u21) Utf8Entry {
+    var bytes: [4]u8 = .{ 0, 0, 0, 0 };
+    const len: u8 = @intCast(std.unicode.utf8Encode(cp, &bytes) catch unreachable);
+    return .{ .bytes = bytes, .len = len };
+}
+
+/// Precomputed UTF-8 encodings for all 64 Unicode 13.0 Sextant Patterns (`2×3`, `U+1FB00`..`U+1FB3B`).
+/// Bit layout: bit 0=(0,0), bit 1=(1,0), bit 2=(0,1), bit 3=(1,1), bit 4=(0,2), bit 5=(1,2).
+const SEXTANT_TABLE: [64]Utf8Entry = blk: {
+    var table: [64]Utf8Entry = undefined;
+    for (0..64) |m| {
+        const cp: u21 = switch (m) {
+            0 => ' ',
+            21 => 0x258C, // ▌ LEFT HALF BLOCK
+            42 => 0x2590, // ▐ RIGHT HALF BLOCK
+            63 => 0x2588, // █ FULL BLOCK
+            else => blk2: {
+                var idx: u21 = @intCast(m - 1);
+                if (m > 21) idx -= 1;
+                if (m > 42) idx -= 1;
+                break :blk2 0x1FB00 + idx;
+            },
+        };
+        table[m] = encodeComptimeUtf8(cp);
+    }
+    break :blk table;
+};
+
+/// Precomputed UTF-8 encodings for all 256 Unicode 16.0 Block Octant Patterns (`2×4`, `U+1CD00`..`U+1CDE5`
+/// plus the 26 pre-existing Unicode block/quadrant/eighth characters).
+/// Bit layout: bit 0=(0,0), 1=(1,0), 2=(0,1), 3=(1,1), 4=(0,2), 5=(1,2), 6=(0,3), 7=(1,3).
+const OCTANT_TABLE: [256]Utf8Entry = blk: {
+    @setEvalBranchQuota(20_000);
+    var table: [256]Utf8Entry = undefined;
+    var next_oct: u21 = 0x1CD00;
+    for (0..256) |m| {
+        const cp: u21 = switch (m) {
+            0x00 => ' ',
+            0x01 => 0x1CEA8, // LEFT HALF UPPER ONE QUARTER BLOCK
+            0x02 => 0x1CEAB, // RIGHT HALF UPPER ONE QUARTER BLOCK
+            0x03 => 0x1FB82, // UPPER ONE QUARTER BLOCK
+            0x05 => 0x2598, // ▘ QUADRANT UPPER LEFT
+            0x0A => 0x259D, // ▝ QUADRANT UPPER RIGHT
+            0x0F => 0x2580, // ▀ UPPER HALF BLOCK
+            0x14 => 0x1FBE6, // MIDDLE LEFT ONE QUARTER BLOCK
+            0x28 => 0x1FBE7, // MIDDLE RIGHT ONE QUARTER BLOCK
+            0x3F => 0x1FB85, // UPPER THREE QUARTERS BLOCK
+            0x40 => 0x1CEA3, // LEFT HALF LOWER ONE QUARTER BLOCK
+            0x50 => 0x2596, // ▖ QUADRANT LOWER LEFT
+            0x55 => 0x258C, // ▌ LEFT HALF BLOCK
+            0x5A => 0x259E, // ▞ QUADRANT UPPER RIGHT AND LOWER LEFT
+            0x5F => 0x259B, // ▛ QUADRANT UPPER LEFT AND UPPER RIGHT AND LOWER LEFT
+            0x80 => 0x1CEA0, // RIGHT HALF LOWER ONE QUARTER BLOCK
+            0xA0 => 0x2597, // ▗ QUADRANT LOWER RIGHT
+            0xA5 => 0x259A, // ▚ QUADRANT UPPER LEFT AND LOWER RIGHT
+            0xAA => 0x2590, // ▐ RIGHT HALF BLOCK
+            0xAF => 0x259C, // ▜ QUADRANT UPPER LEFT AND UPPER RIGHT AND LOWER RIGHT
+            0xC0 => 0x2582, // ▂ LOWER ONE QUARTER BLOCK
+            0xF0 => 0x2584, // ▄ LOWER HALF BLOCK
+            0xF5 => 0x2599, // ▙ QUADRANT UPPER LEFT AND LOWER LEFT AND LOWER RIGHT
+            0xFA => 0x259F, // ▟ QUADRANT UPPER RIGHT AND LOWER LEFT AND LOWER RIGHT
+            0xFC => 0x2586, // ▆ LOWER THREE QUARTERS BLOCK
+            0xFF => 0x2588, // █ FULL BLOCK
+            else => blk2: {
+                const c = next_oct;
+                next_oct += 1;
+                break :blk2 c;
+            },
+        };
+        table[m] = encodeComptimeUtf8(cp);
+    }
+    if (next_oct != 0x1CDE6) @compileError("Octant table mismatch with Unicode 16.0 U+1CD00..U+1CDE5");
+    break :blk table;
+};
+
+/// Fast two-color clustering for N-pixel sub-cell blocks (N=6 sextant, N=8 octant):
+/// splits along the highest-range RGB channel around the midpoint, then runs 1 k-means
+/// refinement pass to minimize squared RGB error.
+fn clusterTwoColors(comptime N: usize, pixels: [N]Rgba) struct { mask: u8, fg: StyleColor, bg: StyleColor } {
+    var min_r: u8 = 255;
+    var max_r: u8 = 0;
+    var min_g: u8 = 255;
+    var max_g: u8 = 0;
+    var min_b: u8 = 255;
+    var max_b: u8 = 0;
+    var sum_r: u32 = 0;
+    var sum_g: u32 = 0;
+    var sum_b: u32 = 0;
+
+    inline for (0..N) |i| {
+        const p = pixels[i];
+        if (p.r < min_r) min_r = p.r;
+        if (p.r > max_r) max_r = p.r;
+        if (p.g < min_g) min_g = p.g;
+        if (p.g > max_g) max_g = p.g;
+        if (p.b < min_b) min_b = p.b;
+        if (p.b > max_b) max_b = p.b;
+        sum_r += p.r;
+        sum_g += p.g;
+        sum_b += p.b;
+    }
+
+    const span_r = max_r - min_r;
+    const span_g = max_g - min_g;
+    const span_b = max_b - min_b;
+    if (span_r == 0 and span_g == 0 and span_b == 0) {
+        const c = StyleColor.fromRgb(min_r, min_g, min_b);
+        return .{ .mask = (@as(u16, 1) << N) - 1, .fg = c, .bg = c };
+    }
+
+    // Initial split along the dominant color axis
+    const axis: u2 = if (span_g >= span_r and span_g >= span_b) 1 else if (span_r >= span_b) 0 else 2;
+    const thresh: u16 = switch (axis) {
+        0 => (@as(u16, min_r) + @as(u16, max_r)) / 2,
+        1 => (@as(u16, min_g) + @as(u16, max_g)) / 2,
+        else => (@as(u16, min_b) + @as(u16, max_b)) / 2,
+    };
+
+    var mask: u8 = 0;
+    var fg_r: u32 = 0;
+    var fg_g: u32 = 0;
+    var fg_b: u32 = 0;
+    var fg_n: u32 = 0;
+    var bg_r: u32 = 0;
+    var bg_g: u32 = 0;
+    var bg_b: u32 = 0;
+    var bg_n: u32 = 0;
+
+    inline for (0..N) |i| {
+        const val: u16 = switch (axis) {
+            0 => pixels[i].r,
+            1 => pixels[i].g,
+            else => pixels[i].b,
+        };
+        if (val > thresh) {
+            mask |= @as(u8, 1) << @intCast(i);
+            fg_r += pixels[i].r;
+            fg_g += pixels[i].g;
+            fg_b += pixels[i].b;
+            fg_n += 1;
+        } else {
+            bg_r += pixels[i].r;
+            bg_g += pixels[i].g;
+            bg_b += pixels[i].b;
+            bg_n += 1;
+        }
+    }
+
+    if (fg_n == 0 or bg_n == 0) {
+        const avg = StyleColor.fromRgb(@intCast(sum_r / N), @intCast(sum_g / N), @intCast(sum_b / N));
+        return .{ .mask = (@as(u16, 1) << N) - 1, .fg = avg, .bg = avg };
+    }
+
+    // 1-step k-means refinement in full 3D RGB space
+    var fmr: i32 = @intCast(fg_r / fg_n);
+    var fmg: i32 = @intCast(fg_g / fg_n);
+    var fmb: i32 = @intCast(fg_b / fg_n);
+    var bmr: i32 = @intCast(bg_r / bg_n);
+    var bmg: i32 = @intCast(bg_g / bg_n);
+    var bmb: i32 = @intCast(bg_b / bg_n);
+
+    var refined_mask: u8 = 0;
+    fg_r = 0;
+    fg_g = 0;
+    fg_b = 0;
+    fg_n = 0;
+    bg_r = 0;
+    bg_g = 0;
+    bg_b = 0;
+    bg_n = 0;
+
+    inline for (0..N) |i| {
+        const dr1 = @as(i32, pixels[i].r) - fmr;
+        const dg1 = @as(i32, pixels[i].g) - fmg;
+        const db1 = @as(i32, pixels[i].b) - fmb;
+        const d1 = dr1 * dr1 + dg1 * dg1 + db1 * db1;
+
+        const dr2 = @as(i32, pixels[i].r) - bmr;
+        const dg2 = @as(i32, pixels[i].g) - bmg;
+        const db2 = @as(i32, pixels[i].b) - bmb;
+        const d2 = dr2 * dr2 + dg2 * dg2 + db2 * db2;
+
+        if (d1 <= d2) {
+            refined_mask |= @as(u8, 1) << @intCast(i);
+            fg_r += pixels[i].r;
+            fg_g += pixels[i].g;
+            fg_b += pixels[i].b;
+            fg_n += 1;
+        } else {
+            bg_r += pixels[i].r;
+            bg_g += pixels[i].g;
+            bg_b += pixels[i].b;
+            bg_n += 1;
+        }
+    }
+
+    if (fg_n == 0 or bg_n == 0) {
+        return .{
+            .mask = mask,
+            .fg = StyleColor.fromRgb(@intCast(fmr), @intCast(fmg), @intCast(fmb)),
+            .bg = StyleColor.fromRgb(@intCast(bmr), @intCast(bmg), @intCast(bmb)),
+        };
+    }
+
+    fmr = @intCast(fg_r / fg_n);
+    fmg = @intCast(fg_g / fg_n);
+    fmb = @intCast(fg_b / fg_n);
+    bmr = @intCast(bg_r / bg_n);
+    bmg = @intCast(bg_g / bg_n);
+    bmb = @intCast(bg_b / bg_n);
+
+    return .{
+        .mask = refined_mask,
+        .fg = StyleColor.fromRgb(@intCast(fmr), @intCast(fmg), @intCast(fmb)),
+        .bg = StyleColor.fromRgb(@intCast(bmr), @intCast(bmg), @intCast(bmb)),
+    };
+}
+
+fn encodeSextant(
+    surface: *const Surface,
+    cx: usize,
+    cy: usize,
+    target_w: usize,
+    target_h: usize,
+) EncodedCell {
+    const px = cx * 2;
+    const py = cy * 3;
+    const p = [6]Rgba{
+        samplePixel(surface, px, py, target_w, target_h),
+        samplePixel(surface, px + 1, py, target_w, target_h),
+        samplePixel(surface, px, py + 1, target_w, target_h),
+        samplePixel(surface, px + 1, py + 1, target_w, target_h),
+        samplePixel(surface, px, py + 2, target_w, target_h),
+        samplePixel(surface, px + 1, py + 2, target_w, target_h),
+    };
+
+    var opaque_mask: u8 = 0;
+    var opaque_count: u32 = 0;
+    var or_sum: u32 = 0;
+    var og_sum: u32 = 0;
+    var ob_sum: u32 = 0;
+    inline for (0..6) |i| {
+        if (p[i].a != 0) {
+            opaque_mask |= @as(u8, 1) << @intCast(i);
+            opaque_count += 1;
+            or_sum += p[i].r;
+            og_sum += p[i].g;
+            ob_sum += p[i].b;
+        }
+    }
+
+    if (opaque_count == 0) {
+        return .{ .glyph = " ", .fg = .default, .bg = .default };
+    }
+    if (opaque_count < 6) {
+        const entry = &SEXTANT_TABLE[opaque_mask];
+        return .{
+            .glyph = entry.bytes[0..entry.len],
+            .fg = StyleColor.fromRgb(@intCast(or_sum / opaque_count), @intCast(og_sum / opaque_count), @intCast(ob_sum / opaque_count)),
+            .bg = .default,
+        };
+    }
+
+    const res = clusterTwoColors(6, p);
+    const entry = &SEXTANT_TABLE[res.mask & 0x3F];
+    return .{ .glyph = entry.bytes[0..entry.len], .fg = res.fg, .bg = res.bg };
+}
+
+fn encodeOctant(
+    surface: *const Surface,
+    cx: usize,
+    cy: usize,
+    target_w: usize,
+    target_h: usize,
+) EncodedCell {
+    const px = cx * 2;
+    const py = cy * 4;
+    const p = [8]Rgba{
+        samplePixel(surface, px, py, target_w, target_h),
+        samplePixel(surface, px + 1, py, target_w, target_h),
+        samplePixel(surface, px, py + 1, target_w, target_h),
+        samplePixel(surface, px + 1, py + 1, target_w, target_h),
+        samplePixel(surface, px, py + 2, target_w, target_h),
+        samplePixel(surface, px + 1, py + 2, target_w, target_h),
+        samplePixel(surface, px, py + 3, target_w, target_h),
+        samplePixel(surface, px + 1, py + 3, target_w, target_h),
+    };
+
+    var opaque_mask: u8 = 0;
+    var opaque_count: u32 = 0;
+    var or_sum: u32 = 0;
+    var og_sum: u32 = 0;
+    var ob_sum: u32 = 0;
+    inline for (0..8) |i| {
+        if (p[i].a != 0) {
+            opaque_mask |= @as(u8, 1) << @intCast(i);
+            opaque_count += 1;
+            or_sum += p[i].r;
+            og_sum += p[i].g;
+            ob_sum += p[i].b;
+        }
+    }
+
+    if (opaque_count == 0) {
+        return .{ .glyph = " ", .fg = .default, .bg = .default };
+    }
+    if (opaque_count < 8) {
+        const entry = &OCTANT_TABLE[opaque_mask];
+        return .{
+            .glyph = entry.bytes[0..entry.len],
+            .fg = StyleColor.fromRgb(@intCast(or_sum / opaque_count), @intCast(og_sum / opaque_count), @intCast(ob_sum / opaque_count)),
+            .bg = .default,
+        };
+    }
+
+    const res = clusterTwoColors(8, p);
+    const entry = &OCTANT_TABLE[res.mask];
+    return .{ .glyph = entry.bytes[0..entry.len], .fg = res.fg, .bg = res.bg };
+}
 
 inline fn samplePixel(
     surface: *const Surface,
@@ -411,6 +746,8 @@ pub fn encodeToCommands(
             const cell: EncodedCell = switch (encoder) {
                 .half_block => encodeHalfBlock(surface, cx, cy, target_w, target_h),
                 .quadrant => encodeQuadrant(surface, cx, cy, target_w, target_h),
+                .sextant => encodeSextant(surface, cx, cy, target_w, target_h),
+                .octant => encodeOctant(surface, cx, cy, target_w, target_h),
                 .braille => encodeBraille(surface, cx, cy, target_w, target_h),
                 .shade => encodeShade(surface, cx, cy, target_w, target_h),
                 .ascii => encodeAscii(surface, cx, cy, target_w, target_h),
@@ -540,13 +877,15 @@ fn verifyCommandsInBounds(commands: []const DrawCommand, cell_w: u16, cell_h: u1
 test "Encoder metadata, cycling, and pixelsPerCell" {
     try std.testing.expectEqualStrings("Half-Block", Encoder.half_block.name());
     try std.testing.expectEqualStrings("Quadrant", Encoder.quadrant.name());
+    try std.testing.expectEqualStrings("Sextant", Encoder.sextant.name());
+    try std.testing.expectEqualStrings("Octant", Encoder.octant.name());
     try std.testing.expectEqualStrings("Braille", Encoder.braille.name());
     try std.testing.expectEqualStrings("Shade", Encoder.shade.name());
     try std.testing.expectEqualStrings("ASCII", Encoder.ascii.name());
 
     // Full forward and reverse cycle
     var enc: Encoder = .half_block;
-    for (0..5) |_| {
+    for (0..7) |_| {
         try std.testing.expectEqual(enc, enc.next().prev());
         try std.testing.expectEqual(enc, enc.prev().next());
         enc = enc.next();
@@ -557,6 +896,10 @@ test "Encoder metadata, cycling, and pixelsPerCell" {
     try std.testing.expectEqual(@as(u16, 2), Encoder.half_block.pixelsPerCell().y);
     try std.testing.expectEqual(@as(u16, 2), Encoder.quadrant.pixelsPerCell().x);
     try std.testing.expectEqual(@as(u16, 2), Encoder.quadrant.pixelsPerCell().y);
+    try std.testing.expectEqual(@as(u16, 2), Encoder.sextant.pixelsPerCell().x);
+    try std.testing.expectEqual(@as(u16, 3), Encoder.sextant.pixelsPerCell().y);
+    try std.testing.expectEqual(@as(u16, 2), Encoder.octant.pixelsPerCell().x);
+    try std.testing.expectEqual(@as(u16, 4), Encoder.octant.pixelsPerCell().y);
     try std.testing.expectEqual(@as(u16, 2), Encoder.braille.pixelsPerCell().x);
     try std.testing.expectEqual(@as(u16, 4), Encoder.braille.pixelsPerCell().y);
     try std.testing.expectEqual(@as(u16, 1), Encoder.shade.pixelsPerCell().x);
@@ -565,8 +908,8 @@ test "Encoder metadata, cycling, and pixelsPerCell" {
     try std.testing.expectEqual(@as(u16, 1), Encoder.ascii.pixelsPerCell().y);
 }
 
-test "All 5 encoders across 0x0, 1x1, 3x3, 20x10 and mismatched sizes with zero leaks" {
-    const encoders = [_]Encoder{ .half_block, .quadrant, .braille, .shade, .ascii };
+test "All 7 encoders across 0x0, 1x1, 3x3, 20x10 and mismatched sizes with zero leaks" {
+    const encoders = [_]Encoder{ .half_block, .quadrant, .sextant, .octant, .braille, .shade, .ascii };
     const sizes = [_]struct { w: u16, h: u16 }{
         .{ .w = 0, .h = 0 },
         .{ .w = 1, .h = 1 },

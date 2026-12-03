@@ -1747,7 +1747,7 @@ test "Plot all 5 encoders and encoder cycling with zero leaks" {
 
     // Default encoder is braille; test full forward & backward cycling
     try std.testing.expectEqual(Encoder.braille, plot.encoder);
-    for (0..5) |_| {
+    for (0..7) |_| {
         const before = plot.encoder;
         plot.nextEncoder();
         plot.prevEncoder();
@@ -1756,7 +1756,7 @@ test "Plot all 5 encoders and encoder cycling with zero leaks" {
     }
     try std.testing.expectEqual(Encoder.braille, plot.encoder);
 
-    const encoders = [_]Encoder{ .braille, .half_block, .quadrant, .shade, .ascii };
+    const encoders = [_]Encoder{ .braille, .half_block, .quadrant, .sextant, .octant, .shade, .ascii };
     for (encoders) |enc| {
         plot.encoder = enc;
         const cmds = try plot.localWidget().view(.{ .w = 40, .h = 12 }, std.testing.allocator);

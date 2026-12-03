@@ -1,0 +1,79 @@
+# Phosphor Low-Poly Starfighter (Wavefront OBJ)
+# Drop any Blender-exported .obj right here in src/gfx/meshes/ and load via ObjMesh.parse!
+
+# Nose tip & forward fuselage
+v  0.00  0.00  1.60
+v  0.00  0.22  0.55
+v  0.28  0.00  0.45
+v  0.00 -0.18  0.45
+v -0.28  0.00  0.45
+
+# Cockpit canopy ridge & mid fuselage
+v  0.00  0.44 -0.10
+v  0.42  0.04 -0.25
+v  0.00 -0.24 -0.25
+v -0.42  0.04 -0.25
+
+# Rear fuselage / engine block
+v  0.00  0.22 -1.20
+v  0.38  0.02 -1.25
+v  0.00 -0.20 -1.20
+v -0.38  0.02 -1.25
+
+# Swept right delta wing (top & bottom tips)
+v  1.55 -0.02 -0.95
+v  1.55 -0.10 -1.15
+v  0.40  0.08 -0.85
+
+# Swept left delta wing (top & bottom tips)
+v -1.55 -0.02 -0.95
+v -1.55 -0.10 -1.15
+v -0.40  0.08 -0.85
+
+# Dorsal vertical stabilizer fin
+v  0.00  0.85 -1.18
+v  0.05  0.22 -0.75
+v -0.05  0.22 -0.75
+
+# Nose cone (4 triangles)
+f 1 2 3
+f 1 3 4
+f 1 4 5
+f 1 5 2
+
+# Forward-to-mid hull + canopy
+f 2 6 7 3
+f 3 7 8 4
+f 4 8 9 5
+f 5 9 6 2
+
+# Mid-to-rear hull
+f 6 10 11 7
+f 7 11 12 8
+f 8 12 13 9
+f 9 13 10 6
+
+# Rear thruster bulkhead
+f 10 13 12 11
+
+# Right swept wing (top, bottom, trailing edge)
+f 7 16 14
+f 16 11 14
+f 7 14 15
+f 7 15 8
+f 8 15 11
+f 14 11 15
+
+# Left swept wing (top, bottom, trailing edge)
+f 9 17 19
+f 19 17 13
+f 9 18 17
+f 9 8 18
+f 8 13 18
+f 17 18 13
+
+# Dorsal tail fin
+f 21 20 10
+f 22 10 20
+f 6 20 21
+f 6 22 20

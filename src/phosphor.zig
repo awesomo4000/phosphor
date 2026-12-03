@@ -162,6 +162,7 @@ pub const PostConfig = gfx.PostConfig;
 pub const PostBuffer = gfx.PostBuffer;
 pub const PostPreset = gfx.PostPreset;
 pub const PostTint = gfx.PostTint;
+pub const ObjMesh = gfx.ObjMesh;
 pub const PixelView = gfx.PixelView;
 pub const FractalZoomer = gfx.FractalZoomer;
 pub const FractalKind = gfx.FractalKind;

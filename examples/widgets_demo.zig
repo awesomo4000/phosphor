@@ -64,7 +64,7 @@ const Timeline = phosphor.Timeline;
 const TimelineSpan = phosphor.TimelineSpan;
 const Plot = phosphor.Plot;
 
-const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts" };
+const tab_labels = [_][]const u8{ "Inputs", "Themes", "Table", "Reader", "Finder", "Progress", "Graphics", "Charts", "Editor" };
 const gfx_demo_names = [_][]const u8{ "Fractal Zoomer", "3D Multi-Renderer", "PN Diode Lab", "FX Playground" };
 const chart_demo_names = [_][]const u8{ "Live Telemetry Plot", "Sparklines & Bars", "Heatmap & Candles", "BoxPlot & Timeline" };
 
@@ -197,7 +197,7 @@ const timeline_spans = [_]TimelineSpan{
 
 const key_bindings = [_]KeyBinding{
     .{ .key = "Ctrl+P", .desc = "commands", .group = "General" },
-    .{ .key = "1-8", .desc = "tabs", .group = "Navigation" },
+    .{ .key = "1-9", .desc = "tabs", .group = "Navigation" },
     .{ .key = "Shift+Tab", .desc = "next tab", .group = "Navigation" },
     .{ .key = "Tab", .desc = "focus", .group = "Navigation" },
     .{ .key = "m", .desc = "modal", .group = "General" },
@@ -218,6 +218,7 @@ const palette_commands = [_]Command{
     .{ .id = "progress", .label = "Go to Progress Tab (Spinners & Meters)", .hint = "6" },
     .{ .id = "graphics", .label = "Go to Graphics Tab (Fractal & 3D)", .hint = "7" },
     .{ .id = "charts", .label = "Go to Charts Tab (Plots, Bars, Heatmap, Candles)", .hint = "8" },
+    .{ .id = "editor", .label = "Go to Editor Tab (Multi-line Vi TextArea)", .hint = "9" },
     .{ .id = "open_modal", .label = "Open Modal Dialog", .hint = "m" },
     .{ .id = "cycle_align", .label = "Cycle Reader Paragraph Alignment", .hint = "a" },
     .{ .id = "next_theme", .label = "Next Theme", .hint = "↓" },
@@ -923,6 +924,26 @@ pub const Model = struct {
     vi_btn: Button,
     modal_boost_btn: Button,
     modal_close_btn: Button,
+    // Button Styles Gallery (Tab 1 — Inputs)
+    tx_default_btn: Button,
+    tx_primary_btn: Button,
+    tx_success_btn: Button,
+    tx_warning_btn: Button,
+    tx_danger_btn: Button,
+    tx_disabled_btn: Button,
+    rd_default_btn: Button,
+    rd_primary_btn: Button,
+    rd_success_btn: Button,
+    rd_warning_btn: Button,
+    rd_danger_btn: Button,
+    pill_default_btn: Button,
+    pill_primary_btn: Button,
+    pill_success_btn: Button,
+    pill_danger_btn: Button,
+    ghost_info_btn: Button,
+    ghost_cancel_btn: Button,
+    ghost_disabled_btn: Button,
+    last_button_clicked: []const u8 = "(click any button below to test hover, bevel press & HitMap)",
     list: List,
     gfx_list: List,
     fractal: FractalZoomer,
@@ -1047,6 +1068,24 @@ pub const Model = struct {
             .vi_btn = Button.init("Vi Mode: ON", .{}),
             .modal_boost_btn = Button.init("+10% Speed", .{}),
             .modal_close_btn = Button.init("Close", .{}),
+            .tx_default_btn = Button.init("Default", .{ .kind = .textual, .variant = .default }),
+            .tx_primary_btn = Button.init("Primary", .{ .kind = .textual, .variant = .primary }),
+            .tx_success_btn = Button.init("Success", .{ .kind = .textual, .variant = .success }),
+            .tx_warning_btn = Button.init("Warning", .{ .kind = .textual, .variant = .warning }),
+            .tx_danger_btn = Button.init("Danger", .{ .kind = .textual, .variant = .danger }),
+            .tx_disabled_btn = Button.init("Disabled", .{ .kind = .textual, .variant = .default, .disabled = true }),
+            .rd_default_btn = Button.init("Default", .{ .kind = .rounded, .variant = .default }),
+            .rd_primary_btn = Button.init("Primary", .{ .kind = .rounded, .variant = .primary }),
+            .rd_success_btn = Button.init("Success", .{ .kind = .rounded, .variant = .success }),
+            .rd_warning_btn = Button.init("Warning", .{ .kind = .rounded, .variant = .warning }),
+            .rd_danger_btn = Button.init("Danger", .{ .kind = .rounded, .variant = .danger }),
+            .pill_default_btn = Button.init("Default", .{ .kind = .pill, .variant = .default }),
+            .pill_primary_btn = Button.init("Deploy", .{ .kind = .pill, .variant = .primary }),
+            .pill_success_btn = Button.init("Ready", .{ .kind = .pill, .variant = .success }),
+            .pill_danger_btn = Button.init("Abort", .{ .kind = .pill, .variant = .danger }),
+            .ghost_info_btn = Button.init("Learn More", .{ .kind = .ghost, .variant = .primary }),
+            .ghost_cancel_btn = Button.init("Cancel", .{ .kind = .ghost, .variant = .default }),
+            .ghost_disabled_btn = Button.init("Locked", .{ .kind = .ghost, .variant = .default, .disabled = true }),
             .list = List.init(&theme_names, .{
                 .page_size = 8,
                 .prefix_selected = "▸ ",
@@ -1540,14 +1579,37 @@ pub const Model = struct {
         return self.input.focused or self.editor.focused or (self.tabs.active == 4 and self.finder.focused);
     }
 
+    fn galleryButtons(self: *Model) [18]*Button {
+        return .{
+            &self.tx_default_btn,
+            &self.tx_primary_btn,
+            &self.tx_success_btn,
+            &self.tx_warning_btn,
+            &self.tx_danger_btn,
+            &self.tx_disabled_btn,
+            &self.rd_default_btn,
+            &self.rd_primary_btn,
+            &self.rd_success_btn,
+            &self.rd_warning_btn,
+            &self.rd_danger_btn,
+            &self.pill_default_btn,
+            &self.pill_primary_btn,
+            &self.pill_success_btn,
+            &self.pill_danger_btn,
+            &self.ghost_info_btn,
+            &self.ghost_cancel_btn,
+            &self.ghost_disabled_btn,
+        };
+    }
+
     fn syncFocus(self: *Model) void {
         self.input.focused = (self.tabs.active == 0 and self.focus == .input);
-        self.editor.focused = (self.tabs.active == 0 and self.focus == .editor);
+        self.editor.focused = (self.tabs.active == 8 and self.focus == .editor);
         self.boost_btn.focused = (self.tabs.active == 0 and self.focus == .boost_btn);
         self.paste_btn.focused = (self.tabs.active == 0 and self.focus == .paste_btn);
         self.reset_btn.focused = (self.tabs.active == 0 and self.focus == .reset_btn);
         self.modal_btn.focused = (self.tabs.active == 0 and self.focus == .modal_btn);
-        self.vi_btn.focused = (self.tabs.active == 0 and self.focus == .vi_btn);
+        self.vi_btn.focused = (self.tabs.active == 8 and self.focus == .vi_btn);
         self.list.focused = (self.tabs.active == 1);
         self.table.focused = (self.tabs.active == 2);
         self.reader_scroll.focused = (self.tabs.active == 3);
@@ -1576,7 +1638,10 @@ pub const Model = struct {
         self.paste_btn.hovered = hits.contains(&self.paste_btn, x, y);
         self.reset_btn.hovered = hits.contains(&self.reset_btn, x, y);
         self.modal_btn.hovered = hits.contains(&self.modal_btn, x, y);
-        self.vi_btn.hovered = hits.contains(&self.vi_btn, x, y);
+        self.vi_btn.hovered = self.tabs.active == 8 and hits.contains(&self.vi_btn, x, y);
+        for (self.galleryButtons()) |btn| {
+            btn.hovered = self.tabs.active == 0 and !btn.disabled and hits.contains(btn, x, y);
+        }
         self.task_spawn_build_btn.hovered = self.tabs.active == 5 and hits.contains(&self.task_spawn_build_btn, x, y);
         self.task_spawn_sync_btn.hovered = self.tabs.active == 5 and hits.contains(&self.task_spawn_sync_btn, x, y);
         self.task_cancel_one_btn.hovered = self.tabs.active == 5 and hits.contains(&self.task_cancel_one_btn, x, y);
@@ -1584,7 +1649,7 @@ pub const Model = struct {
         self.fx_next_btn.hovered = self.tabs.active == 6 and self.gfx_list.selected == 3 and hits.contains(&self.fx_next_btn, x, y);
         self.fx_replay_btn.hovered = self.tabs.active == 6 and self.gfx_list.selected == 3 and hits.contains(&self.fx_replay_btn, x, y);
         self.fx_ping_btn.hovered = self.tabs.active == 6 and self.gfx_list.selected == 3 and hits.contains(&self.fx_ping_btn, x, y);
-        self.hover_editor_sizer = self.tabs.active == 0 and hits.contains(&self.editor_sizer_hit, x, y);
+        self.hover_editor_sizer = self.tabs.active == 8 and hits.contains(&self.editor_sizer_hit, x, y);
 
         // Themes tab: sizer, list rows, and dynamically reflowed preview buttons
         self.hover_sizer = hits.contains(&self.sizer_hit, x, y);
@@ -1848,6 +1913,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             model.last_mouse = ev;
             const hits = phosphor.hitMap();
 
+            if (ev.kind == .release) {
+                for (model.galleryButtons()) |btn| btn.pressed = false;
+            }
             if (model.dragging_sizer) {
                 if (ev.kind == .release) {
                     model.dragging_sizer = false;
@@ -2068,6 +2136,18 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.focus = .vi_btn;
                     model.syncFocus();
                     return .{ .dispatch = .toggle_vi };
+                } else if (model.tabs.active == 0 and blk_gal: {
+                    for (model.galleryButtons()) |btn| {
+                        if (!btn.disabled and hits.contains(btn, ev.x, ev.y)) {
+                            btn.pressed = true;
+                            model.click_count += 1;
+                            model.last_button_clicked = btn.label;
+                            break :blk_gal true;
+                        }
+                    }
+                    break :blk_gal false;
+                }) {
+                    // Handled by Button Styles Gallery click above
                 } else if (model.tabs.active == 5 and hits.contains(&model.task_spawn_build_btn, ev.x, ev.y)) {
                     model.spawnDemoTask("Zig ReleaseFast ", 24, 90);
                 } else if (model.tabs.active == 5 and hits.contains(&model.task_spawn_sync_btn, ev.x, ev.y)) {
@@ -2202,6 +2282,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         } else if (std.mem.eql(u8, cmd_id, "charts")) {
                             model.tabs.active = 7;
                             model.syncFocus();
+                        } else if (std.mem.eql(u8, cmd_id, "editor")) {
+                            model.tabs.active = 8;
+                            model.syncFocus();
                         } else if (std.mem.eql(u8, cmd_id, "open_modal")) {
                             model.modal_open = true;
                         } else if (std.mem.eql(u8, cmd_id, "cycle_align")) {
@@ -2319,6 +2402,11 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.syncFocus();
                             return .none;
                         },
+                        '9' => {
+                            model.tabs.active = 8;
+                            model.syncFocus();
+                            return .none;
+                        },
                         'm' => {
                             if (model.tabs.active == 6 and model.gfx_list.selected == 1) {
                                 model.three_d.nextTorusDetail();
@@ -2414,20 +2502,21 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
 
             if (key == .tab) {
                 if (model.tabs.active == 0) {
-                    // When inserting text in the multi-line editor, Tab indents; otherwise Tab cycles focus.
-                    if (model.focus == .editor and (!model.editor.vi_enabled or model.editor.vi_mode == .insert)) {
-                        _ = model.editor.handleKey(.tab) catch .none;
-                        return .none;
-                    }
                     model.focus = switch (model.focus) {
                         .boost_btn => .paste_btn,
                         .paste_btn => .reset_btn,
                         .reset_btn => .modal_btn,
                         .modal_btn => .input,
-                        .input => .editor,
-                        .editor => .vi_btn,
-                        .vi_btn => .boost_btn,
+                        else => .boost_btn,
                     };
+                    model.syncFocus();
+                } else if (model.tabs.active == 8) {
+                    // When inserting text in the multi-line editor, Tab indents; otherwise Tab toggles focus.
+                    if (model.focus == .editor and (!model.editor.vi_enabled or model.editor.vi_mode == .insert)) {
+                        _ = model.editor.handleKey(.tab) catch .none;
+                        return .none;
+                    }
+                    model.focus = if (model.focus == .editor) .vi_btn else .editor;
                     model.syncFocus();
                 } else if (model.tabs.active == 4) {
                     model.finder.setFocused(!model.finder.focused);
@@ -2445,20 +2534,24 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                             model.input.clear();
                         }
                     },
+                    .boost_btn => return model.boost_btn.handleKeyEffect(Msg, key, .boost_progress),
+                    .paste_btn => return model.paste_btn.handleKeyEffect(Msg, key, .paste_sample),
+                    .reset_btn => return model.reset_btn.handleKeyEffect(Msg, key, .reset_progress),
+                    .modal_btn => return model.modal_btn.handleKeyEffect(Msg, key, .open_modal),
+                    else => {},
+                },
+                8 => switch (model.focus) {
                     .editor => {
                         const action = model.editor.handleKey(key) catch .none;
                         if (action == .changed) {
                             model.syncEditorSnapshot();
                         } else if (action == .blur) {
-                            model.focus = .boost_btn;
+                            model.focus = .vi_btn;
                             model.syncFocus();
                         }
                     },
-                    .boost_btn => return model.boost_btn.handleKeyEffect(Msg, key, .boost_progress),
-                    .paste_btn => return model.paste_btn.handleKeyEffect(Msg, key, .paste_sample),
-                    .reset_btn => return model.reset_btn.handleKeyEffect(Msg, key, .reset_progress),
-                    .modal_btn => return model.modal_btn.handleKeyEffect(Msg, key, .open_modal),
                     .vi_btn => return model.vi_btn.handleKeyEffect(Msg, key, .toggle_vi),
+                    else => {},
                 },
                 1 => {
                     model.list.setViewportHeight(model.splitInnerHeight());
@@ -2665,7 +2758,8 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         4 => buildFinderTab(model, ui),
         5 => buildProgressTab(model, ui),
         6 => buildGraphicsTab(model, ui),
-        else => buildChartsTab(model, ui),
+        7 => buildChartsTab(model, ui),
+        else => buildEditorTab(model, ui),
     };
 
     const mouse_status = if (model.last_mouse) |m|
@@ -2722,8 +2816,6 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
         ui.widget(&model.reset_btn),
         ui.text("   "),
         ui.widget(&model.modal_btn),
-        ui.text("   "),
-        ui.widget(&model.vi_btn),
     });
     btn_row.sizing.h = .{ .fixed = 1 };
 
@@ -2743,6 +2835,97 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
         std.fmt.allocPrint(ui.ally, "Last submitted: \"{s}\"", .{model.last_submitted.items}) catch ""
     else
         "Last submitted: (none yet — press Enter while editing Quick Input)";
+
+    var textual_row = ui.hbox(.{
+        model.tx_default_btn.node(),
+        ui.text("  "),
+        model.tx_primary_btn.node(),
+        ui.text("  "),
+        model.tx_success_btn.node(),
+        ui.text("  "),
+        model.tx_warning_btn.node(),
+        ui.text("  "),
+        model.tx_danger_btn.node(),
+        ui.text("  "),
+        model.tx_disabled_btn.node(),
+    });
+    textual_row.sizing.h = .{ .fixed = 3 };
+
+    var rounded_row = ui.hbox(.{
+        model.rd_default_btn.node(),
+        ui.text("  "),
+        model.rd_primary_btn.node(),
+        ui.text("  "),
+        model.rd_success_btn.node(),
+        ui.text("  "),
+        model.rd_warning_btn.node(),
+        ui.text("  "),
+        model.rd_danger_btn.node(),
+    });
+    rounded_row.sizing.h = .{ .fixed = 3 };
+
+    var inline_row = ui.hbox(.{
+        model.pill_default_btn.node(),
+        ui.text("  "),
+        model.pill_primary_btn.node(),
+        ui.text("  "),
+        model.pill_success_btn.node(),
+        ui.text("  "),
+        model.pill_danger_btn.node(),
+        ui.text("    "),
+        model.ghost_info_btn.node(),
+        ui.text("  "),
+        model.ghost_cancel_btn.node(),
+        ui.text("  "),
+        model.ghost_disabled_btn.node(),
+    });
+    inline_row.sizing.h = .{ .fixed = 1 };
+
+    const gallery_status = std.fmt.allocPrint(
+        ui.ally,
+        "Last button: {s}  ·  Editor moved to dedicated Tab 9 (press 9)",
+        .{model.last_button_clicked},
+    ) catch "";
+
+    const buttons_gallery = ui.boxSized(
+        ui.vbox(.{
+            ui.text("Textual Beveled (3-row half-block ▀/▄ bevels · tactile press inversion):"),
+            textual_row,
+            ui.text(""),
+            ui.text("Minimalist Rounded (3-row thin ╭─╮ border · transparent background):"),
+            rounded_row,
+            ui.text(""),
+            ui.text("Inline Pills & Ghost Actions (1-row):"),
+            inline_row,
+            ui.text(""),
+            ui.text(gallery_status),
+        }),
+        .{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } },
+        .{
+            .border = .rounded,
+            .title = "Button Styles Gallery (Hover & Click to Test States)",
+            .padding = Padding.xy(1, 2),
+            .style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        },
+    );
+
+    return ui.vbox(.{
+        btn_row,
+        input_node,
+        ui.text(submitted_line),
+        buttons_gallery,
+    });
+}
+
+fn buildEditorTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+
+    var top_row = ui.hbox(.{
+        ui.widget(&model.vi_btn),
+        ui.text("  ·  Drag divider to resize · Tab focus · Hot-reload safe"),
+    });
+    top_row.sizing.h = .{ .fixed = 1 };
 
     const op_str = model.editor.pending_op.label();
     const editor_title = if (model.editor.focused)
@@ -2788,7 +2971,7 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
         .style = sizer_style,
     };
 
-    const pad_h: u16 = @min(model.editor_top_pad, @as(u16, @intCast(@min(model.size.h -| 16, 65535))));
+    const pad_h: u16 = @min(model.editor_top_pad, @as(u16, @intCast(@min(model.size.h -| 12, 65535))));
     var pad_node = LayoutNode{
         .sizing = .{ .w = .{ .grow = .{} }, .h = .{ .fixed = pad_h } },
         .content = .empty,
@@ -2796,9 +2979,7 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
     _ = &pad_node;
 
     return ui.vbox(.{
-        btn_row,
-        input_node,
-        ui.text(submitted_line),
+        top_row,
         pad_node,
         editor_sizer.node(),
         editor_node,
@@ -4151,11 +4332,11 @@ test "widgets_demo: Graphics tab (Fractal Zoomer & 3D Multi-Renderer with swappa
     try std.testing.expectEqual(phosphor.DitherMode.none, t.model.three_d.dither_mode);
 
     try t.sendKey(.{ .char = 's' });
-    try std.testing.expectEqual(phosphor.MeshKind.cube, t.model.three_d.mesh);
+    try std.testing.expectEqual(phosphor.MeshKind.starfighter, t.model.three_d.mesh);
     try t.sendKey(.{ .char = 'd' });
     try std.testing.expectEqual(phosphor.ShadingMode.wireframe, t.model.three_d.shading);
     try t.sendKey(.{ .char = 'e' });
-    try std.testing.expectEqual(phosphor.Encoder.braille, t.model.three_d.encoder);
+    try std.testing.expectEqual(phosphor.Encoder.sextant, t.model.three_d.encoder);
     try t.sendKey(.{ .char = 'b' });
     try std.testing.expect(t.model.three_d.brightness > 0.0);
     try t.sendKey(.{ .char = 'v' });
@@ -4240,13 +4421,16 @@ test "widgets_demo: Charts tab (Live Telemetry Plot, Sparklines & Bars, Heatmap 
     try std.testing.expect(t.model.chart_candle_block);
 }
 
-test "widgets_demo: Tab 1 multi-line TextArea editor with Vi mode & mouse click" {
+test "widgets_demo: Tab 9 dedicated multi-line TextArea editor with Vi mode & mouse click" {
     var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{
         .width = 96,
         .height = 28,
     });
     defer t.deinit();
 
+    // Switch to dedicated Editor tab (9)
+    try t.sendKey(.{ .char = '9' });
+    try std.testing.expectEqual(@as(usize, 8), t.model.tabs.active);
     try std.testing.expect(t.containsText("Vi Mode: ON"));
     try std.testing.expect(t.containsText("Editor [NORMAL]"));
 
@@ -4591,4 +4775,45 @@ test "widgets_demo: CRT/Bloom Post-FX toggles cleanly on 3D Multi-Renderer and P
     try t.sendKey(.{ .char = 'p' });
     try std.testing.expectEqual(phosphor.PostPreset.phosphor_crt, t.model.diode.post_preset);
     try std.testing.expect(t.containsText("Phosphor CRT"));
+}
+
+test "widgets_demo: Tab 1 Button Styles Gallery (Textual, Rounded, Pill, Ghost) & Sextant/Octant encoders" {
+    var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 112, .height = 34 });
+    defer t.deinit();
+
+    try std.testing.expect(t.containsText("Button Styles Gallery"));
+    try std.testing.expect(t.containsText("Textual Beveled"));
+    try std.testing.expect(t.containsText("Minimalist Rounded"));
+
+    // Hover & click a Textual primary button via HitMap -> sets pressed on press, clears on release
+    const pb = t.widgetBounds(&t.model.tx_primary_btn).?;
+    try std.testing.expectEqual(@as(u16, 3), pb.h);
+    try t.sendMouse(.{ .x = pb.x + 2, .y = pb.y + 1, .button = .none, .kind = .move });
+    try std.testing.expect(t.model.tx_primary_btn.hovered);
+    try t.sendMouse(.{ .x = pb.x + 2, .y = pb.y + 1, .button = .left, .kind = .press });
+    try std.testing.expect(t.model.tx_primary_btn.pressed);
+    try std.testing.expectEqualStrings("Primary", t.model.last_button_clicked);
+    try t.sendMouse(.{ .x = pb.x + 2, .y = pb.y + 1, .button = .left, .kind = .release });
+    try std.testing.expect(!t.model.tx_primary_btn.pressed);
+
+    // Click a Minimalist Rounded button via HitMap
+    const rb = t.widgetBounds(&t.model.rd_success_btn).?;
+    try std.testing.expectEqual(@as(u16, 3), rb.h);
+    try t.sendMouse(.{ .x = rb.x + 2, .y = rb.y + 1, .button = .left, .kind = .press });
+    try std.testing.expectEqualStrings("Success", t.model.last_button_clicked);
+
+    // Disabled Textual button ignores clicks
+    const db = t.widgetBounds(&t.model.tx_disabled_btn).?;
+    try t.sendMouse(.{ .x = db.x + 2, .y = db.y + 1, .button = .left, .kind = .press });
+    try std.testing.expectEqualStrings("Success", t.model.last_button_clicked);
+
+    // Verify Sextant and Octant encoders render cleanly on 3D Multi-Renderer
+    try t.sendKey(.{ .char = '7' });
+    t.model.gfx_list.selected = 1;
+    t.model.three_d.encoder = .sextant;
+    try t.render();
+    try std.testing.expect(t.containsText("Sextant"));
+    t.model.three_d.encoder = .octant;
+    try t.render();
+    try std.testing.expect(t.containsText("Octant"));
 }
