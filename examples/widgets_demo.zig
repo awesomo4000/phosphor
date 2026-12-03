@@ -1415,7 +1415,7 @@ pub const Model = struct {
             5 => !self.meters_paused and self.meterSpeedMultiplier() > 0.0,
             6 => switch (self.gfx_list.selected) {
                 0 => self.fractal.auto_zoom or self.fractal.julia_morph or self.fractal.color_cycle,
-                1 => self.three_d.auto_rotate,
+                1 => self.three_d.auto_rotate or self.three_d.surface_fx != .none,
                 2 => self.diode.running,
                 else => self.fx_playing and self.currentFx().isActive(),
             },
@@ -2641,6 +2641,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'k' => model.three_d.adjustDotScale(0.1),
                                 'K' => model.three_d.adjustDotScale(-0.1),
                                 'p' => model.three_d.nextPostPreset(),
+                                'f' => model.three_d.nextSurfaceFx(),
+                                'F' => model.three_d.prevSurfaceFx(),
                                 'r' => model.three_d.reset(),
                                 else => {},
                             }
@@ -3375,9 +3377,10 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
             model.fractal.landmark.name(),
             model.fractal.encoder.name(),
         }) catch "Fractal Zoomer",
-        1 => std.fmt.allocPrint(ui.ally, "3D · {s} ({s} · FX: {s})", .{
+        1 => std.fmt.allocPrint(ui.ally, "3D · {s} ({s} · FX: {s} · Post: {s})", .{
             model.three_d.mesh.name(),
             model.three_d.encoder.name(),
+            model.three_d.surface_fx.name(),
             model.three_d.post_preset.label(),
         }) catch "3D Multi-Renderer",
         2 => std.fmt.allocPrint(ui.ally, "PN Diode Lab ({s} · FX: {s}) · V={d: >5.2}V · I={d: >6.1} mA", .{
@@ -3421,13 +3424,13 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
         1 => blk: {
             const hud_line = std.fmt.allocPrint(
                 ui.ally,
-                "[e] {s: <10} · [s] {s: <10} · [m] {s: <5} · [t] {s: <13} · [p] fx:{s: <12} · [c] {s: <10}",
+                "[e] {s: <10} · [s] {s: <11} · [f] fx:{s: <12} · [p] post:{s: <12} · [m] {s: <5} · [c] {s: <8}",
                 .{
                     model.three_d.encoder.name(),
                     model.three_d.mesh.name(),
-                    model.three_d.torusDetailLabel(),
-                    model.three_d.dither_mode.name(),
+                    model.three_d.surface_fx.name(),
                     model.three_d.post_preset.label(),
+                    model.three_d.torusDetailLabel(),
                     model.three_d.palette.name(),
                 },
             ) catch "";

@@ -16,6 +16,9 @@ const obj_mod = @import("../obj.zig");
 const gradient_mod = @import("../../gradient.zig");
 
 const STARFIGHTER_OBJ_BYTES = @embedFile("../meshes/starfighter.obj");
+const TREFOIL_OBJ_BYTES = @embedFile("../meshes/trefoil.obj");
+const ROCKET_OBJ_BYTES = @embedFile("../meshes/rocket.obj");
+const CRYSTAL_OBJ_BYTES = @embedFile("../meshes/crystal.obj");
 const layout = @import("../../layout.zig");
 const render_commands = @import("../../render_commands.zig");
 
@@ -39,6 +42,9 @@ pub const MeshKind = enum {
     octahedron,
     torus,
     starfighter,
+    trefoil,
+    rocket,
+    crystal,
     custom,
 
     pub fn name(self: MeshKind) []const u8 {
@@ -46,8 +52,11 @@ pub const MeshKind = enum {
             .cube => "Cube",
             .octahedron => "Octahedron",
             .torus => "Torus",
-            .starfighter => "Starfighter (OBJ)",
-            .custom => "Custom (OBJ)",
+            .starfighter => "Starfighter",
+            .trefoil => "Trefoil",
+            .rocket => "Rocket",
+            .crystal => "Crystal",
+            .custom => "Custom OBJ",
         };
     }
 
@@ -56,18 +65,59 @@ pub const MeshKind = enum {
             .cube => .octahedron,
             .octahedron => .torus,
             .torus => .starfighter,
-            .starfighter => .cube,
+            .starfighter => .trefoil,
+            .trefoil => .rocket,
+            .rocket => .crystal,
+            .crystal => .cube,
             .custom => .cube,
         };
     }
 
     pub fn prev(self: MeshKind) MeshKind {
         return switch (self) {
-            .cube => .starfighter,
+            .cube => .crystal,
             .octahedron => .cube,
             .torus => .octahedron,
             .starfighter => .torus,
-            .custom => .starfighter,
+            .trefoil => .starfighter,
+            .rocket => .trefoil,
+            .crystal => .rocket,
+            .custom => .crystal,
+        };
+    }
+};
+
+/// Animated procedural 3D surface & environment effects composable with any mesh/encoder.
+pub const SurfaceFx = enum {
+    none,
+    palette_cycle,
+    fire,
+    water,
+
+    pub fn name(self: SurfaceFx) []const u8 {
+        return switch (self) {
+            .none => "Off",
+            .palette_cycle => "PaletteCycle",
+            .fire => "Fire",
+            .water => "Water",
+        };
+    }
+
+    pub fn next(self: SurfaceFx) SurfaceFx {
+        return switch (self) {
+            .none => .palette_cycle,
+            .palette_cycle => .fire,
+            .fire => .water,
+            .water => .none,
+        };
+    }
+
+    pub fn prev(self: SurfaceFx) SurfaceFx {
+        return switch (self) {
+            .none => .water,
+            .palette_cycle => .none,
+            .fire => .palette_cycle,
+            .water => .fire,
         };
     }
 };
@@ -340,7 +390,7 @@ fn meshData(kind: MeshKind, torus_detail: u8) MeshData {
             .edges = &OCTA_EDGES,
             .bound_radius = OCTA_R,
         },
-        .torus, .starfighter, .custom => switch (@min(torus_detail, TORUS_DETAIL_LEVELS - 1)) {
+        .torus, .starfighter, .trefoil, .rocket, .crystal, .custom => switch (@min(torus_detail, TORUS_DETAIL_LEVELS - 1)) {
             0 => TorusLow.data,
             1 => TorusMed.data,
             2 => TorusSmooth.data,
@@ -440,9 +490,19 @@ pub const ThreeDRenderer = struct {
     post_preset: post_mod.Preset = .none,
     allocator: Allocator,
     starfighter_mesh: ?obj_mod.ObjMesh = null,
+    trefoil_mesh: ?obj_mod.ObjMesh = null,
+    rocket_mesh: ?obj_mod.ObjMesh = null,
+    crystal_mesh: ?obj_mod.ObjMesh = null,
     custom_mesh: ?obj_mod.ObjMesh = null,
     proj_scratch: std.ArrayListUnmanaged(ProjectedVertex) = .empty,
     edge_scratch: std.ArrayListUnmanaged(DepthEdge) = .empty,
+    surface_fx: SurfaceFx = .none,
+    fx_time: f32 = 0.0,
+    fire_heat: std.ArrayListUnmanaged(f32) = .empty,
+    fire_heat_next: std.ArrayListUnmanaged(f32) = .empty,
+    fire_w: u16 = 0,
+    fire_h: u16 = 0,
+    fx_rng: u64 = 0x517cc1b727220a95,
     encoder: Encoder = .quadrant,
     mesh: MeshKind = .torus,
     torus_detail: u8 = 1,
@@ -469,18 +529,40 @@ pub const ThreeDRenderer = struct {
             .post_buffer = post_mod.PostBuffer.init(allocator),
             .allocator = allocator,
             .starfighter_mesh = obj_mod.ObjMesh.parse(allocator, STARFIGHTER_OBJ_BYTES) catch null,
+            .trefoil_mesh = obj_mod.ObjMesh.parse(allocator, TREFOIL_OBJ_BYTES) catch null,
+            .rocket_mesh = obj_mod.ObjMesh.parse(allocator, ROCKET_OBJ_BYTES) catch null,
+            .crystal_mesh = obj_mod.ObjMesh.parse(allocator, CRYSTAL_OBJ_BYTES) catch null,
         };
     }
 
     pub fn deinit(self: *ThreeDRenderer) void {
         if (self.custom_mesh) |*m| m.deinit(self.allocator);
+        if (self.crystal_mesh) |*m| m.deinit(self.allocator);
+        if (self.rocket_mesh) |*m| m.deinit(self.allocator);
+        if (self.trefoil_mesh) |*m| m.deinit(self.allocator);
         if (self.starfighter_mesh) |*m| m.deinit(self.allocator);
+        self.fire_heat.deinit(self.allocator);
+        self.fire_heat_next.deinit(self.allocator);
         self.proj_scratch.deinit(self.allocator);
         self.edge_scratch.deinit(self.allocator);
         self.post_buffer.deinit();
         self.wash.deinit();
         self.surface.deinit();
         self.depth.deinit();
+    }
+
+    pub fn nextSurfaceFx(self: *ThreeDRenderer) void {
+        self.surface_fx = self.surface_fx.next();
+        if (self.surface_fx == .fire) {
+            @memset(self.fire_heat.items, 0.0);
+        }
+    }
+
+    pub fn prevSurfaceFx(self: *ThreeDRenderer) void {
+        self.surface_fx = self.surface_fx.prev();
+        if (self.surface_fx == .fire) {
+            @memset(self.fire_heat.items, 0.0);
+        }
     }
 
     /// Parse and attach any Wavefront `.obj` mesh (e.g. exported from Blender) and switch to `.custom`.
@@ -492,26 +574,22 @@ pub const ThreeDRenderer = struct {
     }
 
     fn resolveMeshData(self: *const ThreeDRenderer) MeshData {
-        switch (self.mesh) {
-            .starfighter => if (self.starfighter_mesh) |*m| {
-                return .{
-                    .verts = @ptrCast(m.verts),
-                    .uvs = m.uvs,
-                    .tris = m.tris,
-                    .edges = m.edges,
-                    .bound_radius = m.bound_radius,
-                };
-            },
-            .custom => if (self.custom_mesh) |*m| {
-                return .{
-                    .verts = @ptrCast(m.verts),
-                    .uvs = m.uvs,
-                    .tris = m.tris,
-                    .edges = m.edges,
-                    .bound_radius = m.bound_radius,
-                };
-            },
-            else => {},
+        const obj_ptr: ?*const obj_mod.ObjMesh = switch (self.mesh) {
+            .starfighter => if (self.starfighter_mesh) |*m| m else null,
+            .trefoil => if (self.trefoil_mesh) |*m| m else null,
+            .rocket => if (self.rocket_mesh) |*m| m else null,
+            .crystal => if (self.crystal_mesh) |*m| m else null,
+            .custom => if (self.custom_mesh) |*m| m else null,
+            else => null,
+        };
+        if (obj_ptr) |m| {
+            return .{
+                .verts = @ptrCast(m.verts),
+                .uvs = m.uvs,
+                .tris = m.tris,
+                .edges = m.edges,
+                .bound_radius = m.bound_radius,
+            };
         }
         return meshData(if (self.mesh == .cube or self.mesh == .octahedron) self.mesh else .torus, self.torus_detail);
     }
@@ -520,13 +598,15 @@ pub const ThreeDRenderer = struct {
         self.post_preset = self.post_preset.next();
     }
 
-    /// Smoothly advance rotation angles when `auto_rotate` is enabled and not dragging.
+    /// Smoothly advance rotation angles when `auto_rotate` is enabled and not dragging,
+    /// and advance `fx_time` for animated `SurfaceFx` (`palette_cycle`, `fire`, `water`).
     pub fn tick(self: *ThreeDRenderer, dt: f32) void {
-        if (!self.auto_rotate or self.dragging) return;
         if (!std.math.isFinite(dt) or dt <= 0.0) return;
-
-        // Clamp large frame spikes to keep animation smooth.
         const step = @min(dt, 0.25);
+        if (self.surface_fx != .none) {
+            self.fx_time += step;
+        }
+        if (!self.auto_rotate or self.dragging) return;
         self.rot_y = wrapAngle(self.rot_y + step * 1.15);
         self.rot_x = wrapAngle(self.rot_x + step * 0.42);
         self.rot_z = wrapAngle(self.rot_z + step * 0.18);
@@ -664,9 +744,10 @@ pub const ThreeDRenderer = struct {
         const phys_h = @as(f32, @floatFromInt(cell_h)) * CELL_ASPECT;
         const min_phys = @min(phys_w, phys_h);
         const half_w = @as(f32, @floatFromInt(px_w)) * 0.5;
-        const half_h = @as(f32, @floatFromInt(px_h)) * 0.5;
+        // In Water Reflection mode, lift the mesh slightly above the reflective water plane
+        const half_h = @as(f32, @floatFromInt(px_h)) * (if (self.surface_fx == .water) @as(f32, 0.37) else @as(f32, 0.5));
 
-        const base_scale = min_phys * 0.44 * self.zoom;
+        const base_scale = min_phys * (if (self.surface_fx == .water) @as(f32, 0.34) else @as(f32, 0.44)) * self.zoom;
         const scale_x = base_scale * @as(f32, @floatFromInt(ppc.x));
         const scale_y = base_scale * (@as(f32, @floatFromInt(ppc.y)) / CELL_ASPECT);
 
@@ -720,8 +801,14 @@ pub const ThreeDRenderer = struct {
                 else
                     std.math.clamp(0.18 + 0.72 * diffuse + 0.10 * spec, 0.0, 1.0);
                 const intensity = std.math.clamp((raw_intensity - 0.5) * self.contrast + 0.5 + self.brightness, 0.0, 1.0);
+                const sample_t = if (self.surface_fx == .palette_cycle) blk_pc: {
+                    const avg_y = (p0.world.y + p1.world.y + p2.world.y) * (1.0 / 3.0);
+                    var cyc = @mod(intensity * 0.65 + self.fx_time * 0.48 + avg_y * 0.24, 1.0);
+                    if (cyc < 0.0) cyc += 1.0;
+                    break :blk_pc cyc;
+                } else intensity;
 
-                const fill_rgb = grad.sample(intensity);
+                const fill_rgb = grad.sample(sample_t);
                 if (self.dither_mode == .none) {
                     const fill_color = rgbToRgba(fill_rgb);
                     self.surface.fillTriangleZ(
@@ -799,6 +886,164 @@ pub const ThreeDRenderer = struct {
                     );
                 }
             },
+        }
+
+        // 3. Animated environmental surface FX (Fire / Water Reflection)
+        switch (self.surface_fx) {
+            .fire => try self.applyFireFx(),
+            .water => self.applyWaterFx(),
+            else => {},
+        }
+    }
+
+    inline fn nextFxRand(self: *ThreeDRenderer) u32 {
+        var x = self.fx_rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.fx_rng = x;
+        return @truncate(x >> 32);
+    }
+
+    fn fireColor(heat: f32) Rgba {
+        const h = std.math.clamp(heat, 0.0, 1.0);
+        if (h < 0.06) return Rgba.transparent;
+        if (h < 0.35) {
+            const t = (h - 0.06) / 0.29;
+            return Rgba.rgb(@intFromFloat(180.0 * t + 35.0), @intFromFloat(25.0 * t), 4);
+        } else if (h < 0.72) {
+            const t = (h - 0.35) / 0.37;
+            return Rgba.rgb(@intFromFloat(215.0 + 40.0 * t), @intFromFloat(25.0 + 165.0 * t), @intFromFloat(4.0 + 16.0 * t));
+        } else {
+            const t = (h - 0.72) / 0.28;
+            return Rgba.rgb(255, @intFromFloat(190.0 + 65.0 * t), @intFromFloat(20.0 + 215.0 * t));
+        }
+    }
+
+    /// Cellular Doom-style fire rising directly off the rendered 3D mesh silhouette!
+    fn applyFireFx(self: *ThreeDRenderer) !void {
+        const w: usize = self.surface.width;
+        const h: usize = self.surface.height;
+        if (w < 3 or h < 3) return;
+        const total = w * h;
+        if (self.fire_w != self.surface.width or self.fire_h != self.surface.height) {
+            try self.fire_heat.resize(self.allocator, total);
+            try self.fire_heat_next.resize(self.allocator, total);
+            @memset(self.fire_heat.items, 0.0);
+            self.fire_w = self.surface.width;
+            self.fire_h = self.surface.height;
+        }
+        const heat = self.fire_heat.items;
+        const next = self.fire_heat_next.items;
+
+        // Seed blazing heat from every opaque pixel of the 3D mesh (hottest on lower half & silhouette)
+        for (0..h) |y| {
+            const row_off = y * w;
+            const y_bias: f32 = 0.72 + 0.28 * (@as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(h)));
+            for (0..w) |x| {
+                const p = self.surface.pixels[row_off + x];
+                if (p.a > 0) {
+                    const jitter = @as(f32, @floatFromInt(self.nextFxRand() & 255)) / 255.0;
+                    const seed_h = std.math.clamp(y_bias * (0.72 + 0.35 * jitter), 0.0, 1.0);
+                    if (seed_h > heat[row_off + x]) heat[row_off + x] = seed_h;
+                }
+            }
+        }
+
+        // Propagate heat upward with turbulent sideways drift & cooling (2 substeps for tall lively flames)
+        for (0..2) |_| {
+            @memset(next, 0.0);
+            for (0..h - 1) |y| {
+                const dst_row = y * w;
+                const src_row = (y + 1) * w;
+                const src_row2 = if (y + 2 < h) (y + 2) * w else src_row;
+                for (0..w) |x| {
+                    const r = self.nextFxRand();
+                    const wind: isize = @as(isize, @intCast(r % 3)) - 1;
+                    const sx: usize = @intCast(std.math.clamp(@as(isize, @intCast(x)) + wind, 0, @as(isize, @intCast(w - 1))));
+                    const xl = if (x > 0) x - 1 else 0;
+                    const xr = if (x + 1 < w) x + 1 else w - 1;
+                    const avg = (heat[src_row + sx] * 2.1 + heat[src_row + xl] + heat[src_row + xr] + heat[src_row2 + sx] * 0.9) * 0.2;
+                    const cool = 0.032 + 0.048 * (@as(f32, @floatFromInt((r >> 8) & 255)) / 255.0);
+                    next[dst_row + x] = @max(0.0, avg - cool);
+                }
+            }
+            @memcpy(heat, next);
+        }
+
+        // Composite glowing flames behind/around the 3D mesh (and add subtle warm rim glow onto dark mesh pixels)
+        for (0..total) |i| {
+            const fh = heat[i];
+            if (fh <= 0.06) continue;
+            const fc = fireColor(fh);
+            const cur = self.surface.pixels[i];
+            if (cur.a == 0) {
+                self.surface.pixels[i] = fc;
+            } else if (fh > 0.45) {
+                // Subtle additive heat bloom on the mesh silhouette
+                const blend: f32 = (fh - 0.45) * 0.35;
+                self.surface.pixels[i] = Rgba.rgb(
+                    @intFromFloat(@min(255.0, @as(f32, @floatFromInt(cur.r)) + @as(f32, @floatFromInt(fc.r)) * blend)),
+                    @intFromFloat(@min(255.0, @as(f32, @floatFromInt(cur.g)) + @as(f32, @floatFromInt(fc.g)) * blend)),
+                    @intFromFloat(@min(255.0, @as(f32, @floatFromInt(cur.b)) + @as(f32, @floatFromInt(fc.b)) * blend)),
+                );
+            }
+        }
+    }
+
+    /// Animated reflective water plane in the lower third with sinusoidal ripples & cyan caustics.
+    fn applyWaterFx(self: *ThreeDRenderer) void {
+        const w: usize = self.surface.width;
+        const h: usize = self.surface.height;
+        if (w < 4 or h < 8) return;
+        const water_y: usize = (h * 64) / 100;
+        const water_h: f32 = @floatFromInt(@max(h - water_y, 1));
+
+        for (water_y..h) |y| {
+            const dy = y - water_y;
+            const fdy: f32 = @floatFromInt(dy);
+            const depth_t = fdy / water_h;
+            const src_y_i: isize = @as(isize, @intCast(water_y)) - @as(isize, @intCast(dy)) - 1;
+            const wave_amp = 1.0 + depth_t * 4.5;
+            const phase = fdy * 0.45 - self.fx_time * 5.2;
+
+            for (0..w) |x| {
+                const fx: f32 = @floatFromInt(x);
+                const ripple = @sin(phase + fx * 0.12) * wave_amp + @cos(fdy * 0.72 + self.fx_time * 3.8 - fx * 0.08) * (wave_amp * 0.35);
+                const sx: usize = @intCast(std.math.clamp(@as(isize, @intCast(x)) + @as(isize, @intFromFloat(@round(ripple))), 0, @as(isize, @intCast(w - 1))));
+
+                // Base deep-water gradient + animated caustic shimmer
+                const caustic = @max(0.0, @sin(fx * 0.22 + self.fx_time * 3.1 + fdy * 0.35) * @cos(fx * 0.17 - self.fx_time * 2.4 - fdy * 0.28));
+                const shimmer = caustic * caustic * (1.0 - depth_t * 0.55);
+                var r: f32 = 6.0 + 18.0 * shimmer;
+                var g: f32 = 24.0 + 52.0 * shimmer + (1.0 - depth_t) * 16.0;
+                var b: f32 = 42.0 + 78.0 * shimmer + (1.0 - depth_t) * 28.0;
+
+                // Horizon waterline sparkle on top row
+                if (dy == 0) {
+                    const hl = 0.4 + 0.6 * (0.5 + 0.5 * @sin(fx * 0.28 + self.fx_time * 4.0));
+                    r += 45.0 * hl;
+                    g += 110.0 * hl;
+                    b += 135.0 * hl;
+                }
+
+                // Reflected 3D mesh pixel from above the waterline
+                if (src_y_i >= 0 and src_y_i < @as(isize, @intCast(water_y))) {
+                    const ref = self.surface.pixels[@as(usize, @intCast(src_y_i)) * w + sx];
+                    if (ref.a > 0) {
+                        const atten = (0.72 - 0.42 * depth_t);
+                        r = r * 0.38 + @as(f32, @floatFromInt(ref.r)) * atten * 0.78;
+                        g = g * 0.38 + @as(f32, @floatFromInt(ref.g)) * atten * 0.94;
+                        b = b * 0.38 + @as(f32, @floatFromInt(ref.b)) * atten * 1.05;
+                    }
+                }
+
+                self.surface.pixels[y * w + x] = Rgba.rgb(
+                    @intFromFloat(std.math.clamp(r, 0.0, 255.0)),
+                    @intFromFloat(std.math.clamp(g, 0.0, 255.0)),
+                    @intFromFloat(std.math.clamp(b, 0.0, 255.0)),
+                );
+            }
         }
     }
 
@@ -1028,9 +1273,15 @@ test "ThreeDRenderer defaults, cycling helpers, tick, orbitBy, and reset" {
     try std.testing.expect(!r.auto_rotate);
     try std.testing.expect(!r.dragging);
 
-    // Mesh cycling: torus -> starfighter -> cube -> octahedron -> torus
+    // Mesh cycling: torus -> starfighter -> trefoil -> rocket -> crystal -> cube -> octahedron -> torus
     r.nextMesh();
     try std.testing.expectEqual(MeshKind.starfighter, r.mesh);
+    r.nextMesh();
+    try std.testing.expectEqual(MeshKind.trefoil, r.mesh);
+    r.nextMesh();
+    try std.testing.expectEqual(MeshKind.rocket, r.mesh);
+    r.nextMesh();
+    try std.testing.expectEqual(MeshKind.crystal, r.mesh);
     r.nextMesh();
     try std.testing.expectEqual(MeshKind.cube, r.mesh);
     r.nextMesh();
@@ -1038,9 +1289,23 @@ test "ThreeDRenderer defaults, cycling helpers, tick, orbitBy, and reset" {
     r.prevMesh();
     try std.testing.expectEqual(MeshKind.cube, r.mesh);
     r.prevMesh();
+    try std.testing.expectEqual(MeshKind.crystal, r.mesh);
+    r.prevMesh();
+    try std.testing.expectEqual(MeshKind.rocket, r.mesh);
+    r.prevMesh();
+    try std.testing.expectEqual(MeshKind.trefoil, r.mesh);
+    r.prevMesh();
     try std.testing.expectEqual(MeshKind.starfighter, r.mesh);
     r.prevMesh();
     try std.testing.expectEqual(MeshKind.torus, r.mesh);
+
+    // SurfaceFx cycling + zero-leak rendering across Fire, Water, PaletteCycle
+    for ([_]SurfaceFx{ .palette_cycle, .fire, .water, .none }) |fx| {
+        r.nextSurfaceFx();
+        try std.testing.expectEqual(fx, r.surface_fx);
+        r.tick(0.05);
+        try r.renderToSurface(24, 12);
+    }
 
     // Encoder cycling
     r.nextEncoder();
