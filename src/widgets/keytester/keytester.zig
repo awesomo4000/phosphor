@@ -115,6 +115,9 @@ pub const KeyTester = struct {
                 .shift_tab => (std.fmt.bufPrint(&self.display_buf, " {s}  0x1B5B5A ", .{tag}) catch @as([]u8, &self.display_buf)).len,
                 .shift_enter => (std.fmt.bufPrint(&self.display_buf, " {s}  0x1B5B32376D ", .{tag}) catch @as([]u8, &self.display_buf)).len,
                 .alt_enter => (std.fmt.bufPrint(&self.display_buf, " {s}  0x1B0D ", .{tag}) catch @as([]u8, &self.display_buf)).len,
+                // Bracketed paste delimiters
+                .paste_start => (std.fmt.bufPrint(&self.display_buf, " {s}  ESC[200~ ", .{tag}) catch @as([]u8, &self.display_buf)).len,
+                .paste_end => (std.fmt.bufPrint(&self.display_buf, " {s}  ESC[201~ ", .{tag}) catch @as([]u8, &self.display_buf)).len,
                 // Fallback for unknown - show the raw byte
                 .unknown => |b| (std.fmt.bufPrint(&self.display_buf, " {s}  0x{X:0>2} ", .{ tag, b }) catch @as([]u8, &self.display_buf)).len,
             };

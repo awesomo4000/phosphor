@@ -112,6 +112,8 @@ pub const HostKeyTag = enum(u8) {
     shift_enter,
     shift_tab,
     unknown,
+    paste_start,
+    paste_end,
 };
 
 /// C-ABI input/system event — also directly recordable for Stage 3 Time-Travel Debugging.
@@ -200,6 +202,8 @@ pub const HostEvent = extern struct {
             .alt_enter => ev.key_tag = .alt_enter,
             .shift_enter => ev.key_tag = .shift_enter,
             .shift_tab => ev.key_tag = .shift_tab,
+            .paste_start => ev.key_tag = .paste_start,
+            .paste_end => ev.key_tag = .paste_end,
         }
         return ev;
     }
@@ -259,6 +263,8 @@ pub const HostEvent = extern struct {
             .alt_enter => .alt_enter,
             .shift_enter => .shift_enter,
             .shift_tab => .shift_tab,
+            .paste_start => .paste_start,
+            .paste_end => .paste_end,
         };
     }
 

@@ -14,6 +14,10 @@ pub const EXIT_ALT_SCREEN = "\x1b[?1049l";
 pub const DEVICE_STATUS_REPORT = "\x1b[5n"; // Terminal responds with \x1b[0n
 pub const ENABLE_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 pub const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+pub const ENABLE_BRACKETED_PASTE = "\x1b[?2004h";
+pub const DISABLE_BRACKETED_PASTE = "\x1b[?2004l";
+pub const PASTE_START = "\x1b[200~";
+pub const PASTE_END = "\x1b[201~";
 
 pub const TerminalInfo = struct {
     fd: i32,
@@ -123,6 +127,7 @@ pub fn enterRawMode(io: Io, fd: i32) !void {
     // All terminal setup sequences combined into ONE atomic write
     // This prevents race conditions with concurrent input thread polling
     const setup_sequence = ENTER_ALT_SCREEN // Enter alternate screen buffer
+    ++ ENABLE_BRACKETED_PASTE // Enable bracketed paste mode (?2004h)
     ++ "\x1b[?7l" // Disable auto-wrap mode (DECAWM)
     ++ HIDE_CURSOR // Hide cursor during rendering
     ++ CLEAR_SCREEN // Clear screen
@@ -138,7 +143,10 @@ pub fn exitRawMode(io: Io, fd: i32) !void {
     }
 
     // Thorough cleanup sequence to ensure terminal is in good state:
-    // 0. Disable SGR 1006 mouse tracking so terminal never emits mouse garbage on exit
+    // 0a. Disable bracketed paste mode (?2004l) so terminal never wraps future shell pastes
+    writeAll(io, fd, DISABLE_BRACKETED_PASTE) catch {};
+
+    // 0b. Disable SGR 1006 mouse tracking so terminal never emits mouse garbage on exit
     writeAll(io, fd, DISABLE_MOUSE) catch {};
 
     // 1. Reset all attributes (colors, bold, etc.)
@@ -174,6 +182,18 @@ pub fn enableMouse(io: Io, fd: i32) !void {
 pub fn disableMouse(io: Io, fd: i32) !void {
     if (system == .windows) return;
     try writeAll(io, fd, DISABLE_MOUSE);
+}
+
+/// Enable DECSET 2004 bracketed paste mode (`\x1b[?2004h`)
+pub fn enableBracketedPaste(io: Io, fd: i32) !void {
+    if (system == .windows) return;
+    try writeAll(io, fd, ENABLE_BRACKETED_PASTE);
+}
+
+/// Disable DECSET 2004 bracketed paste mode (`\x1b[?2004l`)
+pub fn disableBracketedPaste(io: Io, fd: i32) !void {
+    if (system == .windows) return;
+    try writeAll(io, fd, DISABLE_BRACKETED_PASTE);
 }
 
 pub fn clearScreen(io: Io, fd: i32) !void {
@@ -347,6 +367,10 @@ pub const Key = union(enum) {
     // Shift combinations
     shift_enter,
     shift_tab,
+
+    // Bracketed paste delimiters (ESC[200~ / ESC[201~)
+    paste_start,
+    paste_end,
 
     unknown: u8, // Stores the first byte of unrecognized input
 };
@@ -789,9 +813,14 @@ fn parseCSISequence(seq: []const u8) Key {
             21 => .{ .f = 10 },
             23 => .{ .f = 11 },
             24 => .{ .f = 12 },
+            200 => .paste_start,
+            201 => .paste_end,
             else => .{ .unknown = seq[0] },
         };
     }
+
+    // Kitty / CSI-u Shift+Enter: ESC [ 13 ; 2 u
+    if (std.mem.eql(u8, seq, "13;2u")) return .shift_enter;
 
     return .{ .unknown = seq[0] };
 }
@@ -819,7 +848,7 @@ fn handleSigusr1(_: std.posix.SIG) callconv(.c) void {
 fn handleCleanupSignal(sig: std.posix.SIG) callconv(.c) void {
     if (terminal_fd) |fd| {
         // Restore terminal state (signal-safe writes only)
-        const restore = DISABLE_MOUSE ++ "\x1b[?2026l" ++ EXIT_ALT_SCREEN ++ SHOW_CURSOR ++ RESET_ALL;
+        const restore = DISABLE_BRACKETED_PASTE ++ DISABLE_MOUSE ++ "\x1b[?2026l" ++ EXIT_ALT_SCREEN ++ SHOW_CURSOR ++ RESET_ALL;
         _ = std.posix.system.write(fd, restore, restore.len);
         if (original_termios) |tios| {
             _ = std.posix.tcsetattr(fd, .FLUSH, tios) catch {};
@@ -978,6 +1007,208 @@ pub fn pollInput(fd: i32, timeout_ms: i32) !PollResult {
 pub fn wakeReader(io: Io, fd: i32) void {
     writeAll(io, fd, DEVICE_STATUS_REPORT) catch {};
 }
+
+// ============================================================================
+// Bracketed Paste Stream Buffer
+// ============================================================================
+
+/// Streaming bracketed-paste (`ESC[200~...ESC[201~`) demultiplexer.
+///
+/// Splits an arbitrary terminal byte stream (including 1-byte partial chunks,
+/// multi-KB pastes, `\r\n`, embedded `\x1b`, UTF-8, and unterminated `ESC[200~`)
+/// into `.normal` slices and completed `.paste` payloads without panicking or leaking.
+pub const PasteBuffer = struct {
+    allocator: std.mem.Allocator,
+    state: State = .idle,
+    pending: [PASTE_START.len]u8 = undefined,
+    pending_len: usize = 0,
+    flush_buf: [PASTE_START.len]u8 = undefined,
+    buf: std.ArrayListUnmanaged(u8) = .empty,
+    /// Upper bound on buffered paste bytes (excess bytes are discarded cleanly
+    /// while still scanning for `ESC[201~`).
+    max_bytes: usize = 4 * 1024 * 1024,
+
+    pub const State = enum {
+        idle,
+        pasting,
+    };
+
+    pub const Chunk = union(enum) {
+        /// Bytes outside a bracketed paste sequence.
+        normal: []const u8,
+        /// Completed payload between `ESC[200~` and `ESC[201~`.
+        paste: []const u8,
+    };
+
+    pub const StepResult = struct {
+        chunk: Chunk,
+        bytes_consumed: usize,
+    };
+
+    pub fn init(allocator: std.mem.Allocator) PasteBuffer {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *PasteBuffer) void {
+        self.buf.deinit(self.allocator);
+        self.state = .idle;
+        self.pending_len = 0;
+    }
+
+    pub fn isPasting(self: *const PasteBuffer) bool {
+        return self.state == .pasting;
+    }
+
+    pub fn reset(self: *PasteBuffer) void {
+        self.state = .idle;
+        self.pending_len = 0;
+        self.buf.clearRetainingCapacity();
+    }
+
+    pub fn currentPaste(self: *const PasteBuffer) []const u8 {
+        return self.buf.items;
+    }
+
+    fn appendPasteBytes(self: *PasteBuffer, slice: []const u8) !void {
+        if (self.buf.items.len >= self.max_bytes) return;
+        const avail = self.max_bytes - self.buf.items.len;
+        const to_copy = @min(slice.len, avail);
+        if (to_copy > 0) {
+            try self.buf.appendSlice(self.allocator, slice[0..to_copy]);
+        }
+    }
+
+    /// Consume bytes from `input` and emit the next `.normal` or `.paste` chunk.
+    ///
+    /// Returns `null` once all bytes in `input` have been consumed into internal
+    /// state (waiting for more bytes of a partial delimiter or an in-progress paste).
+    pub fn feedStep(self: *PasteBuffer, input: []const u8) !?StepResult {
+        if (input.len == 0) return null;
+
+        var i: usize = 0;
+        while (i < input.len) {
+            switch (self.state) {
+                .idle => {
+                    if (self.pending_len > 0) {
+                        const b = input[i];
+                        if (b == PASTE_START[self.pending_len]) {
+                            self.pending[self.pending_len] = b;
+                            self.pending_len += 1;
+                            i += 1;
+                            if (self.pending_len == PASTE_START.len) {
+                                self.pending_len = 0;
+                                self.state = .pasting;
+                                self.buf.clearRetainingCapacity();
+                            }
+                        } else {
+                            // Mismatch: flush pending as .normal without consuming input[i]
+                            // (input[i] may itself be 0x1b starting a new PASTE_START).
+                            const n = self.pending_len;
+                            @memcpy(self.flush_buf[0..n], self.pending[0..n]);
+                            self.pending_len = 0;
+                            return .{
+                                .chunk = .{ .normal = self.flush_buf[0..n] },
+                                .bytes_consumed = i,
+                            };
+                        }
+                    } else {
+                        if (std.mem.indexOfScalarPos(u8, input, i, 0x1b)) |esc_idx| {
+                            if (esc_idx > i) {
+                                return .{
+                                    .chunk = .{ .normal = input[i..esc_idx] },
+                                    .bytes_consumed = esc_idx,
+                                };
+                            }
+                            if (input.len - i >= PASTE_START.len and
+                                std.mem.eql(u8, input[i .. i + PASTE_START.len], PASTE_START))
+                            {
+                                i += PASTE_START.len;
+                                self.state = .pasting;
+                                self.buf.clearRetainingCapacity();
+                                continue;
+                            }
+                            self.pending[0] = 0x1b;
+                            self.pending_len = 1;
+                            i += 1;
+                        } else {
+                            return .{
+                                .chunk = .{ .normal = input[i..] },
+                                .bytes_consumed = input.len,
+                            };
+                        }
+                    }
+                },
+                .pasting => {
+                    if (self.pending_len > 0) {
+                        const b = input[i];
+                        if (b == PASTE_END[self.pending_len]) {
+                            self.pending[self.pending_len] = b;
+                            self.pending_len += 1;
+                            i += 1;
+                            if (self.pending_len == PASTE_END.len) {
+                                self.pending_len = 0;
+                                self.state = .idle;
+                                return .{
+                                    .chunk = .{ .paste = self.buf.items },
+                                    .bytes_consumed = i,
+                                };
+                            }
+                        } else {
+                            try self.appendPasteBytes(self.pending[0..self.pending_len]);
+                            self.pending_len = 0;
+                            // Re-examine input[i] (may be 0x1b starting PASTE_END).
+                        }
+                    } else {
+                        if (std.mem.indexOfScalarPos(u8, input, i, 0x1b)) |esc_idx| {
+                            if (esc_idx > i) {
+                                try self.appendPasteBytes(input[i..esc_idx]);
+                                i = esc_idx;
+                            }
+                            if (input.len - i >= PASTE_END.len and
+                                std.mem.eql(u8, input[i .. i + PASTE_END.len], PASTE_END))
+                            {
+                                i += PASTE_END.len;
+                                self.state = .idle;
+                                return .{
+                                    .chunk = .{ .paste = self.buf.items },
+                                    .bytes_consumed = i,
+                                };
+                            }
+                            self.pending[0] = 0x1b;
+                            self.pending_len = 1;
+                            i += 1;
+                        } else {
+                            try self.appendPasteBytes(input[i..]);
+                            return null;
+                        }
+                    }
+                },
+            }
+        }
+
+        return null;
+    }
+
+    /// Flush any buffered state on EOF or timeout (e.g., an unterminated `ESC[200~`
+    /// paste or a lone trailing `\x1b` prefix).
+    pub fn flush(self: *PasteBuffer) !?Chunk {
+        if (self.state == .pasting) {
+            if (self.pending_len > 0) {
+                try self.appendPasteBytes(self.pending[0..self.pending_len]);
+                self.pending_len = 0;
+            }
+            self.state = .idle;
+            return .{ .paste = self.buf.items };
+        }
+        if (self.pending_len > 0) {
+            const n = self.pending_len;
+            @memcpy(self.flush_buf[0..n], self.pending[0..n]);
+            self.pending_len = 0;
+            return .{ .normal = self.flush_buf[0..n] };
+        }
+        return null;
+    }
+};
 
 // ============================================================================
 // Unit Tests
@@ -1238,4 +1469,157 @@ test "parseKeyFromBytes: Ctrl+P and Shift+Tab" {
     const wr = parseMouseSgr("\x1b[<67;10;5M").?;
     try testing.expectEqual(MouseButton.wheel_right, wr.mouse.button);
     try testing.expectEqual(MouseKind.scroll, wr.mouse.kind);
+}
+
+test "bracketed paste escape sequences and Key parsing" {
+    const testing = std.testing;
+
+    try testing.expectEqualStrings("\x1b[?2004h", ENABLE_BRACKETED_PASTE);
+    try testing.expectEqualStrings("\x1b[?2004l", DISABLE_BRACKETED_PASTE);
+    try testing.expectEqualStrings("\x1b[200~", PASTE_START);
+    try testing.expectEqualStrings("\x1b[201~", PASTE_END);
+
+    const start_key = parseKeyFromBytes(PASTE_START).?;
+    try testing.expectEqual(Key.paste_start, start_key.key);
+    try testing.expectEqual(@as(usize, 6), start_key.bytes_consumed);
+
+    const end_key = parseKeyFromBytes(PASTE_END).?;
+    try testing.expectEqual(Key.paste_end, end_key.key);
+    try testing.expectEqual(@as(usize, 6), end_key.bytes_consumed);
+
+    // Mixed stream through parseInputFromBytes
+    const stream = "\x1b[200~a\r\x1b[201~b";
+    var offset: usize = 0;
+    const e0 = parseInputFromBytes(stream[offset..]).?;
+    offset += e0.bytes_consumed;
+    try testing.expectEqual(InputEvent{ .key = .paste_start }, e0.event);
+
+    const e1 = parseInputFromBytes(stream[offset..]).?;
+    offset += e1.bytes_consumed;
+    try testing.expectEqual(InputEvent{ .key = .{ .char = 'a' } }, e1.event);
+
+    const e2 = parseInputFromBytes(stream[offset..]).?;
+    offset += e2.bytes_consumed;
+    try testing.expectEqual(InputEvent{ .key = .enter }, e2.event);
+
+    const e3 = parseInputFromBytes(stream[offset..]).?;
+    offset += e3.bytes_consumed;
+    try testing.expectEqual(InputEvent{ .key = .paste_end }, e3.event);
+
+    const e4 = parseInputFromBytes(stream[offset..]).?;
+    offset += e4.bytes_consumed;
+    try testing.expectEqual(InputEvent{ .key = .{ .char = 'b' } }, e4.event);
+    try testing.expectEqual(stream.len, offset);
+}
+
+test "PasteBuffer: single-chunk, partial 1-byte chunks, CRLF, embedded ESC, UTF-8" {
+    const testing = std.testing;
+
+    var pb = PasteBuffer.init(testing.allocator);
+    defer pb.deinit();
+
+    const payload = "line1\r\nline2\r\x1b[31mred\x1b[0m \x1b[20not-end 日本語 🚀";
+    const full = "pre" ++ PASTE_START ++ payload ++ PASTE_END ++ "post";
+
+    // 1. Single-chunk feed
+    var normal_out: std.ArrayListUnmanaged(u8) = .empty;
+    defer normal_out.deinit(testing.allocator);
+    var paste_out: std.ArrayListUnmanaged(u8) = .empty;
+    defer paste_out.deinit(testing.allocator);
+
+    var off: usize = 0;
+    while (off < full.len) {
+        const step = (try pb.feedStep(full[off..])) orelse break;
+        off += step.bytes_consumed;
+        switch (step.chunk) {
+            .normal => |s| try normal_out.appendSlice(testing.allocator, s),
+            .paste => |s| try paste_out.appendSlice(testing.allocator, s),
+        }
+    }
+    try testing.expect(!pb.isPasting());
+    try testing.expectEqualStrings("prepost", normal_out.items);
+    try testing.expectEqualStrings(payload, paste_out.items);
+
+    // 2. Byte-by-byte partial chunk feed (splits ESC[200~, ESC[201~, UTF-8, embedded ESC)
+    normal_out.clearRetainingCapacity();
+    paste_out.clearRetainingCapacity();
+    for (full) |byte| {
+        const one = [_]u8{byte};
+        var o: usize = 0;
+        while (o < one.len) {
+            const step = (try pb.feedStep(one[o..])) orelse break;
+            o += step.bytes_consumed;
+            switch (step.chunk) {
+                .normal => |s| try normal_out.appendSlice(testing.allocator, s),
+                .paste => |s| try paste_out.appendSlice(testing.allocator, s),
+            }
+        }
+    }
+    try testing.expect(!pb.isPasting());
+    try testing.expectEqualStrings("prepost", normal_out.items);
+    try testing.expectEqualStrings(payload, paste_out.items);
+}
+
+test "PasteBuffer: multi-KB paste, false-alarm ESC sequences, and unterminated paste" {
+    const testing = std.testing;
+
+    var pb = PasteBuffer.init(testing.allocator);
+    defer pb.deinit();
+
+    // Multi-KB paste (16 KiB)
+    const big = try testing.allocator.alloc(u8, 16 * 1024);
+    defer testing.allocator.free(big);
+    for (big, 0..) |*b, idx| {
+        b.* = if (idx % 64 == 63) '\n' else @as(u8, 'a' + @as(u8, @intCast(idx % 26)));
+    }
+
+    var stream: std.ArrayListUnmanaged(u8) = .empty;
+    defer stream.deinit(testing.allocator);
+    try stream.appendSlice(testing.allocator, "\x1b[A"); // normal arrow key (false-alarm ESC)
+    try stream.appendSlice(testing.allocator, PASTE_START);
+    try stream.appendSlice(testing.allocator, big);
+    try stream.appendSlice(testing.allocator, PASTE_END);
+
+    var normal_out: std.ArrayListUnmanaged(u8) = .empty;
+    defer normal_out.deinit(testing.allocator);
+    var got_paste: bool = false;
+
+    // Feed in uneven 97-byte chunks
+    var pos: usize = 0;
+    while (pos < stream.items.len) {
+        const end = @min(pos + 97, stream.items.len);
+        const chunk = stream.items[pos..end];
+        pos = end;
+
+        var o: usize = 0;
+        while (o < chunk.len) {
+            const step = (try pb.feedStep(chunk[o..])) orelse break;
+            o += step.bytes_consumed;
+            switch (step.chunk) {
+                .normal => |s| try normal_out.appendSlice(testing.allocator, s),
+                .paste => |s| {
+                    try testing.expectEqualStrings(big, s);
+                    got_paste = true;
+                },
+            }
+        }
+    }
+    try testing.expect(got_paste);
+    try testing.expectEqualStrings("\x1b[A", normal_out.items);
+
+    // Unterminated ESC[200~ followed by flush()
+    const unterminated = PASTE_START ++ "partial payload\x1b[20";
+    try testing.expectEqual(@as(?PasteBuffer.StepResult, null), try pb.feedStep(unterminated));
+    try testing.expect(pb.isPasting());
+    const flushed = (try pb.flush()).?;
+    try testing.expect(!pb.isPasting());
+    try testing.expectEqualStrings("partial payload\x1b[20", flushed.paste);
+
+    // Unterminated ESC[200~ dropped at deinit() without flush() -> zero leaks
+    var pb2 = PasteBuffer.init(testing.allocator);
+    defer pb2.deinit();
+    pb2.max_bytes = 32;
+    try testing.expectEqual(@as(?PasteBuffer.StepResult, null), try pb2.feedStep(PASTE_START ++ "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    try testing.expect(pb2.isPasting());
+    try testing.expectEqual(@as(usize, 32), pb2.currentPaste().len);
 }
