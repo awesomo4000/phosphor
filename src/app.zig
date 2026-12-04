@@ -5,6 +5,7 @@ const thermite = @import("thermite");
 
 const layout_mod = @import("layout.zig");
 const hit_test = @import("hit_test.zig");
+const text_selection_mod = @import("text_selection.zig");
 const live_reload = @import("live_reload.zig");
 const effect_mod = @import("effect.zig");
 const subs_mod = @import("subs.zig");
@@ -53,6 +54,8 @@ pub const RunOptions = struct {
     backend: Backend = .simple,
     /// Target frames per second. 0 = auto-pace (60 fps inside tmux/screen/zellij, 120 fps on native terminals)
     target_fps: u32 = 0,
+    /// Built-in mouse click-drag (and Shift/Alt+Drag) text selection with automatic OSC 52 clipboard copy on release.
+    enable_text_selection: bool = true,
 };
 
 /// Resolve effective FPS cap when `target_fps == 0` (auto-pace to avoid PTY buffer flooding).
@@ -710,6 +713,8 @@ pub fn App(comptime Module: type) type {
             var demux = InputDemux.init(allocator);
             defer demux.deinit();
 
+            var selection: text_selection_mod.TextSelection = .{};
+
             // Event loop
             while (true) {
                 effects.clearRetainingCapacity();
@@ -880,6 +885,9 @@ pub fn App(comptime Module: type) type {
                     saved_positions.appendSlice(allocator, render_result.widget_positions) catch {};
                     hit_test.setCurrentPositions(saved_positions.items);
                     executeDrawCommands(renderer, render_result.commands);
+                    if (options.enable_text_selection) {
+                        selection.applyHighlight(renderer.back_plane);
+                    }
 
                     // Skip output if terminal size changed during layout/drawing
                     // Query actual size right before output to catch late resizes
@@ -919,6 +927,8 @@ pub fn App(comptime Module: type) type {
 
             var demux = InputDemux.init(allocator);
             defer demux.deinit();
+
+            var selection: text_selection_mod.TextSelection = .{};
 
             // Track dynamic SGR 1006 mouse mode state
             var mouse_enabled = false;
@@ -1015,17 +1025,43 @@ pub fn App(comptime Module: type) type {
                     allocator: Allocator,
                     subs: Subs(Msg),
                     effects: *std.ArrayList(Effect(Msg)),
+                    selection: *text_selection_mod.TextSelection,
+                    enable_selection: bool,
+                    renderer: *thermite.Renderer,
+                    io: Io,
                     pending_motion: ?thermite.MouseEvent = null,
                     scroll_net: i32 = 0,
                     last_scroll_ev: ?thermite.MouseEvent = null,
                     dispatched_any: bool = false,
 
+                    fn copySelection(self: *@This()) void {
+                        const text = self.selection.extractTextAlloc(self.renderer.front_plane, self.allocator) catch return;
+                        defer self.allocator.free(text);
+                        if (text.len > 0) {
+                            thermite.terminal.copyToClipboard(self.io, self.renderer.ttyfd, self.allocator, text) catch {};
+                            self.selection.triggerCopyShimmer(text.len);
+                        }
+                    }
+
+                    fn deliverMouse(self: *@This(), m: thermite.MouseEvent) void {
+                        if (self.enable_selection) {
+                            const before = self.selection.onMouseBeforeApp(m);
+                            if (before.copy_ready) self.copySelection();
+                            if (before.consumed) return;
+                        }
+                        if (self.subs.mouse) |wrap_mouse| {
+                            self.effects.append(self.allocator, Module.update(self.model, wrap_mouse(m), self.allocator)) catch {};
+                        }
+                        if (self.enable_selection) {
+                            const after = self.selection.onMouseAfterApp(m);
+                            if (after.copy_ready) self.copySelection();
+                        }
+                    }
+
                     fn flushMotion(self: *@This()) void {
                         if (self.pending_motion) |m| {
                             self.pending_motion = null;
-                            if (self.subs.mouse) |wrap_mouse| {
-                                self.effects.append(self.allocator, Module.update(self.model, wrap_mouse(m), self.allocator)) catch {};
-                            }
+                            self.deliverMouse(m);
                         }
                     }
 
@@ -1052,18 +1088,22 @@ pub fn App(comptime Module: type) type {
                                     return;
                                 }
                                 self.flushMotion();
-                                if (self.subs.mouse) |wrap_mouse| {
-                                    self.effects.append(self.allocator, Module.update(self.model, wrap_mouse(mouse_ev), self.allocator)) catch {};
-                                }
+                                self.deliverMouse(mouse_ev);
                             },
                             .key => |key| {
                                 self.flushMotion();
+                                if (self.enable_selection) {
+                                    _ = self.selection.clear();
+                                }
                                 if (self.subs.keyboard) |wrap_key| {
                                     self.effects.append(self.allocator, Module.update(self.model, wrap_key(key), self.allocator)) catch {};
                                 }
                             },
                             .paste => |payload| {
                                 self.flushMotion();
+                                if (self.enable_selection) {
+                                    _ = self.selection.clear();
+                                }
                                 if (self.subs.paste) |wrap_paste| {
                                     self.effects.append(self.allocator, Module.update(self.model, wrap_paste(payload), self.allocator)) catch {};
                                 }
@@ -1075,6 +1115,10 @@ pub fn App(comptime Module: type) type {
                     .allocator = allocator,
                     .subs = subs,
                     .effects = &effects,
+                    .selection = &selection,
+                    .enable_selection = options.enable_text_selection,
+                    .renderer = renderer,
+                    .io = io,
                 };
 
                 if (raw_bytes.len > 0) {
@@ -1141,7 +1185,10 @@ pub fn App(comptime Module: type) type {
                 const dt: f32 = @floatCast(@as(f64, @floatFromInt(now_ns - last_frame_ns)) / 1_000_000_000.0);
                 last_frame_ns = now_ns;
 
-                // 3. Collect effect from tick if animating
+                // 3. Advance Copy Shimmer FX & collect effect from tick if animating
+                if (options.enable_text_selection and selection.tick(dt)) {
+                    needs_render = true;
+                }
                 if (subs.animation_frame) |wrap_tick| {
                     effects.append(allocator, Module.update(model, wrap_tick(dt), allocator)) catch {};
                     needs_render = true;
@@ -1193,6 +1240,9 @@ pub fn App(comptime Module: type) type {
                     saved_positions.appendSlice(allocator, render_result.widget_positions) catch {};
                     hit_test.setCurrentPositions(saved_positions.items);
                     executeDrawCommands(renderer, render_result.commands);
+                    if (options.enable_text_selection) {
+                        selection.applyHighlight(renderer.back_plane);
+                    }
 
                     // Skip output if terminal size changed during layout/drawing
                     if (thermite.terminal.getCurrentSize(renderer.ttyfd)) |current| {
@@ -1206,7 +1256,7 @@ pub fn App(comptime Module: type) type {
                 }
 
                 // Frame pacing (hybrid precision pacer: 60fps in tmux/mux, 120fps native, or explicit target_fps)
-                const is_animating = Module.subs(model).animation_frame != null;
+                const is_animating = Module.subs(model).animation_frame != null or (options.enable_text_selection and selection.isAnimating());
                 if (is_animating) {
                     paceFrame(io, now_ns, effectiveTargetFps(options.target_fps, renderer.caps.is_multiplexer));
                 } else {

@@ -34,6 +34,7 @@ pub const log_view = @import("log_view.zig");
 pub const status_bar = @import("status_bar.zig");
 pub const popup_menu = @import("popup_menu.zig");
 pub const prompt_input = @import("prompt_input.zig");
+pub const step_list = @import("step_list.zig");
 
 pub const Separator = separator.Separator;
 pub const Box = box.Box;
@@ -96,6 +97,9 @@ pub const StatusBar = status_bar.StatusBar;
 pub const TokenMeter = status_bar.TokenMeter;
 pub const PopupMenu = popup_menu.PopupMenu;
 pub const PromptInput = prompt_input.PromptInput;
+pub const StepList = step_list.StepList;
+pub const Step = step_list.Step;
+pub const StepStatus = step_list.Status;
 
 test {
     _ = separator;
@@ -132,4 +136,5 @@ test {
     _ = status_bar;
     _ = popup_menu;
     _ = prompt_input;
+    _ = step_list;
 }

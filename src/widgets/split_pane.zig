@@ -4,6 +4,7 @@ const layout = @import("../layout.zig");
 const render_commands = @import("../render_commands.zig");
 const hit_test = @import("../hit_test.zig");
 const subs_mod = @import("../subs.zig");
+const text_selection = @import("../text_selection.zig");
 
 const LayoutNode = layout.LayoutNode;
 const LocalWidgetVTable = layout.LocalWidgetVTable;
@@ -82,6 +83,7 @@ pub const SplitPane = struct {
         /// Returns `true` if this sizer consumed the press/drag/release event.
         pub fn handleMouse(self: *State, hits: HitMap, ev: MouseEvent) bool {
             if (self.dragging) {
+                text_selection.suppressForDrag();
                 if (ev.kind == .release) {
                     self.dragging = false;
                     self.hovered = hits.contains(&self.sizer_hit, ev.x, ev.y);
@@ -293,6 +295,27 @@ pub const SplitPane = struct {
         } else {
             try cmds.append(allocator, .{ .set_style = style });
         }
+    }
+
+    const ColRange = struct {
+        start: u16 = 0,
+        end: u16 = 0,
+        fn contains(self: ColRange, x: u16) bool {
+            return x >= self.start and x < self.end;
+        }
+    };
+
+    fn rowSegmentTitleRange(start_x: u16, span: usize, title: []const u8) ColRange {
+        if (title.len > 0 and span >= 4) {
+            const shown = sliceToCols(title, span - 3);
+            if (shown.cols > 0) {
+                return .{
+                    .start = start_x + 1,
+                    .end = start_x + 3 + @as(u16, @intCast(shown.cols)),
+                };
+            }
+        }
+        return .{};
     }
 
     fn emitRowSegment(
@@ -779,13 +802,13 @@ pub const SplitPane = struct {
         var safe_divider_style = self.divider_style;
         safe_divider_style.bold = false;
 
-        // Register 3-row grab target centered on the shared horizontal divider for HitMap
+        // Register exact 1-row grab target on the shared horizontal divider for HitMap
+        // (a single terminal row is already ~18-20px tall, so exact-row targeting
+        // avoids false hover highlights on adjacent content lines above or below).
         if (self.sizer_id) |sid| {
-            const grab_y: u16 = div_y -| 1;
-            const grab_h: u16 = @min(@as(u16, 3), size.h - grab_y);
             try positions.append(allocator, .{
                 .widget_ptr = @constCast(sid),
-                .bounds = .{ .x = 0, .y = grab_y, .w = size.w, .h = grab_h },
+                .bounds = .{ .x = 0, .y = div_y, .w = size.w, .h = 1 },
             });
         }
 
@@ -813,11 +836,28 @@ pub const SplitPane = struct {
                 collectHorizontalJunctions(self.right, iw, bot_h, 1, .bottom, &outer_bot_j);
             }
 
-            // Top border: ╭─ left_title ───╮ (with optional ┬ junctions)
+            // Top border: ╭─ left_title ───╮ (or ╭─ child.left_title ─┬─ child.right_title ─╮ when nested!)
             try cmds.append(allocator, .{ .move_cursor = .{ .x = 0, .y = 0 } });
             try emitStyle(&cmds, allocator, self.border_style);
             try cmds.append(allocator, .{ .draw_text = .{ .text = "╭" } });
-            try emitRowSegment(&cmds, allocator, 1, 0, inner_w, self.left_title, self.border_style, self.title_style);
+            if (asBorderlessSplitPane(self.left)) |top_child| {
+                if (top_child.orientation == .horizontal and top_pad_x == 0 and inner_w >= 3 and
+                    (top_child.left_title.len > 0 or top_child.right_title.len > 0))
+                {
+                    const jx: u16 = 1 + top_child.resolveDivider(@intCast(inner_w));
+                    const lspan: usize = jx -| 1;
+                    const rspan: usize = (size.w - 1) -| (jx + 1);
+                    try emitRowSegment(&cmds, allocator, 1, 0, lspan, top_child.left_title, self.border_style, self.title_style);
+                    try emitStyle(&cmds, allocator, self.border_style);
+                    try cmds.append(allocator, .{ .move_cursor = .{ .x = jx, .y = 0 } });
+                    try cmds.append(allocator, .{ .draw_text = .{ .text = "┬" } });
+                    try emitRowSegment(&cmds, allocator, jx + 1, 0, rspan, top_child.right_title, self.border_style, self.title_style);
+                } else {
+                    try emitRowSegment(&cmds, allocator, 1, 0, inner_w, self.left_title, self.border_style, self.title_style);
+                }
+            } else {
+                try emitRowSegment(&cmds, allocator, 1, 0, inner_w, self.left_title, self.border_style, self.title_style);
+            }
             if (outer_top_j.len > 0) {
                 try emitStyle(&cmds, allocator, self.border_style);
                 for (outer_top_j.coords[0..outer_top_j.len]) |jx| {
@@ -840,11 +880,38 @@ pub const SplitPane = struct {
                 try cmds.append(allocator, .{ .draw_text = .{ .text = "│" } });
             }
 
-            // Shared horizontal divider: ├─ right_title ───┤ (with optional ┴ / ┬ / ┼ junctions)
+            // Shared horizontal divider: ├─ right_title ───┤ (or per-pane child titles when nested!)
             try emitStyle(&cmds, allocator, safe_divider_style);
             try cmds.append(allocator, .{ .move_cursor = .{ .x = 0, .y = div_y } });
             try cmds.append(allocator, .{ .draw_text = .{ .text = "├" } });
-            try emitRowSegment(&cmds, allocator, 1, div_y, inner_w, self.right_title, safe_divider_style, self.title_style);
+            var div_title_ranges: [2]ColRange = .{ .{}, .{} };
+            if (self.right_title.len == 0) {
+                if (asBorderlessSplitPane(self.right)) |bot_child| {
+                    if (bot_child.orientation == .horizontal and bot_pad_x == 0 and inner_w >= 3 and
+                        (bot_child.left_title.len > 0 or bot_child.right_title.len > 0))
+                    {
+                        const jx: u16 = 1 + bot_child.resolveDivider(@intCast(inner_w));
+                        const lspan: usize = jx -| 1;
+                        const rspan: usize = (size.w - 1) -| (jx + 1);
+                        try emitRowSegment(&cmds, allocator, 1, div_y, lspan, bot_child.left_title, safe_divider_style, self.title_style);
+                        div_title_ranges[0] = rowSegmentTitleRange(1, lspan, bot_child.left_title);
+                        try emitStyle(&cmds, allocator, safe_divider_style);
+                        try cmds.append(allocator, .{ .move_cursor = .{ .x = jx, .y = div_y } });
+                        try cmds.append(allocator, .{ .draw_text = .{ .text = if (div_top_j.contains(jx)) "┼" else "┬" } });
+                        try emitRowSegment(&cmds, allocator, jx + 1, div_y, rspan, bot_child.right_title, safe_divider_style, self.title_style);
+                        div_title_ranges[1] = rowSegmentTitleRange(jx + 1, rspan, bot_child.right_title);
+                    } else {
+                        try emitRowSegment(&cmds, allocator, 1, div_y, inner_w, self.right_title, safe_divider_style, self.title_style);
+                        div_title_ranges[0] = rowSegmentTitleRange(1, inner_w, self.right_title);
+                    }
+                } else {
+                    try emitRowSegment(&cmds, allocator, 1, div_y, inner_w, self.right_title, safe_divider_style, self.title_style);
+                    div_title_ranges[0] = rowSegmentTitleRange(1, inner_w, self.right_title);
+                }
+            } else {
+                try emitRowSegment(&cmds, allocator, 1, div_y, inner_w, self.right_title, safe_divider_style, self.title_style);
+                div_title_ranges[0] = rowSegmentTitleRange(1, inner_w, self.right_title);
+            }
             if (self.show_grip and size.w >= 7) {
                 try emitStyle(&cmds, allocator, safe_divider_style);
                 try cmds.append(allocator, .{ .move_cursor = .{ .x = size.w - 3, .y = div_y } });
@@ -853,11 +920,15 @@ pub const SplitPane = struct {
             if (div_top_j.len > 0 or div_bot_j.len > 0) {
                 try emitStyle(&cmds, allocator, safe_divider_style);
                 for (div_top_j.coords[0..div_top_j.len]) |jx| {
+                    const has_bot = div_bot_j.contains(jx);
+                    // Never stamp a standalone ┴ over a title glyph on the divider
+                    if (!has_bot and (div_title_ranges[0].contains(jx) or div_title_ranges[1].contains(jx))) continue;
                     try cmds.append(allocator, .{ .move_cursor = .{ .x = jx, .y = div_y } });
-                    try cmds.append(allocator, .{ .draw_text = .{ .text = if (div_bot_j.contains(jx)) "┼" else "┴" } });
+                    try cmds.append(allocator, .{ .draw_text = .{ .text = if (has_bot) "┼" else "┴" } });
                 }
                 for (div_bot_j.coords[0..div_bot_j.len]) |jx| {
                     if (div_top_j.contains(jx)) continue;
+                    if (div_title_ranges[0].contains(jx) or div_title_ranges[1].contains(jx)) continue;
                     try cmds.append(allocator, .{ .move_cursor = .{ .x = jx, .y = div_y } });
                     try cmds.append(allocator, .{ .draw_text = .{ .text = "┬" } });
                 }
@@ -924,7 +995,34 @@ pub const SplitPane = struct {
                 collectHorizontalJunctions(self.right, size.w, bot_h, 0, .top, &div_bot_j);
             }
 
-            try emitRowSegment(&cmds, allocator, 0, div_y, size.w, self.right_title, safe_divider_style, self.title_style);
+            var div_title_ranges: [2]ColRange = .{ .{}, .{} };
+            if (self.right_title.len == 0) {
+                if (asBorderlessSplitPane(self.right)) |bot_child| {
+                    if (bot_child.orientation == .horizontal and bot_pad_x == 0 and size.w >= 3 and
+                        (bot_child.left_title.len > 0 or bot_child.right_title.len > 0))
+                    {
+                        const jx: u16 = bot_child.resolveDivider(size.w);
+                        const lspan: usize = jx;
+                        const rspan: usize = size.w -| (jx + 1);
+                        try emitRowSegment(&cmds, allocator, 0, div_y, lspan, bot_child.left_title, safe_divider_style, self.title_style);
+                        div_title_ranges[0] = rowSegmentTitleRange(0, lspan, bot_child.left_title);
+                        try emitStyle(&cmds, allocator, safe_divider_style);
+                        try cmds.append(allocator, .{ .move_cursor = .{ .x = jx, .y = div_y } });
+                        try cmds.append(allocator, .{ .draw_text = .{ .text = if (div_top_j.contains(jx)) "┼" else "┬" } });
+                        try emitRowSegment(&cmds, allocator, jx + 1, div_y, rspan, bot_child.right_title, safe_divider_style, self.title_style);
+                        div_title_ranges[1] = rowSegmentTitleRange(jx + 1, rspan, bot_child.right_title);
+                    } else {
+                        try emitRowSegment(&cmds, allocator, 0, div_y, size.w, self.right_title, safe_divider_style, self.title_style);
+                        div_title_ranges[0] = rowSegmentTitleRange(0, size.w, self.right_title);
+                    }
+                } else {
+                    try emitRowSegment(&cmds, allocator, 0, div_y, size.w, self.right_title, safe_divider_style, self.title_style);
+                    div_title_ranges[0] = rowSegmentTitleRange(0, size.w, self.right_title);
+                }
+            } else {
+                try emitRowSegment(&cmds, allocator, 0, div_y, size.w, self.right_title, safe_divider_style, self.title_style);
+                div_title_ranges[0] = rowSegmentTitleRange(0, size.w, self.right_title);
+            }
             if (self.show_grip and size.w >= 5) {
                 try emitStyle(&cmds, allocator, safe_divider_style);
                 try cmds.append(allocator, .{ .move_cursor = .{ .x = size.w - 2, .y = div_y } });
@@ -934,11 +1032,14 @@ pub const SplitPane = struct {
             if (div_top_j.len > 0 or div_bot_j.len > 0) {
                 try emitStyle(&cmds, allocator, safe_divider_style);
                 for (div_top_j.coords[0..div_top_j.len]) |jx| {
+                    const has_bot = div_bot_j.contains(jx);
+                    if (!has_bot and (div_title_ranges[0].contains(jx) or div_title_ranges[1].contains(jx))) continue;
                     try cmds.append(allocator, .{ .move_cursor = .{ .x = jx, .y = div_y } });
-                    try cmds.append(allocator, .{ .draw_text = .{ .text = if (div_bot_j.contains(jx)) "┼" else "┴" } });
+                    try cmds.append(allocator, .{ .draw_text = .{ .text = if (has_bot) "┼" else "┴" } });
                 }
                 for (div_bot_j.coords[0..div_bot_j.len]) |jx| {
                     if (div_top_j.contains(jx)) continue;
+                    if (div_title_ranges[0].contains(jx) or div_title_ranges[1].contains(jx)) continue;
                     try cmds.append(allocator, .{ .move_cursor = .{ .x = jx, .y = div_y } });
                     try cmds.append(allocator, .{ .draw_text = .{ .text = "┬" } });
                 }
@@ -1209,7 +1310,7 @@ test "SplitPane vertical + nested borderless + from_end + hover grip + SplitStat
     // 2. Drive SplitState.handleMouse via HitMap (press -> drag -> release)
     const hmap = HitMap{ .positions = vres.widget_positions };
     const sizer_b = hmap.boundsOf(&state.sizer_hit).?;
-    try std.testing.expect(state.handleMouse(hmap, .{ .x = sizer_b.x + 2, .y = sizer_b.y + 1, .button = .left, .kind = .press }));
+    try std.testing.expect(state.handleMouse(hmap, .{ .x = sizer_b.x + 2, .y = sizer_b.y, .button = .left, .kind = .press }));
     try std.testing.expect(state.dragging);
     try std.testing.expect(state.handleMouse(hmap, .{ .x = sizer_b.x + 2, .y = 8, .button = .left, .kind = .drag }));
     try std.testing.expect(state.pos >= 2);

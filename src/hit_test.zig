@@ -38,6 +38,25 @@ pub const HitMap = struct {
         const bounds = self.boundsOf(widget_ptr) orelse return null;
         return toLocal(bounds, x, y);
     }
+
+    /// Return the smallest-area widget `Rect` containing `(x, y)` (ignoring narrow
+    /// `w < 4` sizer strips). Ideal for confining click-drag text selection to the
+    /// exact leaf widget pane (`ChatView`, `AnsiLogView`, `Markdown`, `Table`, etc.)
+    /// without bleeding across `SplitPane` dividers or `Box` borders.
+    pub fn smallestBoundsAt(self: HitMap, x: u16, y: u16) ?Rect {
+        var best: ?Rect = null;
+        var best_area: u64 = std.math.maxInt(u64);
+        for (self.positions) |pos| {
+            if (pos.bounds.w < 4 or pos.bounds.h == 0) continue;
+            if (!@import("hit_test.zig").contains(pos.bounds, x, y)) continue;
+            const area: u64 = @as(u64, pos.bounds.w) * @as(u64, pos.bounds.h);
+            if (area <= best_area) {
+                best_area = area;
+                best = pos.bounds;
+            }
+        }
+        return best;
+    }
 };
 
 threadlocal var current_positions: []const WidgetPosition = &.{};

@@ -44,11 +44,25 @@ pub const StyleColor = render_commands.StyleColor;
 pub const BoxStyle = render_commands.BoxStyle;
 pub const LineStyle = render_commands.LineStyle;
 
-// Hit testing
+// Hit testing & built-in mouse text selection + Copy Shimmer FX
 pub const hit_test = @import("hit_test.zig");
 pub const HitResult = hit_test.HitResult;
 pub const HitMap = hit_test.HitMap;
 pub const hitMap = hit_test.current;
+pub const text_selection = @import("text_selection.zig");
+pub const TextSelection = text_selection.TextSelection;
+pub const SelectionStyle = text_selection.SelectionStyle;
+pub const SelectionMode = text_selection.SelectionMode;
+pub const CopyFx = text_selection.CopyFx;
+pub const SelectionShaderFn = text_selection.SelectionShaderFn;
+pub const CopyNotice = text_selection.CopyNotice;
+pub const setSelectionStyle = text_selection.setStyle;
+pub const getSelectionStyle = text_selection.getStyle;
+pub const requestSelectionPreview = text_selection.requestPreview;
+pub const lastCopyNotice = text_selection.lastCopyNotice;
+pub const suppressTextSelection = text_selection.suppressForDrag;
+pub const session = @import("session.zig");
+pub const Session = session.Session;
 
 // Deterministic testing harness
 pub const test_app = @import("test_app.zig");
@@ -170,6 +184,9 @@ pub const StatusBar = widgets.StatusBar;
 pub const TokenMeter = widgets.TokenMeter;
 pub const PopupMenu = widgets.PopupMenu;
 pub const PromptInput = widgets.PromptInput;
+pub const StepList = widgets.StepList;
+pub const Step = widgets.Step;
+pub const StepStatus = widgets.StepStatus;
 
 // Lightweight zero-allocation syntax highlighter & first-class Theme presets
 pub const syntax = @import("syntax.zig");
@@ -228,11 +245,18 @@ pub const Timeline = chart.Timeline;
 pub const TimelineSpan = chart.TimelineSpan;
 pub const Plot = chart.Plot;
 
-// Terminal capabilities detection (re-exported from thermite)
+// Terminal capabilities & ergonomic helpers (re-exported from thermite)
 const thermite_mod = @import("thermite");
 pub const capabilities = thermite_mod.capabilities;
 pub const Capabilities = thermite_mod.Capabilities;
 pub const detectCapabilities = capabilities.detectFromEnv;
+pub const writeOsc52 = thermite_mod.terminal.writeOsc52;
+pub const encodeOsc52Alloc = thermite_mod.terminal.encodeOsc52Alloc;
+pub const copyToClipboard = thermite_mod.terminal.copyToClipboard;
+pub const writeOsc8 = thermite_mod.terminal.writeOsc8;
+pub const formatOsc8Alloc = thermite_mod.terminal.formatOsc8Alloc;
+pub const enableKittyKeyboard = thermite_mod.terminal.enableKittyKeyboard;
+pub const disableKittyKeyboard = thermite_mod.terminal.disableKittyKeyboard;
 
 // Unicode text utilities (display width calculation)
 pub const unicode = @import("unicode");
@@ -256,6 +280,7 @@ test {
     _ = layout;
     _ = runtime;
     _ = hit_test;
+    _ = text_selection;
     _ = test_app;
     _ = live_reload;
     _ = hot_reload;

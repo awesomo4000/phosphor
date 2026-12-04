@@ -22,6 +22,7 @@ const subs_mod = @import("subs.zig");
 const render_commands = @import("render_commands.zig");
 const app_mod = @import("app.zig");
 const hit_test = @import("hit_test.zig");
+const session_mod = @import("session.zig");
 const unicode = @import("unicode");
 
 pub const ABI_VERSION: u32 = 2;
@@ -357,21 +358,18 @@ pub fn modelLayoutHash(comptime Model: type) u64 {
 }
 
 /// Guest wrapper that turns any Phosphor TEA `Module` into a `.dylib` exporting `phosphor_hot_api`.
+/// Delegates all TEA lifecycle, effect draining, `HitMap`, and `TextSelection` + Copy Shimmer FX
+/// directly to the shared `Session(Module)` core so standalone `App` and `HotApp` never drift.
 pub fn HotApp(comptime Module: type) type {
     const init_info = @typeInfo(@TypeOf(Module.init)).@"fn";
-    const init_takes_allocator = init_info.param_types.len > 0 and init_info.param_types[0].? == Allocator;
     const Model = init_info.return_type.?;
-
-    const update_info = @typeInfo(@TypeOf(Module.update)).@"fn";
-    const Msg = update_info.param_types[1].?;
+    const Sess = session_mod.Session(Module);
 
     const State = struct {
-        gpa: Allocator,
-        frame_arena: std.heap.ArenaAllocator,
-        model: Model,
-        effects: std.ArrayList(effect_mod.Effect(Msg)),
-        saved_positions: std.ArrayList(layout_mod.WidgetPosition) = .empty,
-        after_paint: ?effect_mod.Effect(Msg).AfterPaint = null,
+        session: Sess,
+        last_cells: std.ArrayList(HostCell) = .empty,
+        last_w: u16 = 0,
+        last_h: u16 = 0,
     };
 
     return struct {
@@ -400,93 +398,60 @@ pub fn HotApp(comptime Module: type) type {
         fn initImpl() callconv(.c) ?*anyopaque {
             const gpa = std.heap.smp_allocator;
             const st = gpa.create(State) catch return null;
-            const model = if (init_takes_allocator)
-                Module.init(gpa)
-            else
-                Module.init();
             st.* = .{
-                .gpa = gpa,
-                .frame_arena = std.heap.ArenaAllocator.init(gpa),
-                .model = model,
-                .effects = .empty,
+                .session = Sess.init(gpa, true),
             };
             return @ptrCast(st);
         }
 
         fn deinitImpl(ptr: *anyopaque) callconv(.c) void {
             const st: *State = @ptrCast(@alignCast(ptr));
-            if (@hasDecl(Model, "deinit")) {
-                const DeinitFn = @TypeOf(Model.deinit);
-                const params = @typeInfo(DeinitFn).@"fn".param_types;
-                if (params.len > 1 and params[1].? == Allocator) {
-                    st.model.deinit(st.gpa);
-                } else {
-                    st.model.deinit();
-                }
-            }
-            hit_test.setCurrentPositions(&.{});
-            st.saved_positions.deinit(st.gpa);
-            st.effects.deinit(st.gpa);
-            st.frame_arena.deinit();
-            st.gpa.destroy(st);
+            const gpa = st.session.gpa;
+            st.last_cells.deinit(gpa);
+            st.session.deinit();
+            gpa.destroy(st);
         }
 
         fn subsFlagsImpl(ptr: *anyopaque) callconv(.c) u8 {
             const st: *State = @ptrCast(@alignCast(ptr));
-            const s: subs_mod.Subs(Msg) = Module.subs(&st.model);
+            const s = st.session.subs();
             var flags: u8 = 0;
             if (s.keyboard != null) flags |= SUB_KEYBOARD;
             if (s.mouse != null) flags |= SUB_MOUSE;
-            if (s.animation_frame != null) flags |= SUB_ANIMATION;
+            if (st.session.isAnimating()) flags |= SUB_ANIMATION;
             if (s.resize != null) flags |= SUB_RESIZE;
             return flags;
         }
 
+        fn copyHotSelection(st: *State) void {
+            if (st.last_cells.items.len == 0 or st.last_w == 0 or st.last_h == 0) return;
+            const gpa = st.session.gpa;
+            const text = st.session.selection.extractCellsAlloc(st.last_cells.items, st.last_w, st.last_h, gpa) catch return;
+            defer gpa.free(text);
+            if (text.len == 0) return;
+            const osc = thermite.terminal.encodeOsc52Alloc(gpa, text) catch return;
+            defer gpa.free(osc);
+            _ = std.posix.system.write(std.posix.STDOUT_FILENO, osc.ptr, osc.len);
+            st.session.selection.triggerCopyShimmer(text.len);
+        }
+
         fn onEventImpl(ptr: *anyopaque, ev: *const HostEvent) callconv(.c) u8 {
             const st: *State = @ptrCast(@alignCast(ptr));
-            const s: subs_mod.Subs(Msg) = Module.subs(&st.model);
-
-            const maybe_msg: ?Msg = switch (ev.kind) {
-                .key => if (s.keyboard) |w| w(ev.toKey()) else null,
-                .mouse => if (s.mouse) |w| w(ev.toMouse()) else null,
-                .resize => if (s.resize) |w| w(.{ .w = ev.resize_w, .h = ev.resize_h }) else null,
-                .tick => if (s.animation_frame) |w| w(ev.tick_dt) else null,
-            };
-
-            const msg = maybe_msg orelse return 0;
-
-            st.effects.clearRetainingCapacity();
-            st.after_paint = null;
-            st.effects.append(st.gpa, Module.update(&st.model, msg, st.gpa)) catch return 0;
-
-            var i: usize = 0;
-            while (i < st.effects.items.len) : (i += 1) {
-                switch (st.effects.items[i]) {
-                    .none => {},
-                    .quit => return 1,
-                    .dispatch => |next_msg| {
-                        st.effects.append(st.gpa, Module.update(&st.model, next_msg, st.gpa)) catch {};
-                    },
-                    .after => |ap| {
-                        st.after_paint = ap;
-                    },
-                    .batch => |batch| {
-                        for (batch) |e| {
-                            st.effects.append(st.gpa, e) catch {};
-                        }
-                    },
-                }
+            switch (ev.kind) {
+                .key => if (st.session.dispatchKey(ev.toKey())) return 1,
+                .mouse => {
+                    const res = st.session.dispatchMouse(ev.toMouse());
+                    if (res.copy_ready) copyHotSelection(st);
+                    if (res.quit) return 1;
+                },
+                .resize => if (st.session.dispatchResize(.{ .w = ev.resize_w, .h = ev.resize_h })) return 1,
+                .tick => if (st.session.dispatchTick(ev.tick_dt)) return 1,
             }
             return 0;
         }
 
         fn renderImpl(ptr: *anyopaque, frame: *HostFrame) callconv(.c) void {
             const st: *State = @ptrCast(@alignCast(ptr));
-            _ = st.frame_arena.reset(.retain_capacity);
-            const arena = st.frame_arena.allocator();
-
-            var ui = app_mod.Ui{ .ally = arena };
-            const root: layout_mod.LayoutNode = Module.view(&st.model, &ui);
 
             const total: usize = @as(usize, frame.width) * @as(usize, frame.height);
             for (0..total) |idx| {
@@ -503,14 +468,19 @@ pub fn HotApp(comptime Module: type) type {
                 .h = frame.height,
             };
 
-            const result = layout_mod.renderTreeWithPositions(&root, bounds, arena) catch return;
-            st.saved_positions.clearRetainingCapacity();
-            st.saved_positions.appendSlice(st.gpa, result.widget_positions) catch {};
-            hit_test.setCurrentPositions(st.saved_positions.items);
+            const result = st.session.renderLayout(bounds) catch return;
             executeDrawCommandsToFrame(frame, result.commands);
 
+            // Snapshot clean rendered cells before applying selection/shimmer FX overlay
+            const gpa = st.session.gpa;
+            st.last_cells.clearRetainingCapacity();
+            st.last_cells.appendSlice(gpa, frame.cells[0..total]) catch {};
+            st.last_w = frame.width;
+            st.last_h = frame.height;
+            st.session.selection.applyHighlightCells(frame.cells[0..total], frame.width, frame.height);
+
             // Resolve after_paint cursor override if present
-            if (st.after_paint) |ap| {
+            if (st.session.after_paint) |ap| {
                 switch (ap) {
                     .set_cursor => |c| {
                         var abs_x = c.x;
@@ -535,9 +505,9 @@ pub fn HotApp(comptime Module: type) type {
         fn saveZonImpl(ptr: *anyopaque, out_buf: [*]u8, out_cap: usize) callconv(.c) usize {
             if (!@hasDecl(Module, "Snapshot") or !@hasDecl(Module, "saveSnapshot")) return 0;
             const st: *State = @ptrCast(@alignCast(ptr));
-            const snap = Module.saveSnapshot(&st.model);
+            const snap = Module.saveSnapshot(&st.session.model);
 
-            var out: std.Io.Writer.Allocating = .init(st.gpa);
+            var out: std.Io.Writer.Allocating = .init(st.session.gpa);
             defer out.deinit();
             std.zon.stringify.serialize(snap, .{ .whitespace = false }, &out.writer) catch return 0;
 
@@ -552,21 +522,21 @@ pub fn HotApp(comptime Module: type) type {
             if (len == 0) return false;
             const st: *State = @ptrCast(@alignCast(ptr));
 
-            var arena_state = std.heap.ArenaAllocator.init(st.gpa);
+            var arena_state = std.heap.ArenaAllocator.init(st.session.gpa);
             defer arena_state.deinit();
             const arena = arena_state.allocator();
 
             const source = arena.dupeSentinel(u8, data[0..len], 0) catch return false;
             var diagnostics: std.zon.parse.Diagnostics = undefined;
             const snap = std.zon.parse.fromSlice(Module.Snapshot, .{
-                .gpa = st.gpa,
+                .gpa = st.session.gpa,
                 .arena = arena,
                 .source = source,
                 .diagnostics = &diagnostics,
                 .ignore_unknown_fields = true,
             }) catch return false;
 
-            Module.loadSnapshot(&st.model, snap);
+            Module.loadSnapshot(&st.session.model, snap);
             return true;
         }
     };

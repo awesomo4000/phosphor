@@ -18,7 +18,7 @@ pub const tab_labels = [_][]const u8{
     "Charts",
     "Editor",
     "Explore",
-    "Harness",
+    "Workspace",
 };
 
 pub const gfx_demo_names = [_][]const u8{

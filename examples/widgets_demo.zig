@@ -67,6 +67,8 @@ const StatusBar = phosphor.StatusBar;
 const TokenMeter = phosphor.TokenMeter;
 const PopupMenu = phosphor.PopupMenu;
 const PromptInput = phosphor.PromptInput;
+const StepList = phosphor.StepList;
+const Step = phosphor.Step;
 const draw2d = phosphor.gfx.draw;
 const Sprite = phosphor.Sprite;
 const SpriteAnim = phosphor.SpriteAnim;
@@ -123,6 +125,33 @@ const empty_scroll_child: LayoutNode = .{
 
 const radio_perf_options = [_][]const u8{ "60Hz", "120Hz", "Uncapped" };
 const dropdown_enc_options = [_][]const u8{ "Octant (2x4)", "Sextant (2x3)", "Quadrant (2x2)", "Braille (2x4)" };
+const copy_select_names = [_][]const u8{
+    "Tinted Glass",
+    "Reverse Video",
+    "Neon Edge Rails",
+    "Gradient Sweep",
+    "Aurora Wash",
+    "CRT Scanlines",
+};
+const copy_fx_names = [_][]const u8{
+    "Diagonal Shimmer",
+    "Bloom Pulse",
+    "Center Ripple",
+    "Starfield Sparkle",
+    "Pixel Dissolve",
+    "Laser Wipe",
+};
+const copy_sandbox_markdown =
+    \\### Copy Styles Sandbox (Drag to Select & Release to Copy!)
+    \\Try clicking any **On Select** or **On Copy** style on the left to trigger a live *select → pause → release* preview, or drag across this text directly:
+    \\```zig
+    \\// Pane-confined selection + theme-matched Copy FX + OSC 52
+    \\phosphor.setSelectionStyle(.{
+    \\    .mode = .aurora,
+    \\    .copy_fx = .shimmer,
+    \\});
+    \\```
+;
 const harness_slash_items = [_]PopupMenu.Item{
     .{ .label = "/compact", .detail = "Summarize context window", .tag = "cmd" },
     .{ .label = "/clear", .detail = "Start fresh conversation", .tag = "cmd" },
@@ -436,7 +465,7 @@ const ThemePreview = struct {
             .{ .fg = .{ .rgb = th.muted }, .italic = true },
             th.tagline,
         );
-        row += 1;
+        if (size.h >= 19) row += 1;
 
         // Wrapped overview bullets
         if (row < size.h) {
@@ -468,7 +497,7 @@ const ThemePreview = struct {
             .{ .fg = .{ .rgb = th.text } },
             "Shared rounded border & draggable │ divider (or [ / ])",
         );
-        row += 1;
+        if (size.h >= 19) row += 1;
 
         // Responsive wrapped table (Token │ Hex │ Role)
         // Layout: [col0] " │ " [col1] " │ " [col2]  (6 cols of separators)
@@ -547,24 +576,16 @@ const ThemePreview = struct {
             th.hex_muted,
             "Captions, hints & chrome",
         );
-        row += 1;
+        if (size.h >= 19) row += 1;
 
-        // Breathing 3-row sample input (only inputs use a dark charcoal surface bg)
+        // Crisp 1-row sample input (only inputs use a dark charcoal surface bg)
         const input_w: u16 = @min(size.w, 38);
         const input_bg: Style = .{ .fg = .{ .rgb = th.text }, .bg = .{ .rgb = th.surface_hover } };
-        if (row < size.h) {
-            try drawStyledLine(&cmds, allocator, 0, row, input_w, input_bg, "");
-            row += 1;
-        }
         if (row < size.h) {
             const sample = if (self.sample_text.len > 0) self.sample_text else "hello phosphor";
             const input_line = try std.fmt.allocPrint(allocator, "  {s}▏", .{sample});
             try drawStyledLine(&cmds, allocator, 0, row, input_w, input_bg, input_line);
             row += 1;
-        }
-        if (row < size.h) {
-            try drawStyledLine(&cmds, allocator, 0, row, input_w, input_bg, "");
-            row += 2;
         }
 
         // Sample Buttons — registered in HitMap at their exact reflowed row!
@@ -603,7 +624,7 @@ const ThemePreview = struct {
                 try cmds.append(allocator, .{ .draw_text = .{ .text = sliceToCols(s_label, size.w - sec_x).slice } });
                 try cmds.append(allocator, .reset_attributes);
             }
-            row += 2;
+            row += 1;
         }
 
         // Sleek thin progress bar
@@ -774,12 +795,12 @@ pub const Model = struct {
         .{ .title = "2D Sprite & Particle Kit", .summary = "gfx.draw + SpriteAnim + Camera2D", .expanded = false, .content_height = 2 },
     },
     accordion: Accordion,
-    // Tab 11 (Harness) — Phase 3 AI Agent Harness Kit
+    // Tab 11 (Workspace) — Streaming Chat, Prompt Composer, StepList, ANSI Log & StatusBar
     harness_msgs: [4]ChatMessage = .{
-        .{ .role = .user, .text = "Add bracketed paste & sticky-bottom ChatView for our AI harness." },
+        .{ .role = .user, .text = "Wire bracketed paste, Theme.apply, and flush nested SplitPane T-junctions." },
         .{
             .role = .thinking,
-            .title = "Planning architecture",
+            .title = "Planning layout",
             .text = "Using TextArea + ?2004h/?2004l in terminal.zig and Markdown inside ChatView.",
             .collapsed = false,
             .tool_status = .ok,
@@ -788,25 +809,40 @@ pub const Model = struct {
         .{
             .role = .tool,
             .title = "zig build test --summary all",
-            .text = "455/455 tests passed · 0 leaks under std.testing.allocator",
+            .text = "480+ tests passed · 0 leaks under std.testing.allocator",
             .collapsed = false,
             .tool_status = .ok,
             .elapsed_s = 2.4,
         },
         .{
             .role = .assistant,
-            .text = "## Ready for Streaming\nWired **ChatView**, **AnsiLogView**, **PromptInput** (bracketed paste), and **StatusBar**:\n```zig\nconst trig = prompt.activeTrigger();\nchat.onContentGrown(width);\n```",
+            .text = "## Ready\nWired **ChatView**, **StepList**, **AnsiLogView**, **PromptInput**, and **StatusBar**:\n```zig\nth.apply(&model.chat);\nconst trig = prompt.activeTrigger();\n```",
         },
+    },
+    workspace_steps: [4]Step = .{
+        .{ .label = "Consolidate Theme.apply", .status = .done, .elapsed_s = 0.8 },
+        .{ .label = "OSC 52/8 & Kitty >1u", .status = .done, .elapsed_s = 1.1 },
+        .{ .label = "Flush SplitPane junctions", .status = .done, .elapsed_s = 0.6 },
+        .{ .label = "Verify ReleaseFast", .status = .running, .elapsed_s = 1.4 },
     },
     harness_chat: ChatView = ChatView.init(&.{}, .{}),
     harness_log: AnsiLogView = undefined,
     harness_prompt: PromptInput = undefined,
     harness_popup: PopupMenu = PopupMenu.init(&harness_slash_items, .{ .title = "Commands" }),
+    harness_popup_dismissed: bool = false,
     harness_tokens_used: u64 = 42_100,
     harness_spinner: u8 = 0,
-    harness_hsplit: SplitState = .{ .orientation = .horizontal, .pos = 34, .min_first = 34, .min_second = 20, .from_end = true },
+    harness_hsplit: SplitState = .{ .orientation = .horizontal, .pos = 36, .min_first = 34, .min_second = 20, .from_end = true },
     harness_vsplit: SplitState = .{ .orientation = .vertical, .pos = 3, .min_first = 6, .min_second = 1, .from_end = true },
+    workspace_rvsplit: SplitState = .{ .orientation = .vertical, .pos = 5, .min_first = 3, .min_second = 4 },
     explore_hsplit: SplitState = .{ .orientation = .horizontal, .pos = 50, .min_first = 24, .min_second = 26 },
+    // Tab 2 (Themes) bottom-half Copy Styles Playground
+    themes_vsplit: SplitState = .{ .orientation = .vertical, .pos = 18, .min_first = 15, .min_second = 4 },
+    themes_copy_hsplit: SplitState = .{ .orientation = .horizontal, .pos = 24, .min_first = 18, .min_second = 24 },
+    themes_copy_lvsplit: SplitState = .{ .orientation = .vertical, .pos = 6, .min_first = 3, .min_second = 3 },
+    copy_select_list: List = List.init(&copy_select_names, .{ .page_size = 6, .prefix_selected = "▸ ", .prefix_normal = "  " }),
+    copy_fx_list: List = List.init(&copy_fx_names, .{ .page_size = 6, .prefix_selected = "▸ ", .prefix_normal = "  " }),
+    copy_sandbox_md: Markdown = Markdown.init(copy_sandbox_markdown, .{}),
     editor_snap_buf: std.ArrayList(u8) = .empty,
     // Charts tab (8) state — POD buffers + reusable Plot widget
     chart_list: List,
@@ -1319,8 +1355,31 @@ pub const Model = struct {
         };
     }
 
+    fn applyCopyStyle(self: *Model, trigger_preview: bool) void {
+        const th = self.currentTheme();
+        const modes = [_]phosphor.SelectionMode{ .tinted, .reverse, .neon_edge, .gradient_sweep, .aurora, .crt_scan };
+        const fxs = [_]phosphor.CopyFx{ .shimmer, .pulse, .ripple, .sparkle, .dissolve, .wipe_right };
+        var st = phosphor.SelectionStyle.fromColors(th.accent, th.secondary);
+        st.mode = modes[@min(self.copy_select_list.selected, modes.len - 1)];
+        st.copy_fx = fxs[@min(self.copy_fx_list.selected, fxs.len - 1)];
+        phosphor.setSelectionStyle(st);
+        if (trigger_preview) {
+            if (phosphor.hitMap().boundsOf(&self.copy_sandbox_md)) |b| {
+                phosphor.requestSelectionPreview(b, 0.42);
+            }
+        }
+    }
+
     fn applyTheme(self: *Model) void {
         const th = self.currentTheme();
+        self.applyCopyStyle(false);
+        th.apply(&self.copy_select_list);
+        th.apply(&self.copy_fx_list);
+        self.copy_sandbox_md.h1_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.copy_sandbox_md.h2_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+        self.copy_sandbox_md.h3_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+        self.copy_sandbox_md.text_style = .{ .fg = .{ .rgb = th.text } };
+        self.copy_sandbox_md.syntax_theme = th.toPhosphor().toSyntaxTheme();
         // Minimalist, transparent-background styling everywhere (only inputs get a subtle bg)
         self.tabs.active_style = .{
             .fg = .{ .rgb = th.accent },
@@ -1819,6 +1878,9 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             if (ev.kind == .release) {
                 for (model.galleryButtons()) |btn| btn.pressed = false;
             }
+            if (model.dragging_sizer or model.dragging_gfx_sizer or model.dragging_chart_sizer or model.dragging_editor_sizer or model.diode_slider.dragging or model.three_d.dragging or model.fractal.dragging) {
+                phosphor.suppressTextSelection();
+            }
             if (model.dragging_sizer) {
                 if (ev.kind == .release) {
                     model.dragging_sizer = false;
@@ -1932,14 +1994,41 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 model.updateHover(ev.x, ev.y);
             }
 
-            // Phase 3 & Explore shared-border draggable sizers (hover lift + grip + drag)
+            // Shared-border draggable sizers (hover lift + grip + drag)
             if (model.tabs.active == 10) {
-                if (model.harness_hsplit.handleMouse(hits, ev) or model.harness_vsplit.handleMouse(hits, ev)) {
+                if (model.harness_hsplit.handleMouse(hits, ev) or model.harness_vsplit.handleMouse(hits, ev) or model.workspace_rvsplit.handleMouse(hits, ev)) {
                     return .none;
                 }
             } else if (model.tabs.active == 9) {
                 if (model.explore_hsplit.handleMouse(hits, ev)) {
                     return .none;
+                }
+            } else if (model.tabs.active == 1) {
+                if (model.themes_vsplit.handleMouse(hits, ev) or model.themes_copy_hsplit.handleMouse(hits, ev) or model.themes_copy_lvsplit.handleMouse(hits, ev)) {
+                    return .none;
+                }
+                // Hover & click on Copy Styles lists (On Select / On Copy)
+                if (hits.localPos(&model.copy_select_list, ev.x, ev.y)) |pos| {
+                    const idx = model.copy_select_list.scroll_offset + pos.y;
+                    model.copy_select_list.hovered = if (idx < copy_select_names.len) idx else null;
+                    if (ev.kind == .press and ev.button == .left and idx < copy_select_names.len) {
+                        model.copy_select_list.selected = idx;
+                        model.applyCopyStyle(true);
+                        return .none;
+                    }
+                } else {
+                    model.copy_select_list.hovered = null;
+                }
+                if (hits.localPos(&model.copy_fx_list, ev.x, ev.y)) |pos| {
+                    const idx = model.copy_fx_list.scroll_offset + pos.y;
+                    model.copy_fx_list.hovered = if (idx < copy_fx_names.len) idx else null;
+                    if (ev.kind == .press and ev.button == .left and idx < copy_fx_names.len) {
+                        model.copy_fx_list.selected = idx;
+                        model.applyCopyStyle(true);
+                        return .none;
+                    }
+                } else {
+                    model.copy_fx_list.hovered = null;
                 }
             }
 
@@ -2375,6 +2464,12 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     model.syncFocus();
                 } else if (model.tabs.active == 4 and model.finder.focused) {
                     model.finder.setFocused(false);
+                } else if (model.tabs.active == 10 and model.harness_prompt.focused) {
+                    if (model.harness_prompt.activeTrigger() != null and !model.harness_popup_dismissed) {
+                        model.harness_popup_dismissed = true;
+                    } else {
+                        model.harness_prompt.focused = false;
+                    }
                 }
                 return .none;
             }
@@ -2803,29 +2898,34 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                     }
                 },
                 10 => {
-                    if (key == .escape) {
-                        model.harness_prompt.focused = false;
-                        return .none;
-                    }
                     if (model.harness_prompt.activeTrigger()) |trig| {
-                        model.harness_popup.items = if (trig.kind == .slash) &harness_slash_items else &harness_mention_items;
-                        model.harness_popup.title = if (trig.kind == .slash) "Slash Commands" else "Files (@mention)";
-                        model.harness_popup.setQuery(trig.query);
-                        if (key == .up or key == .down or key == .tab or key == .enter) {
-                            switch (model.harness_popup.handleKey(key)) {
-                                .selected => |idx| {
-                                    if (idx < model.harness_popup.items.len) {
-                                        model.harness_prompt.applyCompletion(model.harness_popup.items[idx].label) catch {};
-                                        _ = model.harness_prompt.handleKey(.{ .char = ' ' }) catch .none;
-                                    }
-                                    return .none;
-                                },
-                                .dismissed => return .none,
-                                .none => if (key == .up or key == .down) return .none,
+                        if (!model.harness_popup_dismissed) {
+                            model.harness_popup.items = if (trig.kind == .slash) &harness_slash_items else &harness_mention_items;
+                            model.harness_popup.title = if (trig.kind == .slash) "Slash Commands" else "Files (@mention)";
+                            model.harness_popup.setQuery(trig.query);
+                            if (key == .up or key == .down or key == .tab or key == .enter) {
+                                switch (model.harness_popup.handleKey(key)) {
+                                    .selected => |idx| {
+                                        if (idx < model.harness_popup.items.len) {
+                                            model.harness_prompt.applyCompletion(model.harness_popup.items[idx].label) catch {};
+                                            _ = model.harness_prompt.handleKey(.{ .char = ' ' }) catch .none;
+                                        }
+                                        model.harness_popup_dismissed = false;
+                                        return .none;
+                                    },
+                                    .dismissed => {
+                                        model.harness_popup_dismissed = true;
+                                        return .none;
+                                    },
+                                    .none => if (key == .up or key == .down) return .none,
+                                }
                             }
                         }
                     }
                     const act = model.harness_prompt.handleKey(key) catch .none;
+                    if (act == .changed) {
+                        model.harness_popup_dismissed = false;
+                    }
                     if (act == .submit) {
                         const txt = model.harness_prompt.getTextAlloc(model.allocator) catch null;
                         if (txt) |t| {
@@ -2837,7 +2937,7 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 model.harness_log.appendChunk(t) catch {};
                                 model.harness_log.appendChunk("\n") catch {};
                                 model.harness_prompt.clear() catch {};
-                                model.toasts.push(.success, "Prompt submitted to AI Harness!", 2.4);
+                                model.toasts.push(.success, "Prompt submitted!", 2.4);
                             }
                         }
                     }
@@ -2877,19 +2977,25 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         else => buildHarnessTab(model, ui),
     };
 
+    const copy_suffix = if (phosphor.lastCopyNotice()) |cn|
+        std.fmt.allocPrint(ui.ally, "  ·  ✓ {d} bytes copied", .{cn.bytes}) catch ""
+    else
+        "";
     const mouse_status = if (model.last_mouse) |m|
-        std.fmt.allocPrint(ui.ally, "Mouse: {s: <7} {s: <10} ({d: >3},{d: >3})  ·  Split: {d: >3}  ·  Clicks: {d: >3}", .{
+        std.fmt.allocPrint(ui.ally, "Mouse: {s: <7} {s: <10} ({d: >3},{d: >3})  ·  Split: {d: >3}  ·  Clicks: {d: >3}{s}", .{
             @tagName(m.kind),
             @tagName(m.button),
             m.x,
             m.y,
             model.split_col,
             model.click_count,
+            copy_suffix,
         }) catch ""
     else
-        std.fmt.allocPrint(ui.ally, "Mouse: idle    none       ( --, --)  ·  Split: {d: >3}  ·  Clicks: {d: >3}", .{
+        std.fmt.allocPrint(ui.ally, "Mouse: idle    none       ( --, --)  ·  Split: {d: >3}  ·  Clicks: {d: >3}{s}", .{
             model.split_col,
             model.click_count,
+            copy_suffix,
         }) catch "";
 
     const base = ui.vbox(.{
@@ -3044,7 +3150,7 @@ fn buildInputsTab(model: *Model, ui: *Ui) LayoutNode {
 
     const buttons_gallery = ui.boxSized(
         ui.vbox(.{
-            ui.text("Textual Beveled (3-row half-block ▀/▄ bevels · tactile press inversion):"),
+            ui.text("Textual Beveled (3-row thin 1/8-block ▔/▁ bevels · tactile press inversion):"),
             textual_row,
             ui.text("Minimalist Rounded (3-row thin ╭─╮ border · transparent background):"),
             rounded_row,
@@ -3268,21 +3374,17 @@ fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
     const th = model.currentTheme();
 
     model.harness_chat.messages = &model.harness_msgs;
-    model.harness_chat.user_bar_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
-    model.harness_chat.user_text_style = .{ .fg = .{ .rgb = th.text } };
-    model.harness_chat.markdown_options.syntax_theme = phosphor.syntax.SyntaxTheme.fromAccent(th.accent, th.secondary, th.text, th.muted);
+    th.apply(&model.harness_chat);
+    th.apply(&model.harness_prompt);
 
-    model.harness_prompt.prefix_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
-    model.harness_prompt.style = .{ .fg = .{ .rgb = th.text } };
-    model.harness_prompt.focused_style = .{ .fg = .{ .rgb = th.text } };
-
-    const has_trigger = model.harness_prompt.activeTrigger() != null;
-    if (model.harness_prompt.activeTrigger()) |trig| {
-        model.harness_popup.items = if (trig.kind == .slash) &harness_slash_items else &harness_mention_items;
-        model.harness_popup.title = if (trig.kind == .slash) "Slash Commands" else "Files (@mention)";
-        model.harness_popup.setQuery(trig.query);
-        model.harness_popup.border_style = .{ .fg = .{ .rgb = th.accent } };
-        model.harness_popup.selected_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    const has_trigger = model.harness_prompt.activeTrigger() != null and !model.harness_popup_dismissed;
+    if (has_trigger) {
+        if (model.harness_prompt.activeTrigger()) |trig| {
+            model.harness_popup.items = if (trig.kind == .slash) &harness_slash_items else &harness_mention_items;
+            model.harness_popup.title = if (trig.kind == .slash) "Slash Commands" else "Files (@mention)";
+            model.harness_popup.setQuery(trig.query);
+            th.apply(&model.harness_popup);
+        }
     }
 
     const chat_top = if (has_trigger)
@@ -3293,7 +3395,7 @@ fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
     else
         model.harness_chat.node();
 
-    // Nested borderless vertical split: ChatView (top) / shared draggable divider / PromptInput (bottom)
+    // Nested borderless vertical split: ChatView (top) / flush draggable divider / PromptInput (bottom)
     const left_split = ui.splitV(chat_top, model.harness_prompt.node(), &model.harness_vsplit, .{
         .outer_border = false,
         .right_title = if (model.harness_prompt.focused)
@@ -3305,17 +3407,30 @@ fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
         .divider_style = model.harness_vsplit.dividerStyle(th.border, th.accent),
     });
 
-    // Outer horizontal split: (ChatView / PromptInput) | shared draggable divider | AnsiLogView
-    const main_split = ui.splitH(left_split, model.harness_log.node(), &model.harness_hsplit, .{
-        .left_title = "ChatView (Streaming Markdown · Collapsible Thinking & ToolCall)",
-        .right_title = "Tool Output (AnsiLogView · SGR)",
+    // Right pane: nested borderless vertical split with StepList (top) / AnsiLogView (bottom)
+    const step_list = ui.ally.create(StepList) catch @panic("OOM");
+    step_list.* = StepList.init(&model.workspace_steps, .{
+        .spinner_frame = model.harness_spinner,
+    });
+    const right_split = ui.splitV(step_list.node(), model.harness_log.node(), &model.workspace_rvsplit, .{
+        .outer_border = false,
+        .right_title = "AnsiLogView (SGR)",
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.secondary } },
+        .divider_style = model.workspace_rvsplit.dividerStyle(th.border, th.accent),
+    });
+
+    // Outer horizontal split with automatic flush T-junctions (├ / ┤ / ┼)!
+    const main_split = ui.splitH(left_split, right_split, &model.harness_hsplit, .{
+        .left_title = "ChatView (Streaming Markdown · Collapsible Blocks)",
+        .right_title = "StepList & Log",
         .border_style = .{ .fg = .{ .rgb = th.border } },
         .title_style = .{ .fg = .{ .rgb = th.accent } },
         .divider_style = model.harness_hsplit.dividerStyle(th.border, th.accent),
     });
 
     const left_segs = ui.ally.alloc(StatusBar.Segment, 2) catch @panic("OOM");
-    left_segs[0] = .{ .text = "gemini-4-neon", .badge = true, .priority = 3, .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } };
+    left_segs[0] = .{ .text = "phosphor", .badge = true, .priority = 3, .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } };
     left_segs[1] = .{ .text = "git:main", .priority = 2, .style = .{ .fg = .{ .rgb = th.muted } } };
 
     const status_bar = ui.ally.create(StatusBar) catch @panic("OOM");
@@ -3586,6 +3701,7 @@ fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
     split.* = .{
         .left = left_node,
         .right = right_node,
+        .outer_border = false,
         .sizer_id = &model.sizer_hit,
         .left_title = "Themes",
         .right_title = preview_title,
@@ -3597,7 +3713,41 @@ fn buildThemesTab(model: *Model, ui: *Ui) LayoutNode {
         .divider_style = divider_style,
     };
 
-    return split.node();
+    // Bottom half: Copy Styles Playground (left: On Select / On Copy lists, right: live Copy Sandbox!)
+    const copy_lists_split = ui.splitV(
+        ui.widgetGrow(&model.copy_select_list),
+        ui.widgetGrow(&model.copy_fx_list),
+        &model.themes_copy_lvsplit,
+        .{
+            .outer_border = false,
+            .right_title = "On Copy",
+            .border_style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.secondary } },
+            .divider_style = model.themes_copy_lvsplit.dividerStyle(th.border, th.accent),
+        },
+    );
+
+    const copy_playground = ui.splitH(
+        copy_lists_split,
+        model.copy_sandbox_md.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } }),
+        &model.themes_copy_hsplit,
+        .{
+            .outer_border = false,
+            .left_title = "On Select",
+            .right_title = "Copy Sandbox",
+            .border_style = .{ .fg = .{ .rgb = th.border } },
+            .title_style = .{ .fg = .{ .rgb = th.accent } },
+            .divider_style = model.themes_copy_hsplit.dividerStyle(th.border, th.accent),
+        },
+    );
+
+    return ui.splitV(split.node(), copy_playground, &model.themes_vsplit, .{
+        .left_title = "Themes",
+        .right_title = "",
+        .border_style = .{ .fg = .{ .rgb = th.border } },
+        .title_style = .{ .fg = .{ .rgb = th.accent } },
+        .divider_style = model.themes_vsplit.dividerStyle(th.border, th.accent),
+    });
 }
 
 fn buildProgressTab(model: *Model, ui: *Ui) LayoutNode {
@@ -5400,29 +5550,39 @@ test "widgets_demo: Phase 2 Form Controls, ToastStack, ConfirmDialog, Markdown &
     try std.testing.expectEqual(@as(u32, 1), t.model.explore_card_clicks);
 }
 
-test "widgets_demo: Phase 3 AI Harness Tab (ChatView, AnsiLogView, PromptInput, PopupMenu, StatusBar)" {
+test "widgets_demo: Phase 3 Workspace Tab (ChatView, StepList, AnsiLogView, PromptInput, PopupMenu, StatusBar)" {
     var t = try phosphor.TestApp(@This()).init(std.testing.allocator, .{ .width = 112, .height = 34 });
     defer t.deinit();
 
-    // Jump to Tab 11 (Harness) via 'h'
+    // Jump to Tab 11 (Workspace) via 'h'
     try t.sendKey(.{ .char = 'h' });
     try std.testing.expectEqual(@as(usize, 10), t.model.tabs.active);
-    try std.testing.expect(t.containsText("Planning architecture"));
-    try std.testing.expect(t.containsText("Ready for Streaming"));
-    try std.testing.expect(t.containsText("gemini-4-neon"));
+    try std.testing.expect(t.containsText("Planning layout"));
+    try std.testing.expect(t.containsText("Consolidate Theme.apply"));
+    try std.testing.expect(t.containsText("phosphor"));
     try std.testing.expect(t.containsText("455/455"));
 
-    // Type "/co" into PromptInput -> PopupMenu triggers with "/compact"
+    // Type "/" into PromptInput -> PopupMenu opens; Down/Up navigate, Enter selects, Esc closes popup
     try t.sendKey(.{ .char = '/' });
-    try t.sendKey(.{ .char = 'c' });
-    try t.sendKey(.{ .char = 'o' });
     try std.testing.expect(t.model.harness_prompt.activeTrigger() != null);
     try std.testing.expect(t.containsText("Slash Commands"));
-    try std.testing.expect(t.containsText("/compact"));
-
-    // Tab completes "/compact"
-    try t.sendKey(.tab);
+    try std.testing.expectEqual(@as(usize, 0), t.model.harness_popup.selected);
+    try t.sendKey(.down);
+    try std.testing.expectEqual(@as(usize, 1), t.model.harness_popup.selected);
+    try t.sendKey(.up);
+    try std.testing.expectEqual(@as(usize, 0), t.model.harness_popup.selected);
+    try t.sendKey(.down);
+    try t.sendKey(.enter); // selects "/clear" without submitting!
     try std.testing.expect(t.model.harness_prompt.activeTrigger() == null);
+    try std.testing.expect(!t.model.toasts.hasActive());
+
+    // Open popup again with "@" and press Esc -> closes ONLY popup, keeps PromptInput focused!
+    try t.sendKey(.{ .char = '@' });
+    try std.testing.expect(t.containsText("Files (@mention)"));
+    try t.sendKey(.escape);
+    try std.testing.expect(t.model.harness_popup_dismissed);
+    try std.testing.expect(t.model.harness_prompt.focused);
+    try std.testing.expect(!t.containsText("Files (@mention)"));
 
     // Bracketed paste inside PromptInput must NOT submit on Enter!
     try t.sendKey(.paste_start);

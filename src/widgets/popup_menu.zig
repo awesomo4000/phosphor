@@ -287,11 +287,14 @@ pub const PopupMenu = struct {
         return menu;
     }
 
-    /// Update the filter query, resetting selection and scroll to the top match.
+    /// Update the filter query, resetting selection and scroll only when the query text changes.
     pub fn setQuery(self: *PopupMenu, query: []const u8) void {
+        const changed = !std.mem.eql(u8, self.query, query);
         self.query = query;
-        self.selected = 0;
-        self.scroll_offset = 0;
+        if (changed) {
+            self.selected = 0;
+            self.scroll_offset = 0;
+        }
     }
 
     fn matchBetter(a: MatchEntry, b: MatchEntry) bool {

@@ -224,6 +224,16 @@ pub const Button = struct {
         return (r << 16) | (g << 8) | b;
     }
 
+    fn blendTowardWhite(rgb: u32, amount_num: u32, amount_den: u32) u32 {
+        const r = (rgb >> 16) & 0xFF;
+        const g = (rgb >> 8) & 0xFF;
+        const b = rgb & 0xFF;
+        const nr = r + ((255 - r) * amount_num) / amount_den;
+        const ng = g + ((255 - g) * amount_num) / amount_den;
+        const nb = b + ((255 - b) * amount_num) / amount_den;
+        return (nr << 16) | (ng << 8) | nb;
+    }
+
     fn isLightRgb(rgb: u32) bool {
         const r = (rgb >> 16) & 0xFF;
         const g = (rgb >> 8) & 0xFF;
@@ -428,10 +438,18 @@ pub const Button = struct {
         else
             base;
 
-        // Textual tall bevel: bright upper half-block edge, dark lower half-block lip.
-        // Invert bevel on press for tactile push-in feel!
-        const hi_rgb = adjustRgb(body_rgb, if (self.disabled) 14 else 42);
-        const lo_rgb = adjustRgb(body_rgb, if (self.disabled) -14 else -46);
+        // Textual `tall` thin 3D bevel: razor-thin 1/8-block upper highlight (`▔`, U+2594)
+        // and lower shadow lip (`▁`, U+2581), inverting on press for tactile push-in feel!
+        // Blend toward white for specular highlight and darken proportionally for shadow so
+        // neutral/dark surfaces (like `.default` slate) pop with crisp 3D depth.
+        const hi_rgb = if (self.disabled)
+            adjustRgb(body_rgb, 24)
+        else
+            blendTowardWhite(body_rgb, 36, 100);
+        const lo_rgb = if (self.disabled)
+            blendDark(body_rgb, 55, 100)
+        else
+            blendDark(body_rgb, 42, 100);
         const top_bevel = if (self.pressed and !self.disabled) lo_rgb else hi_rgb;
         const bot_bevel = if (self.pressed and !self.disabled) hi_rgb else lo_rgb;
 
@@ -443,8 +461,8 @@ pub const Button = struct {
             0xFFFFFF;
 
         const w: usize = size.w;
-        const top_row = try repeatGlyph(allocator, "▀", w);
-        const bot_row = try repeatGlyph(allocator, "▄", w);
+        const top_row = try repeatGlyph(allocator, "▔", w);
+        const bot_row = try repeatGlyph(allocator, "▁", w);
         const mid_row = try centeredText(allocator, self.label, w);
 
         // Row 0: upper specular bevel
