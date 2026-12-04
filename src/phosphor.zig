@@ -226,6 +226,7 @@ pub const Camera2D = gfx.Camera2D;
 pub const PixelView = gfx.PixelView;
 pub const FractalZoomer = gfx.FractalZoomer;
 pub const FractalKind = gfx.FractalKind;
+pub const FractalColorMode = gfx.FractalColorMode;
 pub const FractalLandmark = gfx.FractalLandmark;
 pub const ThreeDRenderer = gfx.ThreeDRenderer;
 pub const MeshKind = gfx.MeshKind;

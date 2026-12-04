@@ -34,6 +34,7 @@ pub const EmitterConfig = sprite.EmitterConfig;
 pub const Camera2D = sprite.Camera2D;
 pub const FractalZoomer = demos.fractal.FractalZoomer;
 pub const FractalKind = demos.fractal.FractalKind;
+pub const FractalColorMode = demos.fractal.FractalColorMode;
 pub const FractalLandmark = demos.fractal.Landmark;
 pub const ThreeDRenderer = demos.three_d.ThreeDRenderer;
 pub const MeshKind = demos.three_d.MeshKind;

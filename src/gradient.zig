@@ -99,6 +99,12 @@ pub const Palette = enum {
     emerald_bands,
     gold_bands,
     synth_bands,
+    porcelain,
+    obsidian_ivory,
+    cobalt_alabaster,
+    prismatic_relief,
+    ultra_fractal,
+    pastel_terrace,
 
     const phosphor_stops = [_]Rgb{
         Rgb.fromHex(0x04140A),
@@ -216,6 +222,58 @@ pub const Palette = enum {
         Rgb.fromHex(0xF8F9FA),
     };
 
+    const porcelain_stops = [_]Rgb{
+        Rgb.fromHex(0xF5F2EB),
+        Rgb.fromHex(0xE8BE78),
+        Rgb.fromHex(0xA86438),
+        Rgb.fromHex(0x6AB4E0),
+        Rgb.fromHex(0x2B4D78),
+        Rgb.fromHex(0xE6EBF0),
+    };
+
+    const obsidian_ivory_stops = [_]Rgb{
+        Rgb.fromHex(0x16171A),
+        Rgb.fromHex(0x56544F),
+        Rgb.fromHex(0xA8A6A0),
+        Rgb.fromHex(0xF4F2EC),
+    };
+
+    const cobalt_alabaster_stops = [_]Rgb{
+        Rgb.fromHex(0x061844),
+        Rgb.fromHex(0x0B4CC8),
+        Rgb.fromHex(0x28A8E8),
+        Rgb.fromHex(0xDCE6F0),
+        Rgb.fromHex(0xF4EFE8),
+        Rgb.fromHex(0x4A4E58),
+    };
+
+    const prismatic_relief_stops = [_]Rgb{
+        Rgb.fromHex(0x221D42),
+        Rgb.fromHex(0x7E3B8A),
+        Rgb.fromHex(0xE87584),
+        Rgb.fromHex(0xF2D874),
+        Rgb.fromHex(0x68C4B0),
+        Rgb.fromHex(0x3A669E),
+    };
+
+    const ultra_fractal_stops = [_]Rgb{
+        Rgb.fromHex(0x1A1B72),
+        Rgb.fromHex(0x3258C8),
+        Rgb.fromHex(0xC44618),
+        Rgb.fromHex(0xF5A84B),
+        Rgb.fromHex(0x8BA0F2),
+        Rgb.fromHex(0xFFF6E8),
+    };
+
+    const pastel_terrace_stops = [_]Rgb{
+        Rgb.fromHex(0xE8B2A4),
+        Rgb.fromHex(0x88D8D2),
+        Rgb.fromHex(0xEDF6F5),
+        Rgb.fromHex(0xB892E6),
+        Rgb.fromHex(0x828AE0),
+        Rgb.fromHex(0xE4C89E),
+    };
+
     /// Return the multi-stop `Gradient` for this palette.
     pub fn gradient(self: Palette) Gradient {
         return switch (self) {
@@ -231,6 +289,12 @@ pub const Palette = enum {
             .emerald_bands => .{ .stops = &emerald_bands_stops },
             .gold_bands => .{ .stops = &gold_bands_stops },
             .synth_bands => .{ .stops = &synth_bands_stops },
+            .porcelain => .{ .stops = &porcelain_stops },
+            .obsidian_ivory => .{ .stops = &obsidian_ivory_stops },
+            .cobalt_alabaster => .{ .stops = &cobalt_alabaster_stops },
+            .prismatic_relief => .{ .stops = &prismatic_relief_stops },
+            .ultra_fractal => .{ .stops = &ultra_fractal_stops },
+            .pastel_terrace => .{ .stops = &pastel_terrace_stops },
         };
     }
 
@@ -249,6 +313,12 @@ pub const Palette = enum {
             .emerald_bands => "EmeraldBnd",
             .gold_bands => "GoldBands",
             .synth_bands => "SynthBands",
+            .porcelain => "Porcelain",
+            .obsidian_ivory => "IvoryScale",
+            .cobalt_alabaster => "Cobalt",
+            .prismatic_relief => "Prismatic",
+            .ultra_fractal => "UltraFrac",
+            .pastel_terrace => "PastelCanyon",
         };
     }
 
@@ -266,14 +336,20 @@ pub const Palette = enum {
             .fire_bands => .emerald_bands,
             .emerald_bands => .gold_bands,
             .gold_bands => .synth_bands,
-            .synth_bands => .phosphor,
+            .synth_bands => .porcelain,
+            .porcelain => .obsidian_ivory,
+            .obsidian_ivory => .cobalt_alabaster,
+            .cobalt_alabaster => .prismatic_relief,
+            .prismatic_relief => .ultra_fractal,
+            .ultra_fractal => .pastel_terrace,
+            .pastel_terrace => .phosphor,
         };
     }
 
     /// Cycle to the previous palette (wraps around).
     pub fn prev(self: Palette) Palette {
         return switch (self) {
-            .phosphor => .synth_bands,
+            .phosphor => .pastel_terrace,
             .inferno => .phosphor,
             .plasma => .inferno,
             .cyberpunk => .plasma,
@@ -285,6 +361,12 @@ pub const Palette = enum {
             .emerald_bands => .fire_bands,
             .gold_bands => .emerald_bands,
             .synth_bands => .gold_bands,
+            .porcelain => .synth_bands,
+            .obsidian_ivory => .porcelain,
+            .cobalt_alabaster => .obsidian_ivory,
+            .prismatic_relief => .cobalt_alabaster,
+            .ultra_fractal => .prismatic_relief,
+            .pastel_terrace => .ultra_fractal,
         };
     }
 };
@@ -368,6 +450,12 @@ test "Palette gradients, names, and cycling" {
         .emerald_bands,
         .gold_bands,
         .synth_bands,
+        .porcelain,
+        .obsidian_ivory,
+        .cobalt_alabaster,
+        .prismatic_relief,
+        .ultra_fractal,
+        .pastel_terrace,
     };
 
     for (all) |p| {

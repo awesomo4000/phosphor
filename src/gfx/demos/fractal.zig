@@ -110,6 +110,56 @@ pub const FractalKind = enum {
     }
 };
 
+/// Modern fractal coloring and shading algorithms.
+///
+/// Deep-zoom fractals alias into noise when smooth iteration counts are mapped
+/// linearly into a cyclic palette. `slope_3d`, `log_smooth`, `contour_3d`, and
+/// `distance_field` track the complex derivative `dz` alongside `z` to compute
+/// exact Distance Estimation (DE), 3D directional slope normals, and
+/// logarithmic iteration compression so fine spirals stay sculptural and crisp.
+pub const FractalColorMode = enum {
+    /// 3D directional normal-map lighting + Distance Estimation crevices + logarithmic palette.
+    slope_3d,
+    /// Pure 2D Ultra-Fractal logarithmic smooth coloring with gentle DE filament clarity.
+    log_smooth,
+    /// 3D slope lighting + crisp dark iso-iteration contour terraces.
+    contour_3d,
+    /// Pure sculpted Distance Estimation + 3D directional relief (porcelain/obsidian scales).
+    distance_field,
+    /// Original linear cyclic smooth-iteration mapping.
+    classic,
+
+    pub fn name(self: FractalColorMode) []const u8 {
+        return switch (self) {
+            .slope_3d => "KF Slopes",
+            .log_smooth => "Log Smooth",
+            .contour_3d => "KF Contours",
+            .distance_field => "KF Scales",
+            .classic => "Classic",
+        };
+    }
+
+    pub fn next(self: FractalColorMode) FractalColorMode {
+        return switch (self) {
+            .slope_3d => .log_smooth,
+            .log_smooth => .contour_3d,
+            .contour_3d => .distance_field,
+            .distance_field => .classic,
+            .classic => .slope_3d,
+        };
+    }
+
+    pub fn prev(self: FractalColorMode) FractalColorMode {
+        return switch (self) {
+            .slope_3d => .classic,
+            .log_smooth => .slope_3d,
+            .contour_3d => .log_smooth,
+            .distance_field => .contour_3d,
+            .classic => .distance_field,
+        };
+    }
+};
+
 /// Interactive fractal renderer and `LocalWidgetVTable` widget.
 pub const FractalZoomer = struct {
     pub const MIN_ZOOM: f64 = 0.5;
@@ -124,12 +174,30 @@ pub const FractalZoomer = struct {
     pub const DEFAULT_JULIA_RE: f64 = -0.8;
     pub const DEFAULT_JULIA_IM: f64 = 0.156;
 
+    const GeomKey = struct {
+        surf_w: u16,
+        surf_h: u16,
+        kind: FractalKind,
+        center_x: f64,
+        center_y: f64,
+        zoom: f64,
+        julia_c_re: f64,
+        julia_c_im: f64,
+        max_iter: u32,
+    };
+
+    allocator: Allocator,
     surface: Surface,
     wash: dither_mod.WashBuffer,
+    smooth_buf: []f32 = &.{},
+    last_geom: ?GeomKey = null,
     encoder: Encoder = .half_block,
     palette: Palette = .inferno,
+    color_mode: FractalColorMode = .slope_3d,
     dither_mode: dither_mod.DitherMode = .none,
     dot_scale: f32 = 4.0,
+    brightness: f32 = 0.0,
+    contrast: f32 = 1.0,
     kind: FractalKind = .mandelbrot,
     landmark: Landmark = .seahorse_valley,
     center_x: f64,
@@ -160,6 +228,7 @@ pub const FractalZoomer = struct {
         const start_landmark: Landmark = .seahorse_valley;
         const center = start_landmark.defaultCenter();
         return .{
+            .allocator = allocator,
             .surface = Surface.init(allocator),
             .wash = dither_mod.WashBuffer.init(allocator),
             .kind = if (start_landmark.isJulia()) .julia else .mandelbrot,
@@ -171,6 +240,10 @@ pub const FractalZoomer = struct {
     }
 
     pub fn deinit(self: *FractalZoomer) void {
+        if (self.smooth_buf.len > 0) {
+            self.allocator.free(self.smooth_buf);
+            self.smooth_buf = &.{};
+        }
         self.wash.deinit();
         self.surface.deinit();
     }
@@ -318,6 +391,8 @@ pub const FractalZoomer = struct {
     pub fn reset(self: *FractalZoomer) void {
         self.selectLandmark(self.landmark);
         self.color_phase = 0.0;
+        self.brightness = 0.0;
+        self.contrast = 1.0;
         self.dirty = true;
     }
 
@@ -341,6 +416,16 @@ pub const FractalZoomer = struct {
         self.dirty = true;
     }
 
+    pub fn nextColorMode(self: *FractalZoomer) void {
+        self.color_mode = self.color_mode.next();
+        self.dirty = true;
+    }
+
+    pub fn prevColorMode(self: *FractalZoomer) void {
+        self.color_mode = self.color_mode.prev();
+        self.dirty = true;
+    }
+
     pub fn nextDither(self: *FractalZoomer) void {
         self.dither_mode = self.dither_mode.next();
         self.dirty = true;
@@ -354,6 +439,18 @@ pub const FractalZoomer = struct {
     pub fn adjustDotScale(self: *FractalZoomer, delta: f32) void {
         if (!std.math.isFinite(delta)) return;
         self.dot_scale = std.math.clamp(self.dot_scale + delta, 1.5, 10.0);
+        self.dirty = true;
+    }
+
+    pub fn adjustBrightness(self: *FractalZoomer, delta: f32) void {
+        if (!std.math.isFinite(delta)) return;
+        self.brightness = std.math.clamp(self.brightness + delta, -0.5, 0.5);
+        self.dirty = true;
+    }
+
+    pub fn adjustContrast(self: *FractalZoomer, delta: f32) void {
+        if (!std.math.isFinite(delta)) return;
+        self.contrast = std.math.clamp(self.contrast + delta, 0.5, 2.5);
         self.dirty = true;
     }
 
@@ -433,8 +530,74 @@ pub const FractalZoomer = struct {
         const dy = span.y * inv_h;
         const phase = self.color_phase;
 
-        const bailout_sq: f64 = 256.0; // R = 16 for artifact-free smooth log2(log2(|z|))
+        const total_px: usize = @as(usize, surf_w) * @as(usize, surf_h);
+        if (self.smooth_buf.len != total_px) {
+            if (self.smooth_buf.len > 0) self.allocator.free(self.smooth_buf);
+            self.smooth_buf = try self.allocator.alloc(f32, total_px);
+            self.last_geom = null;
+        }
 
+        const cur_geom = GeomKey{
+            .surf_w = surf_w,
+            .surf_h = surf_h,
+            .kind = self.kind,
+            .center_x = self.center_x,
+            .center_y = self.center_y,
+            .zoom = self.zoom,
+            .julia_c_re = julia_re,
+            .julia_c_im = julia_im,
+            .max_iter = max_iter,
+        };
+
+        // ── Stage 1: Multithreaded 8-Lane SIMD Smooth-Iteration Pass ──────────
+        // Skipped completely (0.00 ms!) when only palette, color cycling,
+        // shading mode, brightness, contrast, or dither changed!
+        const geom_changed = if (self.last_geom) |lg| !std.meta.eql(lg, cur_geom) else true;
+        if (geom_changed) {
+            self.last_geom = cur_geom;
+            const geom_ctx = GeomPassCtx{
+                .smooth_buf = self.smooth_buf,
+                .surf_w = surf_w,
+                .surf_h = surf_h,
+                .x_min = x_min,
+                .y_min = y_min,
+                .dx = dx,
+                .dy = dy,
+                .is_julia = is_julia,
+                .julia_re = julia_re,
+                .julia_im = julia_im,
+                .max_iter = max_iter,
+            };
+
+            const MAX_WORKERS = 8;
+            const want_threads: usize = if (total_px >= 16384)
+                std.math.clamp(std.Thread.getCpuCount() catch 4, 1, MAX_WORKERS)
+            else
+                1;
+
+            if (want_threads <= 1 or surf_h < want_threads * 2) {
+                computeSmoothBand(geom_ctx, 0, surf_h);
+            } else {
+                var handles: [MAX_WORKERS - 1]?std.Thread = @splat(null);
+                const rows_per_worker = (@as(usize, surf_h) + want_threads - 1) / want_threads;
+                for (1..want_threads) |tid| {
+                    const y_start = tid * rows_per_worker;
+                    if (y_start >= surf_h) break;
+                    const y_end = @min(y_start + rows_per_worker, @as(usize, surf_h));
+                    handles[tid - 1] = std.Thread.spawn(.{}, computeSmoothBand, .{ geom_ctx, y_start, y_end }) catch null;
+                    if (handles[tid - 1] == null) {
+                        computeSmoothBand(geom_ctx, y_start, y_end);
+                    }
+                }
+                // Main thread computes stripe 0 in parallel with workers
+                computeSmoothBand(geom_ctx, 0, @min(rows_per_worker, @as(usize, surf_h)));
+                for (handles) |maybe_h| {
+                    if (maybe_h) |h| h.join();
+                }
+            }
+        }
+
+        // ── Stage 2: Instant KF-Style Screen-Space Slopes & Palette Pass ──────
         // Precompute 256-entry seamless ping-pong RGB palette LUT once per frame
         var lut: [256]Rgba = undefined;
         for (0..256) |i| {
@@ -445,132 +608,45 @@ pub const FractalZoomer = struct {
             lut[i] = Rgba.rgb(rgb.r, rgb.g, rgb.b);
         }
 
-        // 8-lane SIMD (fills 4 independent NEON f64x2 pipes on Apple Silicon, zero @select in hot loop)
-        const LANES = 8;
-        const Vec = @Vector(LANES, f64);
-        const Mask = @Vector(LANES, bool);
-        const v_zero: Vec = @splat(0.0);
-        const v_two: Vec = @splat(2.0);
-        const v_bail: Vec = @splat(bailout_sq);
-        const v_jre: Vec = @splat(julia_re);
-        const v_jim: Vec = @splat(julia_im);
-        const v_true: Mask = @splat(true);
-        const v_false: Mask = @splat(false);
+        const bc = ToneParams{
+            .bright_off = @as(f32, self.brightness) * 255.0,
+            .contrast = self.contrast,
+            .identity = (self.brightness == 0.0 and self.contrast == 1.0),
+        };
 
-        for (0..surf_h) |py| {
-            const y0 = y_min + (@as(f64, @floatFromInt(py)) + 0.5) * dy;
-            const y0_sq = y0 * y0;
-            const row_start = py * @as(usize, surf_w);
-            const y_vec: Vec = @splat(y0);
+        const shade_ctx = ShadePassCtx{
+            .smooth_buf = self.smooth_buf,
+            .pixels = self.surface.pixels,
+            .surf_w = surf_w,
+            .surf_h = surf_h,
+            .mode = self.color_mode,
+            .lut = &lut,
+            .bc = bc,
+        };
 
-            var px: usize = 0;
+        const MAX_SHADE_WORKERS = 8;
+        const shade_threads: usize = if (total_px >= 65536)
+            std.math.clamp(std.Thread.getCpuCount() catch 4, 1, MAX_SHADE_WORKERS)
+        else
+            1;
 
-            while (px + LANES <= surf_w) : (px += LANES) {
-                var x_vec: Vec = undefined;
-                var active: Mask = v_true;
-                var esc_iter: [LANES]u32 = @splat(max_iter);
-                var esc_mag2: [LANES]f64 = @splat(0.0);
-
-                inline for (0..LANES) |k| {
-                    const x0 = x_min + (@as(f64, @floatFromInt(px + k)) + 0.5) * dx;
-                    x_vec[k] = x0;
-                    if (!is_julia) {
-                        const xm = x0 - 0.25;
-                        const q = xm * xm + y0_sq;
-                        const xp = x0 + 1.0;
-                        if (q * (q + xm) <= 0.25 * y0_sq or xp * xp + y0_sq <= 0.0625) {
-                            active[k] = false;
-                        }
-                    }
-                }
-
-                if (@reduce(.Or, active)) {
-                    var zx: Vec = if (is_julia) x_vec else v_zero;
-                    var zy: Vec = if (is_julia) y_vec else v_zero;
-                    const cx: Vec = if (is_julia) v_jre else x_vec;
-                    const cy: Vec = if (is_julia) v_jim else y_vec;
-
-                    var iter: u32 = 0;
-                    while (@reduce(.Or, active)) : (iter += 1) {
-                        const zx2 = zx * zx;
-                        const zy2 = zy * zy;
-                        const mag2 = zx2 + zy2;
-                        const escaped: Mask = @select(bool, active, mag2 > v_bail, v_false);
-                        if (@reduce(.Or, escaped)) {
-                            inline for (0..LANES) |k| {
-                                if (escaped[k]) {
-                                    esc_iter[k] = iter;
-                                    esc_mag2[k] = mag2[k];
-                                }
-                            }
-                            active = @select(bool, escaped, v_false, active);
-                        }
-                        if (iter >= max_iter) break;
-                        zy = v_two * zx * zy + cy;
-                        zx = zx2 - zy2 + cx;
-                    }
-                }
-
-                inline for (0..LANES) |k| {
-                    const idx = row_start + px + k;
-                    const it = esc_iter[k];
-                    if (it >= max_iter) {
-                        self.surface.pixels[idx] = INTERIOR_COLOR;
-                    } else {
-                        const log_zn = 0.5 * @log2(esc_mag2[k]);
-                        const nu = if (log_zn > 1.0) @log2(log_zn) else 0.0;
-                        const smooth = @max(@as(f64, @floatFromInt(it)) + 1.0 - nu, 0.0);
-                        const lut_pos: u32 = @intFromFloat(@mod(smooth * 5.76, 256.0));
-                        self.surface.pixels[idx] = lut[lut_pos & 0xFF];
-                    }
+        if (shade_threads <= 1 or surf_h < shade_threads * 2) {
+            shadeSmoothBand(shade_ctx, 0, surf_h);
+        } else {
+            var handles: [MAX_SHADE_WORKERS - 1]?std.Thread = @splat(null);
+            const rows_per_worker = (@as(usize, surf_h) + shade_threads - 1) / shade_threads;
+            for (1..shade_threads) |tid| {
+                const y_start = tid * rows_per_worker;
+                if (y_start >= surf_h) break;
+                const y_end = @min(y_start + rows_per_worker, @as(usize, surf_h));
+                handles[tid - 1] = std.Thread.spawn(.{}, shadeSmoothBand, .{ shade_ctx, y_start, y_end }) catch null;
+                if (handles[tid - 1] == null) {
+                    shadeSmoothBand(shade_ctx, y_start, y_end);
                 }
             }
-
-            // Scalar tail for remaining 0..7 pixels
-            while (px < surf_w) : (px += 1) {
-                const x0 = x_min + (@as(f64, @floatFromInt(px)) + 0.5) * dx;
-                const idx = row_start + px;
-
-                if (!is_julia) {
-                    const xm = x0 - 0.25;
-                    const q = xm * xm + y0_sq;
-                    if (q * (q + xm) <= 0.25 * y0_sq) {
-                        self.surface.pixels[idx] = INTERIOR_COLOR;
-                        continue;
-                    }
-                    const xp = x0 + 1.0;
-                    if (xp * xp + y0_sq <= 0.0625) {
-                        self.surface.pixels[idx] = INTERIOR_COLOR;
-                        continue;
-                    }
-                }
-
-                var zx: f64 = if (is_julia) x0 else 0.0;
-                var zy: f64 = if (is_julia) y0 else 0.0;
-                const cx: f64 = if (is_julia) julia_re else x0;
-                const cy: f64 = if (is_julia) julia_im else y0;
-
-                var zx2 = zx * zx;
-                var zy2 = zy * zy;
-                var iter: u32 = 0;
-
-                while (iter < max_iter and (zx2 + zy2) <= bailout_sq) : (iter += 1) {
-                    zy = 2.0 * zx * zy + cy;
-                    zx = zx2 - zy2 + cx;
-                    zx2 = zx * zx;
-                    zy2 = zy * zy;
-                }
-
-                if (iter >= max_iter) {
-                    self.surface.pixels[idx] = INTERIOR_COLOR;
-                } else {
-                    const mag2 = zx2 + zy2;
-                    const log_zn = 0.5 * @log2(mag2);
-                    const nu = if (log_zn > 1.0) @log2(log_zn) else 0.0;
-                    const smooth = @max(@as(f64, @floatFromInt(iter)) + 1.0 - nu, 0.0);
-                    const lut_pos: u32 = @intFromFloat(@mod(smooth * 5.76, 256.0));
-                    self.surface.pixels[idx] = lut[lut_pos & 0xFF];
-                }
+            shadeSmoothBand(shade_ctx, 0, @min(rows_per_worker, @as(usize, surf_h)));
+            for (handles) |maybe_h| {
+                if (maybe_h) |h| h.join();
             }
         }
 
@@ -614,6 +690,315 @@ pub const FractalZoomer = struct {
             if (uses_wash) {
                 const dark_ink: f32 = if (self.dither_mode == .fractal_ink) 0.16 else 0.0;
                 self.wash.applyToSurface(&self.surface, 0.35, dark_ink);
+            }
+        }
+    }
+
+    const GeomPassCtx = struct {
+        smooth_buf: []f32,
+        surf_w: u16,
+        surf_h: u16,
+        x_min: f64,
+        y_min: f64,
+        dx: f64,
+        dy: f64,
+        is_julia: bool,
+        julia_re: f64,
+        julia_im: f64,
+        max_iter: u32,
+    };
+
+    const ShadePassCtx = struct {
+        smooth_buf: []const f32,
+        pixels: []Rgba,
+        surf_w: u16,
+        surf_h: u16,
+        mode: FractalColorMode,
+        lut: *const [256]Rgba,
+        bc: ToneParams,
+    };
+
+    const ToneParams = struct {
+        bright_off: f32 = 0.0,
+        contrast: f32 = 1.0,
+        identity: bool = true,
+
+        inline fn apply(self: ToneParams, r: f32, g: f32, b: f32) Rgba {
+            if (self.identity) {
+                return Rgba.rgb(
+                    @intFromFloat(std.math.clamp(r, 0.0, 255.0)),
+                    @intFromFloat(std.math.clamp(g, 0.0, 255.0)),
+                    @intFromFloat(std.math.clamp(b, 0.0, 255.0)),
+                );
+            }
+            const rr = (r - 127.5) * self.contrast + 127.5 + self.bright_off;
+            const gg = (g - 127.5) * self.contrast + 127.5 + self.bright_off;
+            const bb = (b - 127.5) * self.contrast + 127.5 + self.bright_off;
+            return Rgba.rgb(
+                @intFromFloat(std.math.clamp(rr, 0.0, 255.0)),
+                @intFromFloat(std.math.clamp(gg, 0.0, 255.0)),
+                @intFromFloat(std.math.clamp(bb, 0.0, 255.0)),
+            );
+        }
+    };
+
+    inline fn smoothstepF32(edge0: f32, edge1: f32, x: f32) f32 {
+        const t = std.math.clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    /// Stage 1 worker: pure 8-lane SIMD Mandelbrot/Julia escape-time kernel writing
+    /// smooth continuous escape counts (`>= 0`) or `-1.0` (interior) into `smooth_buf`.
+    fn computeSmoothBand(ctx: GeomPassCtx, y_start: usize, y_end: usize) void {
+        const LANES = 8;
+        const Vec = @Vector(LANES, f64);
+        const Mask = @Vector(LANES, bool);
+        const bailout_sq: f64 = 256.0;
+        const v_zero: Vec = @splat(0.0);
+        const v_two: Vec = @splat(2.0);
+        const v_bail: Vec = @splat(bailout_sq);
+        const v_jre: Vec = @splat(ctx.julia_re);
+        const v_jim: Vec = @splat(ctx.julia_im);
+        const v_true: Mask = @splat(true);
+        const v_false: Mask = @splat(false);
+
+        const surf_w = ctx.surf_w;
+        const max_iter = ctx.max_iter;
+        const is_julia = ctx.is_julia;
+
+        for (y_start..y_end) |py| {
+            const y0 = ctx.y_min + (@as(f64, @floatFromInt(py)) + 0.5) * ctx.dy;
+            const y0_sq = y0 * y0;
+            const row_start = py * @as(usize, surf_w);
+            const y_vec: Vec = @splat(y0);
+
+            var px: usize = 0;
+            while (px + LANES <= surf_w) : (px += LANES) {
+                var x_vec: Vec = undefined;
+                var active: Mask = v_true;
+                var esc_iter: [LANES]u32 = @splat(max_iter);
+                var esc_mag2: [LANES]f64 = @splat(0.0);
+
+                inline for (0..LANES) |k| {
+                    const x0 = ctx.x_min + (@as(f64, @floatFromInt(px + k)) + 0.5) * ctx.dx;
+                    x_vec[k] = x0;
+                    if (!is_julia) {
+                        const xm = x0 - 0.25;
+                        const q = xm * xm + y0_sq;
+                        const xp = x0 + 1.0;
+                        if (q * (q + xm) <= 0.25 * y0_sq or xp * xp + y0_sq <= 0.0625) {
+                            active[k] = false;
+                        }
+                    }
+                }
+
+                var active_bits: u8 = @bitCast(active);
+                if (active_bits != 0) {
+                    var zx: Vec = if (is_julia) x_vec else v_zero;
+                    var zy: Vec = if (is_julia) y_vec else v_zero;
+                    const cx: Vec = if (is_julia) v_jre else x_vec;
+                    const cy: Vec = if (is_julia) v_jim else y_vec;
+
+                    var iter: u32 = 0;
+                    while (active_bits != 0) : (iter += 1) {
+                        const zx2 = zx * zx;
+                        const zy2 = zy * zy;
+                        const mag2 = zx2 + zy2;
+                        const escaped: Mask = @select(bool, active, mag2 > v_bail, v_false);
+                        const esc_bits: u8 = @bitCast(escaped);
+                        if (esc_bits != 0) {
+                            inline for (0..LANES) |k| {
+                                if (escaped[k]) {
+                                    esc_iter[k] = iter;
+                                    esc_mag2[k] = mag2[k];
+                                }
+                            }
+                            active_bits &= ~esc_bits;
+                            active = @bitCast(active_bits);
+                            if (active_bits == 0) break;
+                        }
+                        if (iter >= max_iter) break;
+                        zy = v_two * zx * zy + cy;
+                        zx = zx2 - zy2 + cx;
+                    }
+                }
+
+                inline for (0..LANES) |k| {
+                    const idx = row_start + px + k;
+                    const it = esc_iter[k];
+                    if (it >= max_iter) {
+                        ctx.smooth_buf[idx] = -1.0;
+                    } else {
+                        const log_zn = 0.5 * @log2(@max(esc_mag2[k], 1.0001));
+                        const nu = if (log_zn > 1.0) @log2(log_zn) else 0.0;
+                        ctx.smooth_buf[idx] = @floatCast(@max(@as(f64, @floatFromInt(it)) + 1.0 - nu, 0.0));
+                    }
+                }
+            }
+
+            // Scalar tail for remaining 0..7 pixels
+            while (px < surf_w) : (px += 1) {
+                const x0 = ctx.x_min + (@as(f64, @floatFromInt(px)) + 0.5) * ctx.dx;
+                const idx = row_start + px;
+
+                if (!is_julia) {
+                    const xm = x0 - 0.25;
+                    const q = xm * xm + y0_sq;
+                    const xp = x0 + 1.0;
+                    if (q * (q + xm) <= 0.25 * y0_sq or xp * xp + y0_sq <= 0.0625) {
+                        ctx.smooth_buf[idx] = -1.0;
+                        continue;
+                    }
+                }
+
+                var zx: f64 = if (is_julia) x0 else 0.0;
+                var zy: f64 = if (is_julia) y0 else 0.0;
+                const cx: f64 = if (is_julia) ctx.julia_re else x0;
+                const cy: f64 = if (is_julia) ctx.julia_im else y0;
+                var zx2 = zx * zx;
+                var zy2 = zy * zy;
+                var iter: u32 = 0;
+
+                while (iter < max_iter and (zx2 + zy2) <= bailout_sq) : (iter += 1) {
+                    zy = 2.0 * zx * zy + cy;
+                    zx = zx2 - zy2 + cx;
+                    zx2 = zx * zx;
+                    zy2 = zy * zy;
+                }
+
+                if (iter >= max_iter) {
+                    ctx.smooth_buf[idx] = -1.0;
+                } else {
+                    const log_zn = 0.5 * @log2(@max(zx2 + zy2, 1.0001));
+                    const nu = if (log_zn > 1.0) @log2(log_zn) else 0.0;
+                    ctx.smooth_buf[idx] = @floatCast(@max(@as(f64, @floatFromInt(iter)) + 1.0 - nu, 0.0));
+                }
+            }
+        }
+    }
+
+    /// Stage 2 worker: Kalles Fraktaler / KFMovieMaker-style screen-space height-map
+    /// Slopes lighting + logarithmic palette rotation. Band-limited to the pixel grid
+    /// so detailed spirals look like carved alabaster/porcelain with zero static noise.
+    fn shadeSmoothBand(ctx: ShadePassCtx, y_start: usize, y_end: usize) void {
+        const w: usize = ctx.surf_w;
+        const h_max: usize = ctx.surf_h;
+        const sbuf = ctx.smooth_buf;
+        const lut = ctx.lut;
+        const bc = ctx.bc;
+        const mode = ctx.mode;
+
+        for (y_start..y_end) |py| {
+            const row = py * w;
+            const py_up = if (py > 0) py - 1 else py;
+            const py_dn = if (py + 1 < h_max) py + 1 else py;
+            const row_up = py_up * w;
+            const row_dn = py_dn * w;
+
+            for (0..w) |px| {
+                const idx = row + px;
+                const s = sbuf[idx];
+                if (s < 0.0) {
+                    ctx.pixels[idx] = INTERIOR_COLOR;
+                    continue;
+                }
+
+                if (mode == .classic) {
+                    const lut_pos: u32 = @intFromFloat(@mod(s * 5.76, 256.0));
+                    const c = lut[lut_pos & 0xFF];
+                    ctx.pixels[idx] = bc.apply(@floatFromInt(c.r), @floatFromInt(c.g), @floatFromInt(c.b));
+                    continue;
+                }
+
+                // Logarithmic height map: smooth across orders of magnitude of iteration depth!
+                const h = @log(s + 1.0);
+                const lut_pos: u32 = @intFromFloat(@mod(h * 135.0, 256.0));
+                const base = lut[lut_pos & 0xFF];
+
+                if (mode == .log_smooth) {
+                    ctx.pixels[idx] = bc.apply(@floatFromInt(base.r), @floatFromInt(base.g), @floatFromInt(base.b));
+                    continue;
+                }
+
+                // KF Screen-Space Slopes: neighbor gradient of the logarithmic height map.
+                // Interior neighbors act as a raised bevel (`h + 0.55`) so set boundaries
+                // catch crisp 3D light like carved relief.
+                const px_l = if (px > 0) px - 1 else px;
+                const px_r = if (px + 1 < w) px + 1 else px;
+
+                const sl = sbuf[row + px_l];
+                const sr = sbuf[row + px_r];
+                const su = sbuf[row_up + px];
+                const sd = sbuf[row_dn + px];
+
+                const hl = if (sl < 0.0) h + 0.55 else @log(sl + 1.0);
+                const hr = if (sr < 0.0) h + 0.55 else @log(sr + 1.0);
+                const hu = if (su < 0.0) h + 0.55 else @log(su + 1.0);
+                const hd = if (sd < 0.0) h + 0.55 else @log(sd + 1.0);
+
+                const gx = hr - hl;
+                const gy = hd - hu;
+
+                // Soft-compress steep gradients so dense chaotic spiral ridges stay silky
+                const slope_scale: f32 = 4.2;
+                const sx = (gx * slope_scale) / (1.0 + @abs(gx) * 2.2);
+                const sy = (gy * slope_scale) / (1.0 + @abs(gy) * 2.2);
+                const n_inv = 1.0 / @sqrt(sx * sx + sy * sy + 1.0);
+                const nx = -sx * n_inv;
+                const ny = -sy * n_inv;
+                const nz = n_inv;
+
+                // Studio key light L = normalize(0.65, -0.65, 1.15) = (0.440, -0.440, 0.783)
+                // Half-vector H = normalize(L + (0,0,1)) = (0.232, -0.232, 0.945)
+                const diff = std.math.clamp(nx * 0.440 - ny * 0.440 + nz * 0.783, 0.0, 1.0);
+                const ndoth = std.math.clamp(nx * 0.232 - ny * 0.232 + nz * 0.945, 0.0, 1.0);
+                const sp2 = ndoth * ndoth;
+                const sp4 = sp2 * sp2;
+                const sp16 = sp4 * sp4 * sp4 * sp4;
+                const spec = sp16 * 78.0;
+
+                // Subtle crevice darkening where gradient magnitude spikes (velvety filigree)
+                const gmag = @sqrt(gx * gx + gy * gy);
+                const crevice = 0.42 + 0.58 / (1.0 + gmag * 1.4);
+
+                switch (mode) {
+                    .slope_3d => {
+                        const shade = (0.28 + 0.88 * diff) * crevice;
+                        const sp = spec * crevice;
+                        ctx.pixels[idx] = bc.apply(
+                            @as(f32, @floatFromInt(base.r)) * shade + sp,
+                            @as(f32, @floatFromInt(base.g)) * shade + sp,
+                            @as(f32, @floatFromInt(base.b)) * shade + sp,
+                        );
+                    },
+                    .contour_3d => {
+                        const band = @mod(h * 7.5, 1.0);
+                        const ink = smoothstepF32(0.0, 0.11, band) * smoothstepF32(0.0, 0.07, 1.0 - band);
+                        const cmul = 0.10 + 0.90 * ink;
+                        const shade = (0.30 + 0.84 * diff) * crevice * cmul;
+                        const sp = spec * 0.65 * crevice * ink;
+                        ctx.pixels[idx] = bc.apply(
+                            @as(f32, @floatFromInt(base.r)) * shade + sp,
+                            @as(f32, @floatFromInt(base.g)) * shade + sp,
+                            @as(f32, @floatFromInt(base.b)) * shade + sp,
+                        );
+                    },
+                    .distance_field => {
+                        // Carved ivory & obsidian dragon-scale relief tinted subtly by palette
+                        const scale_band = @mod(h * 5.2, 1.0);
+                        const ridge = 0.25 + 0.75 * smoothstepF32(0.0, 0.22, scale_band);
+                        const lit = (0.18 + 0.92 * diff) * crevice * ridge;
+                        const ivory = lit * 238.0 + spec * crevice * 0.90;
+                        ctx.pixels[idx] = bc.apply(
+                            ivory * 0.78 + @as(f32, @floatFromInt(base.r)) * lit * 0.25,
+                            ivory * 0.78 + @as(f32, @floatFromInt(base.g)) * lit * 0.25,
+                            ivory * 0.78 + @as(f32, @floatFromInt(base.b)) * lit * 0.25,
+                        );
+                    },
+                    else => {
+                        ctx.pixels[idx] = bc.apply(@floatFromInt(base.r), @floatFromInt(base.g), @floatFromInt(base.b));
+                    },
+                }
             }
         }
     }

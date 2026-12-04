@@ -2752,6 +2752,8 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'E' => model.fractal.prevEncoder(),
                                 'c' => model.fractal.nextPalette(),
                                 'C' => model.fractal.prevPalette(),
+                                'g' => model.fractal.nextColorMode(),
+                                'G' => model.fractal.prevColorMode(),
                                 'l' => model.fractal.nextLandmark(),
                                 'L' => model.fractal.prevLandmark(),
                                 'f' => model.fractal.toggleKind(),
@@ -2766,6 +2768,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'T' => model.fractal.prevDither(),
                                 'k' => model.fractal.adjustDotScale(0.1),
                                 'K' => model.fractal.adjustDotScale(-0.1),
+                                'b' => model.fractal.adjustBrightness(0.08),
+                                'B' => model.fractal.adjustBrightness(-0.08),
+                                'v' => model.fractal.adjustContrast(0.15),
+                                'V' => model.fractal.adjustContrast(-0.15),
                                 'p' => model.fractal.toggleColorCycle(),
                                 'r' => model.fractal.reset(),
                                 'w' => model.fractal.panBy(0.0, -0.12),
@@ -3924,40 +3930,56 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
     const right_node = ui.ally.create(LayoutNode) catch @panic("OOM");
     right_node.* = switch (demo_idx) {
         0 => blk: {
-            const hud_line = std.fmt.allocPrint(
+            const hud_text = std.fmt.allocPrint(
                 ui.ally,
-                "[f] {s: <10} · [j] morph:{s: <3} · [e] {s: <10} · [c] {s: <12} · [t] {s: <13} · [u/i/o] iter:{d: >4} · Zoom:{s}",
+                "[f] {s} · [g/G] {s} · [c/C] {s} · [l/L] {s} · [e/E] {s} · [u/i/o] iter:{d} · Zoom:{s}\n[b/B] brt:{d:.2} · [v/V] ctr:{d:.2} · [t/T] {s} · [k/K] dot:{d:.1} · [j] morph:{s} · [p] cycle:{s} · [wasd] pan · [Space] zoom · [r] reset",
                 .{
                     model.fractal.kind.name(),
-                    if (model.fractal.julia_morph) "on" else "off",
-                    model.fractal.encoder.name(),
+                    model.fractal.color_mode.name(),
                     model.fractal.palette.name(),
-                    model.fractal.dither_mode.name(),
+                    model.fractal.landmark.name(),
+                    model.fractal.encoder.name(),
                     model.fractal.max_iter,
                     zoom_str,
+                    model.fractal.brightness,
+                    model.fractal.contrast,
+                    model.fractal.dither_mode.name(),
+                    model.fractal.dot_scale,
+                    if (model.fractal.julia_morph) "on" else "off",
+                    if (model.fractal.color_cycle) "on" else "off",
                 },
             ) catch "";
+            const spans = ui.ally.alloc(Span, 1) catch @panic("OOM");
+            spans[0] = .{ .text = hud_text, .style = .{ .fg = .{ .rgb = th.muted } } };
             break :blk ui.vbox(.{
                 model.fractal.node(),
-                ui.text(hud_line),
+                ui.paragraph(spans, .{ .wrap = true }),
             });
         },
         1 => blk: {
-            const hud_line = std.fmt.allocPrint(
+            const hud_text = std.fmt.allocPrint(
                 ui.ally,
-                "[e] {s: <10} · [s] {s: <11} · [f] fx:{s: <12} · [p] post:{s: <12} · [m] {s: <5} · [c] {s: <8}",
+                "[s/S] {s} · [e/E] {s} · [c/C] {s} · [d] {s} · [f/F] fx:{s} · [p] post:{s} · [m/M] {s}\n[b/B] brt:{d:.2} · [v/V] ctr:{d:.2} · [t/T] {s} · [k/K] dot:{d:.1} · [Space] {s} · [drag] orbit · [r] reset",
                 .{
-                    model.three_d.encoder.name(),
                     model.three_d.mesh.name(),
+                    model.three_d.encoder.name(),
+                    model.three_d.palette.name(),
+                    model.three_d.shading.name(),
                     model.three_d.surface_fx.name(),
                     model.three_d.post_preset.label(),
                     model.three_d.torusDetailLabel(),
-                    model.three_d.palette.name(),
+                    model.three_d.brightness,
+                    model.three_d.contrast,
+                    model.three_d.dither_mode.name(),
+                    model.three_d.dot_scale,
+                    if (model.three_d.auto_rotate) "spin" else "paused",
                 },
             ) catch "";
+            const spans = ui.ally.alloc(Span, 1) catch @panic("OOM");
+            spans[0] = .{ .text = hud_text, .style = .{ .fg = .{ .rgb = th.muted } } };
             break :blk ui.vbox(.{
                 model.three_d.node(),
-                ui.text(hud_line),
+                ui.paragraph(spans, .{ .wrap = true }),
             });
         },
         2 => blk: {
