@@ -205,6 +205,7 @@ pub const FractalZoomer = struct {
     zoom: f64 = 120.0,
     auto_zoom: bool = false,
     julia_morph: bool = false,
+    morph_speed: f32 = 1.0,
     color_cycle: bool = false,
     color_phase: f32 = 0.0,
     max_iter: u32 = 96,
@@ -261,9 +262,8 @@ pub const FractalZoomer = struct {
 
         // Smooth Julia c-parameter morphing (works standalone via `julia_morph` without zooming!)
         if (self.kind == .julia and (self.julia_morph or self.auto_zoom)) {
-            self.julia_phase += @as(f64, dt) * 0.35;
-            self.julia_c_re = DEFAULT_JULIA_RE + 0.065 * @cos(self.julia_phase);
-            self.julia_c_im = DEFAULT_JULIA_IM + 0.045 * @sin(self.julia_phase * 1.3);
+            self.julia_phase += @as(f64, dt) * 0.35 * @as(f64, self.morph_speed);
+            self.syncJuliaFromPhase();
             self.dirty = true;
         }
 
@@ -393,6 +393,7 @@ pub const FractalZoomer = struct {
         self.color_phase = 0.0;
         self.brightness = 0.0;
         self.contrast = 1.0;
+        self.morph_speed = 1.0;
         self.dirty = true;
     }
 
@@ -473,6 +474,161 @@ pub const FractalZoomer = struct {
             self.julia_morph = !self.julia_morph;
         }
         self.dirty = true;
+    }
+
+    /// Scale Julia morph speed multiplicatively (clamped to 0.05x .. 8.0x).
+    pub fn adjustMorphSpeed(self: *FractalZoomer, factor: f32) void {
+        if (!std.math.isFinite(factor) or factor <= 0.0) return;
+        self.morph_speed = std.math.clamp(self.morph_speed * factor, 0.05, 8.0);
+    }
+
+    /// Single-step the Julia `c` morph orbit backward (`dir < 0`) or forward (`dir > 0`),
+    /// scaled by `morph_speed`. Switches to Julia mode if needed and pauses continuous
+    /// morphing so you can scrub frame-by-frame.
+    pub fn stepJuliaMorph(self: *FractalZoomer, dir: f64) void {
+        if (!std.math.isFinite(dir) or dir == 0.0) return;
+        if (self.kind != .julia) {
+            self.toggleKind();
+        }
+        self.julia_morph = false;
+        self.julia_phase += dir * 0.025 * @as(f64, self.morph_speed);
+        self.syncJuliaFromPhase();
+        self.dirty = true;
+    }
+
+    fn syncJuliaFromPhase(self: *FractalZoomer) void {
+        self.julia_c_re = DEFAULT_JULIA_RE + 0.065 * @cos(self.julia_phase);
+        self.julia_c_im = DEFAULT_JULIA_IM + 0.045 * @sin(self.julia_phase * 1.3);
+    }
+
+    /// Serializable snapshot of all interactive FractalZoomer parameters.
+    /// Can be saved/loaded as human-readable ZON via `savePresetFile` / `loadPresetFile`
+    /// or embedded in a TEA `Snapshot` for hot-reload preservation.
+    pub const Preset = struct {
+        kind: FractalKind = .mandelbrot,
+        landmark: Landmark = .seahorse_valley,
+        center_x: f64 = -0.7436438870371587,
+        center_y: f64 = 0.13182590420531197,
+        zoom: f64 = 120.0,
+        julia_c_re: f64 = DEFAULT_JULIA_RE,
+        julia_c_im: f64 = DEFAULT_JULIA_IM,
+        julia_phase: f64 = 0.0,
+        morph_speed: f32 = 1.0,
+        julia_morph: bool = false,
+        auto_zoom: bool = false,
+        max_iter: u32 = 96,
+        encoder: Encoder = .half_block,
+        palette: Palette = .inferno,
+        color_mode: FractalColorMode = .slope_3d,
+        dither_mode: dither_mod.DitherMode = .none,
+        dot_scale: f32 = 4.0,
+        brightness: f32 = 0.0,
+        contrast: f32 = 1.0,
+        color_phase: f32 = 0.0,
+        color_cycle: bool = false,
+    };
+
+    /// Capture all current fractal settings into a serializable `Preset`.
+    pub fn toPreset(self: *const FractalZoomer) Preset {
+        return .{
+            .kind = self.kind,
+            .landmark = self.landmark,
+            .center_x = self.center_x,
+            .center_y = self.center_y,
+            .zoom = self.zoom,
+            .julia_c_re = self.julia_c_re,
+            .julia_c_im = self.julia_c_im,
+            .julia_phase = self.julia_phase,
+            .morph_speed = self.morph_speed,
+            .julia_morph = self.julia_morph,
+            .auto_zoom = self.auto_zoom,
+            .max_iter = self.max_iter,
+            .encoder = self.encoder,
+            .palette = self.palette,
+            .color_mode = self.color_mode,
+            .dither_mode = self.dither_mode,
+            .dot_scale = self.dot_scale,
+            .brightness = self.brightness,
+            .contrast = self.contrast,
+            .color_phase = self.color_phase,
+            .color_cycle = self.color_cycle,
+        };
+    }
+
+    /// Restore all fractal settings from a `Preset`.
+    pub fn applyPreset(self: *FractalZoomer, p: Preset) void {
+        self.kind = p.kind;
+        self.landmark = p.landmark;
+        if (std.math.isFinite(p.center_x)) self.center_x = p.center_x;
+        if (std.math.isFinite(p.center_y)) self.center_y = p.center_y;
+        if (std.math.isFinite(p.zoom)) self.zoom = std.math.clamp(p.zoom, MIN_ZOOM, MAX_ZOOM);
+        if (std.math.isFinite(p.julia_c_re)) self.julia_c_re = p.julia_c_re;
+        if (std.math.isFinite(p.julia_c_im)) self.julia_c_im = p.julia_c_im;
+        if (std.math.isFinite(p.julia_phase)) self.julia_phase = p.julia_phase;
+        if (std.math.isFinite(p.morph_speed)) self.morph_speed = std.math.clamp(p.morph_speed, 0.05, 8.0);
+        self.julia_morph = p.julia_morph;
+        self.auto_zoom = p.auto_zoom;
+        self.max_iter = std.math.clamp(p.max_iter, MIN_ITER, MAX_ITER);
+        self.encoder = p.encoder;
+        self.palette = p.palette;
+        self.color_mode = p.color_mode;
+        self.dither_mode = p.dither_mode;
+        if (std.math.isFinite(p.dot_scale)) self.dot_scale = std.math.clamp(p.dot_scale, 1.5, 10.0);
+        if (std.math.isFinite(p.brightness)) self.brightness = std.math.clamp(p.brightness, -0.5, 0.5);
+        if (std.math.isFinite(p.contrast)) self.contrast = std.math.clamp(p.contrast, 0.5, 2.5);
+        if (std.math.isFinite(p.color_phase)) self.color_phase = @mod(p.color_phase, 2.0);
+        self.color_cycle = p.color_cycle;
+        self.dirty = true;
+    }
+
+    /// Save the current fractal settings as a human-readable ZON file at `path`
+    /// (relative to the current working directory, or absolute).
+    pub fn savePresetFile(self: *const FractalZoomer, path: []const u8) !void {
+        var threaded = std.Io.Threaded.init_single_threaded;
+        const io = threaded.io();
+
+        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        defer out.deinit();
+        try std.zon.stringify.serialize(self.toPreset(), .{ .whitespace = true }, &out.writer);
+        try out.writer.writeByte('\n');
+
+        const file = if (std.fs.path.isAbsolute(path))
+            try std.Io.Dir.createFileAbsolute(io, path, .{ .truncate = true })
+        else
+            try std.Io.Dir.cwd().createFile(io, path, .{ .truncate = true });
+        defer file.close(io);
+        try file.writeStreamingAll(io, out.written());
+    }
+
+    /// Load fractal settings from a ZON preset file at `path` and apply them immediately.
+    pub fn loadPresetFile(self: *FractalZoomer, path: []const u8) !void {
+        var threaded = std.Io.Threaded.init_single_threaded;
+        const io = threaded.io();
+
+        const file = if (std.fs.path.isAbsolute(path))
+            try std.Io.Dir.openFileAbsolute(io, path, .{ .mode = .read_only })
+        else
+            try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_only });
+        defer file.close(io);
+
+        var rbuf: [4096]u8 = undefined;
+        var reader = file.readerStreaming(io, &rbuf);
+        const bytes = try reader.interface.allocRemaining(self.allocator, .limited(256 * 1024));
+        defer self.allocator.free(bytes);
+
+        var arena_impl = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena_impl.deinit();
+        const source = try arena_impl.allocator().dupeSentinel(u8, bytes, 0);
+
+        var diagnostics: std.zon.parse.Diagnostics = undefined;
+        const preset = try std.zon.parse.fromSlice(Preset, .{
+            .gpa = self.allocator,
+            .arena = arena_impl.allocator(),
+            .source = source,
+            .diagnostics = &diagnostics,
+            .ignore_unknown_fields = true,
+        });
+        self.applyPreset(preset);
     }
 
     pub fn toggleColorCycle(self: *FractalZoomer) void {
@@ -1414,4 +1570,51 @@ test "All 5 landmarks produce rich varied pixels at base and deep zoom" {
             try std.testing.expect(unique_count >= 4);
         }
     }
+}
+
+test "FractalZoomer Preset ZON save/load round-trips all settings with zero leaks" {
+    const tmp_path = "/tmp/phosphor_test_fractal_preset.zon";
+    var a = FractalZoomer.init(std.testing.allocator);
+    defer a.deinit();
+
+    a.kind = .julia;
+    a.landmark = .double_spiral;
+    a.center_x = -0.123456;
+    a.center_y = 0.654321;
+    a.zoom = 42.5;
+    a.julia_c_re = -0.775;
+    a.julia_c_im = 0.142;
+    a.julia_phase = 1.25;
+    a.morph_speed = 0.45;
+    a.julia_morph = true;
+    a.max_iter = 256;
+    a.encoder = .octant;
+    a.palette = .cobalt_alabaster;
+    a.color_mode = .contour_3d;
+    a.brightness = 0.16;
+    a.contrast = 1.45;
+    a.color_phase = 0.75;
+    a.color_cycle = true;
+
+    try a.savePresetFile(tmp_path);
+
+    var b = FractalZoomer.init(std.testing.allocator);
+    defer b.deinit();
+    try b.loadPresetFile(tmp_path);
+
+    try std.testing.expectEqual(a.kind, b.kind);
+    try std.testing.expectEqual(a.landmark, b.landmark);
+    try std.testing.expectApproxEqAbs(a.center_x, b.center_x, 1e-6);
+    try std.testing.expectApproxEqAbs(a.center_y, b.center_y, 1e-6);
+    try std.testing.expectApproxEqAbs(a.zoom, b.zoom, 1e-6);
+    try std.testing.expectApproxEqAbs(a.julia_c_re, b.julia_c_re, 1e-6);
+    try std.testing.expectApproxEqAbs(a.julia_c_im, b.julia_c_im, 1e-6);
+    try std.testing.expectApproxEqAbs(a.morph_speed, b.morph_speed, 1e-4);
+    try std.testing.expectEqual(a.max_iter, b.max_iter);
+    try std.testing.expectEqual(a.encoder, b.encoder);
+    try std.testing.expectEqual(a.palette, b.palette);
+    try std.testing.expectEqual(a.color_mode, b.color_mode);
+    try std.testing.expectApproxEqAbs(a.brightness, b.brightness, 1e-4);
+    try std.testing.expectApproxEqAbs(a.contrast, b.contrast, 1e-4);
+    try std.testing.expectEqual(a.color_cycle, b.color_cycle);
 }

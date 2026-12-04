@@ -1708,6 +1708,7 @@ pub const Snapshot = struct {
     editor_col: usize = 0,
     editor_vi_enabled: bool = true,
     editor_vi_insert: bool = false,
+    fractal: FractalZoomer.Preset = .{},
 };
 
 pub fn saveSnapshot(model: *const Model) Snapshot {
@@ -1729,6 +1730,7 @@ pub fn saveSnapshot(model: *const Model) Snapshot {
         .editor_col = model.editor.cursor_col,
         .editor_vi_enabled = model.editor.vi_enabled,
         .editor_vi_insert = model.editor.vi_mode == .insert,
+        .fractal = model.fractal.toPreset(),
     };
 }
 
@@ -1746,6 +1748,7 @@ pub fn loadSnapshot(model: *Model, snap: Snapshot) void {
     model.finder.setQuery(snap.finder_query) catch {};
     model.gfx_list.selected = @min(snap.gfx_demo, gfx_demo_names.len - 1);
     model.chart_list.selected = @min(snap.chart_demo, chart_demo_names.len - 1);
+    model.fractal.applyPreset(snap.fractal);
     if (snap.editor_text.len > 0) {
         model.editor.setText(snap.editor_text) catch {};
         model.editor.cursor_row = @min(snap.editor_row, model.editor.lineCount() -| 1);
@@ -2758,6 +2761,10 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'L' => model.fractal.prevLandmark(),
                                 'f' => model.fractal.toggleKind(),
                                 'j' => model.fractal.toggleJuliaMorph(),
+                                '<' => model.fractal.adjustMorphSpeed(1.0 / 1.35),
+                                '>' => model.fractal.adjustMorphSpeed(1.35),
+                                ',' => model.fractal.stepJuliaMorph(-1.0),
+                                '.' => model.fractal.stepJuliaMorph(1.0),
                                 'u' => model.fractal.adjustIterations(1),
                                 'U' => model.fractal.adjustIterations(-1),
                                 'i' => model.fractal.adjustIterations(4),
@@ -2773,6 +2780,20 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                                 'v' => model.fractal.adjustContrast(0.15),
                                 'V' => model.fractal.adjustContrast(-0.15),
                                 'p' => model.fractal.toggleColorCycle(),
+                                'S' => {
+                                    if (model.fractal.savePresetFile("fractal_preset.zon")) |_| {
+                                        model.toasts.push(.success, "Saved fractal_preset.zon!", 2.5);
+                                    } else |_| {
+                                        model.toasts.push(.warning, "Failed to save fractal_preset.zon", 2.5);
+                                    }
+                                },
+                                'X' => {
+                                    if (model.fractal.loadPresetFile("fractal_preset.zon")) |_| {
+                                        model.toasts.push(.success, "Loaded fractal_preset.zon!", 2.5);
+                                    } else |_| {
+                                        model.toasts.push(.warning, "No fractal_preset.zon found (press S to save)", 2.5);
+                                    }
+                                },
                                 'r' => model.fractal.reset(),
                                 'w' => model.fractal.panBy(0.0, -0.12),
                                 's' => model.fractal.panBy(0.0, 0.12),
@@ -3932,7 +3953,7 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
         0 => blk: {
             const hud_text = std.fmt.allocPrint(
                 ui.ally,
-                "[f] {s} · [g/G] {s} · [c/C] {s} · [l/L] {s} · [e/E] {s} · [u/i/o] iter:{d} · Zoom:{s}\n[b/B] brt:{d:.2} · [v/V] ctr:{d:.2} · [t/T] {s} · [k/K] dot:{d:.1} · [j] morph:{s} · [p] cycle:{s} · [wasd] pan · [Space] zoom · [r] reset",
+                "[f] {s} · [g/G] {s} · [c/C] {s} · [l/L] {s} · [e/E] {s} · [u/i/o] iter:{d} · Zoom:{s}\n[b/B] brt:{d:.2} · [v/V] ctr:{d:.2} · [t/T] {s} · [k/K] dot:{d:.1} · [j] morph:{s} · [</>] spd:{d:.2}x · [,/.] step · [p] cycle:{s} · [wasd] pan · [Space] zoom · [S] save · [X] load · [r] reset",
                 .{
                     model.fractal.kind.name(),
                     model.fractal.color_mode.name(),
@@ -3946,6 +3967,7 @@ fn buildGraphicsTab(model: *Model, ui: *Ui) LayoutNode {
                     model.fractal.dither_mode.name(),
                     model.fractal.dot_scale,
                     if (model.fractal.julia_morph) "on" else "off",
+                    model.fractal.morph_speed,
                     if (model.fractal.color_cycle) "on" else "off",
                 },
             ) catch "";
