@@ -31,6 +31,13 @@ pub const Modal = struct {
     border_style: Style = .{},
     title_style: ?Style = .{ .bold = true },
     clear_backdrop: bool = true,
+    /// Backdrop opacity in `[0.0, 1.0]`: `1.0` clears opaquely (default),
+    /// values in `(0.0, 1.0)` render a live TrueColor frosted-glass backdrop
+    /// tinted toward `backdrop_color` so animated scenes remain visible behind
+    /// the modal while text stays sharp and legible.
+    backdrop_opacity: f32 = 1.0,
+    /// 24-bit RGB tint color used when `backdrop_opacity < 1.0`.
+    backdrop_color: u32 = 0x080D14,
 
     pub const Options = struct {
         max_width: u16 = 60,
@@ -41,6 +48,8 @@ pub const Modal = struct {
         border_style: Style = .{},
         title_style: ?Style = .{ .bold = true },
         clear_backdrop: bool = true,
+        backdrop_opacity: f32 = 1.0,
+        backdrop_color: u32 = 0x080D14,
     };
 
     pub const Action = enum {
@@ -59,6 +68,8 @@ pub const Modal = struct {
             .border_style = opts.border_style,
             .title_style = opts.title_style,
             .clear_backdrop = opts.clear_backdrop,
+            .backdrop_opacity = opts.backdrop_opacity,
+            .backdrop_color = opts.backdrop_color,
         };
     }
 
@@ -171,7 +182,19 @@ pub const Modal = struct {
             };
         }
 
-        if (self.clear_backdrop) {
+        const translucent = self.backdrop_opacity < 0.999;
+        if (translucent) {
+            try commands.append(allocator, .{ .tint_rect = .{
+                .x = rect.x,
+                .y = rect.y,
+                .width = rect.w,
+                .height = rect.h,
+                .color = self.backdrop_color,
+                .alpha = std.math.clamp(self.backdrop_opacity, 0.0, 1.0),
+                .clear_glyphs = true,
+            } });
+            try commands.append(allocator, .{ .set_preserve_bg = true });
+        } else if (self.clear_backdrop) {
             try emitClearRect(&commands, rect, allocator);
         }
 
@@ -189,6 +212,9 @@ pub const Modal = struct {
 
         translateCommands(sub.commands, rect.x, rect.y);
         try commands.appendSlice(allocator, sub.commands);
+        if (translucent) {
+            try commands.append(allocator, .{ .set_preserve_bg = false });
+        }
 
         for (sub.widget_positions) |wp| {
             try positions.append(allocator, .{

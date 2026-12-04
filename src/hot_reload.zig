@@ -548,6 +548,7 @@ fn executeDrawCommandsToFrame(frame: *HostFrame, commands: []const render_comman
     var cur_fg: u32 = thermite.DEFAULT_COLOR;
     var cur_bg: u32 = thermite.DEFAULT_COLOR;
     var cur_attrs: thermite.Cell.Attrs = .{};
+    var preserve_bg: bool = false;
     const w: usize = frame.width;
     const h: usize = frame.height;
 
@@ -575,10 +576,15 @@ fn executeDrawCommandsToFrame(frame: *HostFrame, commands: []const render_comman
                             }
                         }
                     } else if (cur_x < w and cur_y < h) {
-                        frame.cells[@as(usize, cur_y) * w + @as(usize, cur_x)] = .{
+                        const cell_idx = @as(usize, cur_y) * w + @as(usize, cur_x);
+                        const out_bg = if (preserve_bg and cur_bg == thermite.DEFAULT_COLOR)
+                            frame.cells[cell_idx].bg
+                        else
+                            cur_bg;
+                        frame.cells[cell_idx] = .{
                             .ch = cp,
                             .fg = cur_fg,
-                            .bg = cur_bg,
+                            .bg = out_bg,
                             .attrs = @bitCast(cur_attrs),
                         };
                         const col_w: u16 = @intCast(@max(unicode.codePointWidth(cp), 1));
@@ -586,6 +592,36 @@ fn executeDrawCommandsToFrame(frame: *HostFrame, commands: []const render_comman
                     }
                     i += @min(cp_len, text.text.len - i);
                 }
+            },
+            .tint_rect => |tr| {
+                const x_end: usize = @min(@as(usize, tr.x) + tr.width, w);
+                const y_end: usize = @min(@as(usize, tr.y) + tr.height, h);
+                var ry: usize = tr.y;
+                while (ry < y_end) : (ry += 1) {
+                    var rx: usize = tr.x;
+                    while (rx < x_end) : (rx += 1) {
+                        const cell = &frame.cells[ry * w + rx];
+                        if (tr.clear_glyphs) {
+                            const eff = render_commands.cellEffectiveRgb(cell.ch, cell.fg, cell.bg, tr.color);
+                            cell.* = .{
+                                .ch = ' ',
+                                .fg = thermite.DEFAULT_COLOR,
+                                .bg = render_commands.blendRgb(eff, tr.color, tr.alpha),
+                                .attrs = 0,
+                            };
+                        } else {
+                            if (cell.fg != thermite.DEFAULT_COLOR) {
+                                cell.fg = render_commands.blendRgb(cell.fg, tr.color, tr.alpha);
+                            }
+                            if (cell.bg != thermite.DEFAULT_COLOR) {
+                                cell.bg = render_commands.blendRgb(cell.bg, tr.color, tr.alpha);
+                            }
+                        }
+                    }
+                }
+            },
+            .set_preserve_bg => |v| {
+                preserve_bg = v;
             },
             .set_color => |color| {
                 if (color.fg) |fg| cur_fg = (render_commands.StyleColor{ .ansi = fg }).toU32();

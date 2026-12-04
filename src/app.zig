@@ -1313,11 +1313,13 @@ pub fn App(comptime Module: type) type {
 
         /// Execute draw commands on thermite renderer's back buffer
         fn executeDrawCommands(renderer: *thermite.Renderer, commands: []const DrawCommand) void {
+            const rc = @import("render_commands.zig");
             var cur_x: u32 = 0;
             var cur_y: u32 = 0;
             var cur_fg: u32 = thermite.DEFAULT_COLOR;
             var cur_bg: u32 = thermite.DEFAULT_COLOR;
             var cur_attrs: thermite.Cell.Attrs = .{};
+            var preserve_bg: bool = false;
 
             for (commands) |cmd| {
                 switch (cmd) {
@@ -1345,16 +1347,54 @@ pub fn App(comptime Module: type) type {
                                     }
                                 }
                             } else if (cur_x < renderer.term_width and cur_y < renderer.term_height) {
+                                const out_bg = if (preserve_bg and cur_bg == thermite.DEFAULT_COLOR)
+                                    if (renderer.back_plane.getCell(cur_x, cur_y)) |existing| existing.bg else cur_bg
+                                else
+                                    cur_bg;
                                 renderer.back_plane.setCell(cur_x, cur_y, .{
                                     .ch = codepoint,
                                     .fg = cur_fg,
-                                    .bg = cur_bg,
+                                    .bg = out_bg,
                                     .attrs = cur_attrs,
                                 });
                                 cur_x += 1;
                             }
                             i += codepoint_len;
                         }
+                    },
+                    .tint_rect => |tr| {
+                        const x_end: u32 = @min(@as(u32, tr.x) + tr.width, renderer.term_width);
+                        const y_end: u32 = @min(@as(u32, tr.y) + tr.height, renderer.term_height);
+                        var ry: u32 = tr.y;
+                        while (ry < y_end) : (ry += 1) {
+                            var rx: u32 = tr.x;
+                            while (rx < x_end) : (rx += 1) {
+                                if (renderer.back_plane.getCell(rx, ry)) |cell| {
+                                    if (tr.clear_glyphs) {
+                                        const eff = rc.cellEffectiveRgb(cell.ch, cell.fg, cell.bg, tr.color);
+                                        const blended = rc.blendRgb(eff, tr.color, tr.alpha);
+                                        renderer.back_plane.setCell(rx, ry, .{
+                                            .ch = ' ',
+                                            .fg = thermite.DEFAULT_COLOR,
+                                            .bg = blended,
+                                            .attrs = .{},
+                                        });
+                                    } else {
+                                        var updated = cell.*;
+                                        if (updated.fg != thermite.DEFAULT_COLOR) {
+                                            updated.fg = rc.blendRgb(updated.fg, tr.color, tr.alpha);
+                                        }
+                                        if (updated.bg != thermite.DEFAULT_COLOR) {
+                                            updated.bg = rc.blendRgb(updated.bg, tr.color, tr.alpha);
+                                        }
+                                        renderer.back_plane.setCell(rx, ry, updated);
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    .set_preserve_bg => |v| {
+                        preserve_bg = v;
                     },
                     .clear_screen => {
                         renderer.clearBackBuffer();

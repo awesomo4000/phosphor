@@ -1029,6 +1029,7 @@ fn rasterizeCommands(commands: []const DrawCommand, grid: []GridCell, w: u16, h:
                     st.cursor.y = st.cur_y;
                 }
             },
+            .tint_rect, .set_preserve_bg => {},
             .flush => {},
         }
     }

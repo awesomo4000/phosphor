@@ -3046,11 +3046,16 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
     } else if (model.confirm_open) {
         out = ui.overlayTransparent(out, model.confirm_dialog.node());
     } else if (model.modal_open) {
-        const modal_node = if (model.modal_fx_elapsed < 0.28)
-            ui.fx(buildModalOverlay(model, ui), Fx.fadeIn(0.28, model.modal_fx_elapsed))
-        else
-            buildModalOverlay(model, ui);
-        out = ui.overlay(out, modal_node);
+        const on_fractal = (model.tabs.active == 6 and model.gfx_list.selected == 0);
+        if (on_fractal) {
+            out = ui.overlayTransparent(out, buildModalOverlay(model, ui, true));
+        } else {
+            const modal_node = if (model.modal_fx_elapsed < 0.28)
+                ui.fx(buildModalOverlay(model, ui, false), Fx.fadeIn(0.28, model.modal_fx_elapsed))
+            else
+                buildModalOverlay(model, ui, false);
+            out = ui.overlay(out, modal_node);
+        }
     }
     if (model.toasts.hasActive()) {
         out = ui.overlayTransparent(out, model.toasts.node());
@@ -3653,15 +3658,15 @@ fn buildFinderTab(model: *Model, ui: *Ui) LayoutNode {
     });
 }
 
-fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
+fn buildModalOverlay(model: *Model, ui: *Ui, translucent: bool) LayoutNode {
     const th = model.currentTheme();
 
     const modal_spans = [_]Span{
         .{ .text = "This centered ", .style = .{ .fg = .{ .rgb = th.text } } },
         .{ .text = "Modal", .style = .{ .fg = .{ .rgb = th.accent }, .bold = true } },
         .{ .text = " renders via ", .style = .{ .fg = .{ .rgb = th.text } } },
-        .{ .text = "ui.overlay()", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
-        .{ .text = " with backdrop clearing and HitMap button bubbling. Click a button below or press Esc to dismiss.", .style = .{ .fg = .{ .rgb = th.text } } },
+        .{ .text = if (translucent) "ui.overlayTransparent() + frosted glass" else "ui.overlay()", .style = .{ .fg = .{ .rgb = th.secondary }, .bold = true } },
+        .{ .text = " with HitMap button bubbling. Click a button below or press Esc to dismiss.", .style = .{ .fg = .{ .rgb = th.text } } },
     };
 
     const charge_pct: u8 = @intFromFloat(@round(std.math.clamp(model.progress.ratio, 0.0, 1.0) * 100.0));
@@ -3677,6 +3682,7 @@ fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
     });
     btn_row.sizing.h = .{ .fixed = 1 };
 
+    const fade_t: f32 = std.math.clamp(model.modal_fx_elapsed / 0.28, 0.15, 1.0);
     return ui.modal(ui.vbox(.{
         ui.paragraph(&modal_spans, .{ .wrap = true, .style = .{ .fg = .{ .rgb = th.text } } }),
         ui.text(""),
@@ -3684,13 +3690,15 @@ fn buildModalOverlay(model: *Model, ui: *Ui) LayoutNode {
         ui.text(""),
         btn_row,
     }), .{
-        .title = "Phosphor Modal Dialog",
+        .title = if (translucent) "Phosphor Frosted-Glass Modal" else "Phosphor Modal Dialog",
         .max_width = 56,
         .max_height = 14,
         .border = .rounded,
         .padding = Padding.xy(2, 1),
         .border_style = .{ .fg = .{ .rgb = th.accent } },
         .title_style = .{ .fg = .{ .rgb = th.accent }, .bold = true },
+        .backdrop_opacity = if (translucent) 0.56 * fade_t else 1.0,
+        .backdrop_color = 0x060A10,
     });
 }
 

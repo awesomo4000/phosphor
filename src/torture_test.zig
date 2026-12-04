@@ -280,6 +280,15 @@ fn verifyDrawCommandsInBounds(
                     return error.OutOfBoundsDrawCommand;
                 }
             },
+            .tint_rect => |tr| {
+                if (tr.width == 0 or tr.height == 0) continue;
+                const ok = bounds.w > 0 and bounds.h > 0 and
+                    tr.x >= bounds.x and tr.y >= bounds.y and
+                    (@as(u32, tr.x) + @as(u32, tr.width)) <= max_x and
+                    (@as(u32, tr.y) + @as(u32, tr.height)) <= max_y;
+                if (!ok) return error.OutOfBoundsDrawCommand;
+            },
+            .set_preserve_bg => {},
             .draw_line => |l| {
                 if (l.length == 0) continue;
                 const ok = switch (l.direction) {

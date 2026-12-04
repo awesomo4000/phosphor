@@ -274,6 +274,7 @@ pub const ScrollView = struct {
                         try commands.append(allocator, .{ .show_cursor = sc });
                     }
                 },
+                .tint_rect, .set_preserve_bg => {},
                 .draw_line => |line| {
                     switch (line.direction) {
                         .horizontal => {

@@ -483,7 +483,12 @@ pub fn translateCommands(commands: []DrawCommand, offset_x: u16, offset_y: u16) 
                 line.x +|= offset_x;
                 line.y +|= offset_y;
             },
+            .tint_rect => |*tr| {
+                tr.x +|= offset_x;
+                tr.y +|= offset_y;
+            },
             // These commands don't have positions
+            .set_preserve_bg,
             .draw_text,
             .set_color,
             .set_style,
@@ -641,6 +646,22 @@ pub fn clipCommands(
                 cur_x = bx0;
                 cur_y = by0;
             },
+            .tint_rect => |tr| {
+                const tr_rect = Rect{ .x = tr.x, .y = tr.y, .w = tr.width, .h = tr.height };
+                const inter = tr_rect.intersect(bounds);
+                if (inter.w > 0 and inter.h > 0) {
+                    try out.append(allocator, .{ .tint_rect = .{
+                        .x = inter.x,
+                        .y = inter.y,
+                        .width = inter.w,
+                        .height = inter.h,
+                        .color = tr.color,
+                        .alpha = tr.alpha,
+                        .clear_glyphs = tr.clear_glyphs,
+                    } });
+                }
+            },
+            .set_preserve_bg,
             .set_color,
             .set_style,
             .reset_attributes,

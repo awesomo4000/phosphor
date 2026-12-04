@@ -802,7 +802,7 @@ pub const MemoryBackend = struct {
                         }
                     }
                 },
-                .flush => {},
+                .flush, .tint_rect, .set_preserve_bg => {},
             }
         }
     }

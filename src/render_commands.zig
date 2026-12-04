@@ -25,7 +25,54 @@ pub const DrawCommand = union(enum) {
     clear_line,
     flush,
     show_cursor: struct { visible: bool },
+    /// Alpha-blend already-rendered cells inside a rectangle toward `color`
+    /// (`alpha` in `0.0..1.0`). When `clear_glyphs` is true, replaces underlying
+    /// block/text glyphs with spaces on top of the blended background for a
+    /// frosted-glass translucent panel.
+    tint_rect: struct {
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        color: u32 = 0x0A0E14,
+        alpha: f32 = 0.62,
+        clear_glyphs: bool = true,
+    },
+    /// When `true`, `draw_text` with default `bg` preserves the existing cell `bg`
+    /// so text and borders float cleanly over a `tint_rect` frosted-glass backdrop.
+    set_preserve_bg: bool,
 };
+
+/// Linearly blend two 24-bit RGB colors (`0xRRGGBB`) by `alpha` in `[0, 1]`.
+pub fn blendRgb(src: u32, dst: u32, alpha: f32) u32 {
+    const a = std.math.clamp(alpha, 0.0, 1.0);
+    const inv = 1.0 - a;
+    const sr: f32 = @floatFromInt((src >> 16) & 0xFF);
+    const sg: f32 = @floatFromInt((src >> 8) & 0xFF);
+    const sb: f32 = @floatFromInt(src & 0xFF);
+    const dr: f32 = @floatFromInt((dst >> 16) & 0xFF);
+    const dg: f32 = @floatFromInt((dst >> 8) & 0xFF);
+    const db: f32 = @floatFromInt(dst & 0xFF);
+    const r: u32 = @intFromFloat(std.math.clamp(sr * inv + dr * a, 0.0, 255.0));
+    const g: u32 = @intFromFloat(std.math.clamp(sg * inv + dg * a, 0.0, 255.0));
+    const b: u32 = @intFromFloat(std.math.clamp(sb * inv + db * a, 0.0, 255.0));
+    return (r << 16) | (g << 8) | b;
+}
+
+/// Extract the effective visual RGB of an already-rendered cell for frosted-glass
+/// compositing (blending `fg` and `bg` 50/50 when a non-space glyph like `▀`/octant
+/// is present so high-res fractal pixels melt smoothly into the glass).
+pub fn cellEffectiveRgb(ch: u32, fg: u32, bg: u32, fallback: u32) u32 {
+    const has_fg = (fg != DEFAULT_COLOR_U32);
+    const has_bg = (bg != DEFAULT_COLOR_U32);
+    const has_glyph = (ch != 0 and ch != ' ');
+    if (has_glyph and has_fg and has_bg) {
+        return blendRgb(bg, fg, 0.5);
+    }
+    if (has_bg) return bg;
+    if (has_glyph and has_fg) return fg;
+    return fallback;
+}
 
 pub const Direction = enum {
     horizontal,
