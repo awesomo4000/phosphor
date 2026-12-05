@@ -200,23 +200,38 @@ fn inputThreadFn(
     running: *std.atomic.Value(bool),
     term_fd: i32,
 ) void {
-    var buf: [64]u8 = undefined;
+    var buf: [4096]u8 = undefined;
+    var pending: usize = 0;
     while (running.load(.acquire)) {
-        const n = std.posix.read(term_fd, &buf) catch |err| {
+        const n = std.posix.read(term_fd, buf[pending..]) catch |err| {
             if (err == error.Interrupted) continue;
             break;
         };
         if (n == 0) continue;
         if (!running.load(.acquire)) break;
 
+        const total = pending + n;
         var i: usize = 0;
-        while (i < n) {
-            if (thermite.terminal.parseInputFromBytes(buf[i..n])) |result| {
+        while (i < total) {
+            // If a full-buffer read ends on a lone ESC byte, carry it over so a split
+            // SGR mouse/CSI sequence is never misparsed as Escape + literal digits.
+            if (total == buf.len and i + 1 == total and buf[i] == 0x1b) {
+                break;
+            }
+            if (thermite.terminal.parseInputFromBytes(buf[i..total])) |result| {
                 queue.push(result.event);
                 i += result.bytes_consumed;
             } else {
-                i += 1;
+                // Incomplete SGR mouse or CSI sequence at end of chunk: carry over to next read()
+                break;
             }
+        }
+        const rem = total - i;
+        if (rem > 0 and rem < buf.len) {
+            std.mem.copyForwards(u8, buf[0..rem], buf[i..total]);
+            pending = rem;
+        } else {
+            pending = 0;
         }
     }
 }

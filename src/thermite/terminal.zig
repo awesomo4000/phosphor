@@ -716,6 +716,10 @@ fn isIncompleteMouseSgr(bytes: []const u8) bool {
 pub fn parseInputFromBytes(bytes: []const u8) ?InputParseResult {
     if (bytes.len == 0) return null;
 
+    // Incomplete CSI prefix (`ESC [`) at the tail of a read() chunk — wait for remaining bytes
+    // so an SGR mouse sequence split after `ESC [` is never misparsed as literal digits!
+    if (bytes.len == 2 and bytes[0] == 0x1b and bytes[1] == '[') return null;
+
     if (bytes.len >= 3 and bytes[0] == 0x1b and bytes[1] == '[' and bytes[2] == '<') {
         if (parseMouseSgr(bytes)) |res| {
             return .{
@@ -1546,9 +1550,11 @@ test "parseInputFromBytes: empty and partial SGR return null" {
     const testing = std.testing;
 
     try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes(""));
+    try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b["));
     try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b[<"));
     try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b[<0;12;"));
     try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b[<0;12;34"));
+    try testing.expectEqual(@as(?InputParseResult, null), parseInputFromBytes("\x1b[<64;312;11"));
 
     // Malformed SGR with wrong terminator falls through cleanly instead of stalling
     const bad = parseInputFromBytes("\x1b[<0;1;1X").?;
