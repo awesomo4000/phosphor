@@ -35,6 +35,8 @@ pub const status_bar = @import("status_bar.zig");
 pub const popup_menu = @import("popup_menu.zig");
 pub const prompt_input = @import("prompt_input.zig");
 pub const step_list = @import("step_list.zig");
+pub const window_manager = @import("window_manager.zig");
+pub const terminal_pane = @import("terminal_pane.zig");
 
 pub const Separator = separator.Separator;
 pub const Box = box.Box;
@@ -100,6 +102,13 @@ pub const PromptInput = prompt_input.PromptInput;
 pub const StepList = step_list.StepList;
 pub const Step = step_list.Step;
 pub const StepStatus = step_list.Status;
+pub const WindowManager = window_manager.WindowManager;
+pub const FloatingWindow = window_manager.FloatingWindow;
+pub const WindowBinding = window_manager.WindowBinding;
+pub const DockSlot = window_manager.DockSlot;
+pub const SnapPreview = window_manager.SnapPreview;
+pub const SplitSide = window_manager.SplitSide;
+pub const TerminalPane = terminal_pane.TerminalPane;
 
 test {
     _ = separator;
@@ -137,4 +146,6 @@ test {
     _ = popup_menu;
     _ = prompt_input;
     _ = step_list;
+    _ = window_manager;
+    _ = terminal_pane;
 }

@@ -187,6 +187,13 @@ pub const PromptInput = widgets.PromptInput;
 pub const StepList = widgets.StepList;
 pub const Step = widgets.Step;
 pub const StepStatus = widgets.StepStatus;
+pub const WindowManager = widgets.WindowManager;
+pub const FloatingWindow = widgets.FloatingWindow;
+pub const WindowBinding = widgets.WindowBinding;
+pub const DockSlot = widgets.DockSlot;
+pub const SnapPreview = widgets.SnapPreview;
+pub const SplitSide = widgets.SplitSide;
+pub const TerminalPane = widgets.TerminalPane;
 
 // Lightweight zero-allocation syntax highlighter & first-class Theme presets
 pub const syntax = @import("syntax.zig");

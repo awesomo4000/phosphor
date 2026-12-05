@@ -19,6 +19,7 @@ pub const tab_labels = [_][]const u8{
     "Editor",
     "Explore",
     "Workspace",
+    "Windows",
 };
 
 pub const gfx_demo_names = [_][]const u8{

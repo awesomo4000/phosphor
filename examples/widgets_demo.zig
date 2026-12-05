@@ -69,6 +69,11 @@ const PopupMenu = phosphor.PopupMenu;
 const PromptInput = phosphor.PromptInput;
 const StepList = phosphor.StepList;
 const Step = phosphor.Step;
+const WindowManager = phosphor.WindowManager;
+const FloatingWindow = phosphor.FloatingWindow;
+const WindowBinding = phosphor.WindowBinding;
+const DockSlot = phosphor.DockSlot;
+const TerminalPane = phosphor.TerminalPane;
 const draw2d = phosphor.gfx.draw;
 const Sprite = phosphor.Sprite;
 const SpriteAnim = phosphor.SpriteAnim;
@@ -843,6 +848,21 @@ pub const Model = struct {
     copy_select_list: List = List.init(&copy_select_names, .{ .page_size = 6, .prefix_selected = "▸ ", .prefix_normal = "  " }),
     copy_fx_list: List = List.init(&copy_fx_names, .{ .page_size = 6, .prefix_selected = "▸ ", .prefix_normal = "  " }),
     copy_sandbox_md: Markdown = Markdown.init(copy_sandbox_markdown, .{}),
+    // Tab 12 (Windows) — Floating & Tiling Window Manager + Live PTY Shells + Frosted Glass
+    wm: WindowManager = WindowManager.init(),
+    wm_shells: [4]TerminalPane = undefined,
+    wm_shell_win_ids: [4]u32 = @splat(0),
+    wm_inspector_id: u32 = 0,
+    wm_notes_id: u32 = 0,
+    wm_shell_input: bool = false,
+    wm_fractal_bg: bool = false,
+    wm_note_seq: u32 = 1,
+    wm_new_shell_btn: Button = Button.init("+ Shell", .{ .kind = .pill, .variant = .primary }),
+    wm_new_note_btn: Button = Button.init("+ Glass Note", .{ .kind = .pill, .variant = .default }),
+    wm_tile_btn: Button = Button.init("Tile 2x2", .{ .kind = .pill, .variant = .default }),
+    wm_cascade_btn: Button = Button.init("Cascade", .{ .kind = .pill, .variant = .default }),
+    wm_glass_btn: Button = Button.init("Toggle Glass", .{ .kind = .pill, .variant = .success }),
+    wm_bg_btn: Button = Button.init("Fractal BG", .{ .kind = .pill, .variant = .warning }),
     editor_snap_buf: std.ArrayList(u8) = .empty,
     // Charts tab (8) state — POD buffers + reusable Plot widget
     chart_list: List,
@@ -1139,12 +1159,23 @@ pub const Model = struct {
         ) catch {};
         m.syncEditorSnapshot();
         m.seedChartData();
+        for (&m.wm_shells) |*sh| sh.* = TerminalPane.init(allocator);
+        m.wm_inspector_id = m.wm.addWindow("WM Inspector", .{ .x = 3, .y = 1, .w = 42, .h = 13 }, .{
+            .closable = false,
+            .translucent = false,
+        }) orelse 0;
+        m.wm_notes_id = m.wm.addWindow("Glass Notes (Drag Me!)", .{ .x = 30, .y = 5, .w = 48, .h = 14 }, .{
+            .closable = true,
+            .translucent = true,
+            .backdrop_opacity = 0.60,
+        }) orelse 0;
         m.applyTheme();
         m.syncFocus();
         return m;
     }
 
     pub fn deinit(self: *Model) void {
+        for (&self.wm_shells) |*sh| sh.deinit();
         self.harness_prompt.deinit();
         self.harness_log.deinit();
         self.task_runner.deinit();
@@ -1351,8 +1382,73 @@ pub const Model = struct {
                 else => self.sandbox.running or self.sandbox.emitter.activeCount() > 0 or self.sandbox.camera.shake_time > 0.0,
             },
             7 => self.chart_live,
+            11 => blk: {
+                if (self.wm.isAnimating() or self.wm_fractal_bg) break :blk true;
+                for (self.wm_shells) |sh| {
+                    if (sh.isRunning()) break :blk true;
+                }
+                break :blk false;
+            },
             else => false,
         };
+    }
+
+    fn focusedShellSlot(self: *const Model) ?usize {
+        const fid = self.wm.focused_id orelse return null;
+        for (self.wm_shell_win_ids, 0..) |wid, i| {
+            if (wid != 0 and wid == fid) return i;
+        }
+        return null;
+    }
+
+    fn spawnShellWindow(self: *Model) void {
+        var free_slot: ?usize = null;
+        for (self.wm_shell_win_ids, 0..) |wid, i| {
+            if (wid == 0) {
+                free_slot = i;
+                break;
+            }
+        }
+        const slot = free_slot orelse {
+            self.toasts.push(.warning, "Max 4 live shell windows open", 2.2);
+            return;
+        };
+        const titles = [4][]const u8{ "Shell #1 (zsh)", "Shell #2 (zsh)", "Shell #3 (zsh)", "Shell #4 (zsh)" };
+        const vp = self.wm.last_viewport;
+        const w: u16 = @max(@min(@as(u16, 56), vp.w -| 4), 28);
+        const h: u16 = @max(@min(@as(u16, 16), vp.h -| 4), 8);
+        const x: u16 = @min(@as(u16, @intCast(4 + slot * 6)), vp.w -| w);
+        const y: u16 = @min(@as(u16, @intCast(2 + slot * 2)), vp.h -| h);
+        const wid = self.wm.addWindow(titles[slot], .{ .x = x, .y = y, .w = w, .h = h }, .{
+            .translucent = self.wm_fractal_bg,
+            .backdrop_opacity = 0.62,
+        }) orelse return;
+        self.wm_shell_win_ids[slot] = wid;
+        if (self.wm_shells[slot].spawnShell(w -| 2, h -| 2)) |_| {
+            self.wm_shell_input = true;
+            self.toasts.push(.success, "Live shell spawned! (Ctrl+G for WM keys)", 2.6);
+        } else |_| {
+            self.wm_shells[slot].resizeGrid(w -| 2, h -| 2) catch {};
+            self.wm_shells[slot].feedBytes("Shell PTY unavailable in this sandbox.\r\n");
+            self.toasts.push(.warning, "PTY unavailable in sandboxed env", 2.4);
+        }
+    }
+
+    fn spawnNoteWindow(self: *Model) void {
+        const vp = self.wm.last_viewport;
+        const w: u16 = @max(@min(@as(u16, 40), vp.w -| 4), 24);
+        const h: u16 = @max(@min(@as(u16, 11), vp.h -| 4), 7);
+        const off: u16 = @intCast((self.wm_note_seq % 5) * 4);
+        const x: u16 = @min(8 + off, vp.w -| w);
+        const y: u16 = @min(3 + (off / 2), vp.h -| h);
+        const titles = [_][]const u8{ "Glass Note #1", "Glass Note #2", "Glass Note #3", "Glass Note #4", "Glass Note #5", "Glass Note #6" };
+        const title = titles[self.wm_note_seq % titles.len];
+        self.wm_note_seq += 1;
+        _ = self.wm.addWindow(title, .{ .x = x, .y = y, .w = w, .h = h }, .{
+            .translucent = true,
+            .backdrop_opacity = 0.60,
+        });
+        self.wm_shell_input = false;
     }
 
     fn applyCopyStyle(self: *Model, trigger_preview: bool) void {
@@ -1826,6 +1922,14 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 }
             } else if (model.tabs.active == 7) {
                 model.advanceChartTelemetry(dt);
+            } else if (model.tabs.active == 11) {
+                _ = model.wm.tick(dt);
+                for (&model.wm_shells) |*sh| {
+                    _ = sh.poll();
+                }
+                if (model.wm_fractal_bg) {
+                    model.fractal.tick(dt);
+                }
             }
             model.anim_accum += dt * model.meterSpeedMultiplier();
             var steps: u8 = 0;
@@ -1881,8 +1985,71 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
             if (ev.kind == .release) {
                 for (model.galleryButtons()) |btn| btn.pressed = false;
             }
-            if (model.dragging_sizer or model.dragging_gfx_sizer or model.dragging_chart_sizer or model.dragging_editor_sizer or model.diode_slider.dragging or model.three_d.dragging or model.fractal.dragging) {
+            if (model.dragging_sizer or model.dragging_gfx_sizer or model.dragging_chart_sizer or model.dragging_editor_sizer or model.diode_slider.dragging or model.three_d.dragging or model.fractal.dragging or model.wm.isDraggingOrResizing()) {
                 phosphor.suppressTextSelection();
+            }
+            if (model.tabs.active == 11) {
+                if (hits.boundsOf(&model.wm)) |wb| {
+                    const in_wm = (ev.x >= wb.x and ev.x < wb.x +| wb.w and ev.y >= wb.y and ev.y < wb.y +| wb.h);
+                    if (in_wm or model.wm.isDraggingOrResizing()) {
+                        const lx: u16 = ev.x -| wb.x;
+                        const ly: u16 = ev.y -| wb.y;
+                        const act = model.wm.handleMouse(lx, ly, ev);
+                        switch (act) {
+                            .consumed, .snapped, .split => {
+                                phosphor.suppressTextSelection();
+                                return .none;
+                            },
+                            .closed => |cid| {
+                                phosphor.suppressTextSelection();
+                                for (&model.wm_shell_win_ids, 0..) |*swid, slot| {
+                                    if (swid.* == cid) {
+                                        model.wm_shells[slot].stop();
+                                        swid.* = 0;
+                                    }
+                                }
+                                model.wm_shell_input = (model.focusedShellSlot() != null);
+                                return .none;
+                            },
+                            .focused => |fid| {
+                                model.wm_shell_input = false;
+                                for (model.wm_shell_win_ids) |swid| {
+                                    if (swid != 0 and swid == fid) {
+                                        model.wm_shell_input = true;
+                                        break;
+                                    }
+                                }
+                                // Route clicks on Inspector action buttons inside the WM Inspector window!
+                                if (fid == model.wm_inspector_id) {
+                                    if (hits.contains(&model.wm_new_shell_btn, ev.x, ev.y)) {
+                                        model.spawnShellWindow();
+                                        return .none;
+                                    } else if (hits.contains(&model.wm_new_note_btn, ev.x, ev.y)) {
+                                        model.spawnNoteWindow();
+                                        return .none;
+                                    } else if (hits.contains(&model.wm_tile_btn, ev.x, ev.y)) {
+                                        model.wm.tileGrid();
+                                        return .none;
+                                    } else if (hits.contains(&model.wm_cascade_btn, ev.x, ev.y)) {
+                                        model.wm.cascade();
+                                        return .none;
+                                    } else if (hits.contains(&model.wm_glass_btn, ev.x, ev.y)) {
+                                        model.wm.toggleFocusedTranslucent();
+                                        return .none;
+                                    } else if (hits.contains(&model.wm_bg_btn, ev.x, ev.y)) {
+                                        model.wm_fractal_bg = !model.wm_fractal_bg;
+                                        if (model.wm_fractal_bg and !model.fractal.julia_morph) {
+                                            model.fractal.toggleJuliaMorph();
+                                            model.fractal.color_cycle = true;
+                                        }
+                                        return .none;
+                                    }
+                                }
+                            },
+                            .none => {},
+                        }
+                    }
+                }
             }
             if (model.dragging_sizer) {
                 if (ev.kind == .release) {
@@ -2440,6 +2607,25 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                 return .none;
             }
 
+            // Tab 12 (Windows): handle Esc drag-cancel and live PTY shell keyboard forwarding
+            if (model.tabs.active == 11) {
+                if (model.wm.handleKey(key)) return .none;
+                if (model.wm_shell_input) {
+                    if (key == .ctrl_g) {
+                        model.wm_shell_input = false;
+                        model.toasts.push(.info, "Shell input paused — WM shortcuts active", 2.0);
+                        return .none;
+                    }
+                    if (model.focusedShellSlot()) |slot| {
+                        if (model.wm_shells[slot].isRunning()) {
+                            model.wm_shells[slot].sendKey(key);
+                            return .none;
+                        }
+                    }
+                    model.wm_shell_input = false;
+                }
+            }
+
             const typing = model.isTextInputFocused() or (model.tabs.active == 10 and model.harness_prompt.focused);
 
             if (key == .char and key.char == 'q' and !typing) {
@@ -2969,6 +3155,39 @@ pub fn update(model: *Model, msg: Msg, _: std.mem.Allocator) Effect(Msg) {
                         }
                     }
                 },
+                11 => {
+                    if (key == .tab) {
+                        model.wm.focusNext();
+                        model.wm_shell_input = (model.focusedShellSlot() != null);
+                        return .none;
+                    } else if (key == .char) {
+                        switch (key.char) {
+                            's' => model.spawnShellWindow(),
+                            'n' => model.spawnNoteWindow(),
+                            'g' => model.wm.toggleFocusedTranslucent(),
+                            'b' => {
+                                model.wm_fractal_bg = !model.wm_fractal_bg;
+                                if (model.wm_fractal_bg and !model.fractal.julia_morph) {
+                                    model.fractal.toggleJuliaMorph();
+                                    model.fractal.color_cycle = true;
+                                }
+                            },
+                            't' => model.wm.tileGrid(),
+                            'c' => model.wm.cascade(),
+                            'h' => model.wm.snapFocused(.left_half),
+                            'l' => model.wm.snapFocused(.right_half),
+                            'k' => model.wm.snapFocused(.top_half),
+                            'j' => model.wm.snapFocused(.bottom_half),
+                            'f' => model.wm.snapFocused(.floating),
+                            'z' => {
+                                if (model.wm.focusedWindow()) |fw| {
+                                    model.wm.snapFocused(if (fw.dock == .maximized) .floating else .maximized);
+                                }
+                            },
+                            else => {},
+                        }
+                    }
+                },
                 else => {},
             }
         },
@@ -3001,7 +3220,8 @@ pub fn view(model: *Model, ui: *Ui) LayoutNode {
         7 => buildChartsTab(model, ui),
         8 => buildEditorTab(model, ui),
         9 => buildExploreTab(model, ui),
-        else => buildHarnessTab(model, ui),
+        10 => buildHarnessTab(model, ui),
+        else => buildWindowsTab(model, ui),
     };
 
     const copy_suffix = if (phosphor.lastCopyNotice()) |cn|
@@ -3480,6 +3700,142 @@ fn buildHarnessTab(model: *Model, ui: *Ui) LayoutNode {
     return ui.vbox(.{
         main_split,
         status_bar.node(),
+    });
+}
+
+fn buildWindowsTab(model: *Model, ui: *Ui) LayoutNode {
+    const th = model.currentTheme();
+
+    // Sync WindowManager theme styling
+    model.wm.border_style = .{ .fg = .{ .rgb = th.border } };
+    model.wm.focused_border_style = .{ .fg = .{ .rgb = th.accent } };
+    model.wm.hover_edge_style = .{ .fg = .{ .rgb = th.secondary } };
+    model.wm.title_style = .{ .fg = .{ .rgb = th.muted } };
+    model.wm.focused_title_style = .{ .fg = .{ .rgb = th.accent }, .bold = true };
+    model.wm.preview_color = th.accent;
+    model.wm.preview_border_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true };
+
+    // Build per-window LayoutNode bindings for all currently open windows
+    const bindings = ui.ally.alloc(WindowBinding, model.wm.count) catch @panic("OOM");
+    var b_idx: usize = 0;
+
+    for (model.wm.windows[0..model.wm.count]) |w| {
+        const content_ptr = ui.ally.create(LayoutNode) catch @panic("OOM");
+        if (w.id == model.wm_inspector_id) {
+            const focused_str = if (model.wm.focusedWindow()) |fw|
+                std.fmt.allocPrint(ui.ally, "Focus: {s} (#{d}) · {d}x{d} @ ({d},{d})", .{
+                    fw.title,
+                    fw.id,
+                    fw.rect.w,
+                    fw.rect.h,
+                    fw.rect.x,
+                    fw.rect.y,
+                }) catch ""
+            else
+                "Focus: (none)";
+            const dock_str = if (model.wm.focusedWindow()) |fw|
+                std.fmt.allocPrint(ui.ally, "Slot:  {s} · Glass: {s} · Windows: {d}", .{
+                    fw.dock.label(),
+                    if (fw.translucent) "ON" else "off",
+                    model.wm.count,
+                }) catch ""
+            else
+                "Slot:  (none)";
+
+            var row1 = ui.hbox(.{
+                model.wm_new_shell_btn.node(),
+                ui.text(" "),
+                model.wm_new_note_btn.node(),
+                ui.text(" "),
+                model.wm_glass_btn.node(),
+            });
+            row1.sizing.h = .{ .fixed = 1 };
+
+            var row2 = ui.hbox(.{
+                model.wm_tile_btn.node(),
+                ui.text(" "),
+                model.wm_cascade_btn.node(),
+                ui.text(" "),
+                model.wm_bg_btn.node(),
+            });
+            row2.sizing.h = .{ .fixed = 1 };
+
+            const tip_spans = ui.ally.alloc(Span, 1) catch @panic("OOM");
+            tip_spans[0] = .{
+                .text = "Drag titlebars to move, edges/corners to resize. Drag to screen edges/corners for halves & quadrants (blanks allowed!), or drag onto another window for a live split shadow!",
+                .style = .{ .fg = .{ .rgb = th.muted } },
+            };
+
+            content_ptr.* = ui.vbox(.{
+                ui.text(focused_str),
+                ui.text(dock_str),
+                ui.text(""),
+                row1,
+                row2,
+                ui.text(""),
+                ui.paragraph(tip_spans, .{ .wrap = true }),
+            });
+        } else if (w.id == model.wm_notes_id) {
+            const md = ui.ally.create(Markdown) catch @panic("OOM");
+            md.* = Markdown.init(
+                \\# Frosted-Glass Floating Window
+                \\Drag this window over **WM Inspector**, over a live **Shell**, or toggle **`[b]` Fractal BG** to watch live TrueColor glass refraction!
+                \\
+                \\- **Split Shadow**: Drag onto any window's left/right/top/bottom edge
+                \\- **Screen Snap**: Drag to screen edges or corners (4 quadrants!)
+                \\- **Esc**: Cancels any active drag or resize
+            , .{
+                .h1_style = .{ .fg = .{ .rgb = th.accent }, .bold = true },
+                .text_style = .{ .fg = .{ .rgb = th.text } },
+                .inline_code_style = .{ .fg = .{ .rgb = th.secondary }, .bold = true },
+            });
+            content_ptr.* = md.nodeSized(.{ .w = .{ .grow = .{} }, .h = .{ .grow = .{} } });
+        } else {
+            // Check if this window is bound to a live PTY TerminalPane
+            var shell_slot: ?usize = null;
+            for (model.wm_shell_win_ids, 0..) |swid, si| {
+                if (swid != 0 and swid == w.id) {
+                    shell_slot = si;
+                    break;
+                }
+            }
+            if (shell_slot) |slot| {
+                model.wm_shells[slot].focused = (model.wm_shell_input and model.wm.focused_id == w.id);
+                content_ptr.* = model.wm_shells[slot].node();
+            } else {
+                const note_spans = ui.ally.alloc(Span, 1) catch @panic("OOM");
+                note_spans[0] = .{
+                    .text = std.fmt.allocPrint(ui.ally, "Floating Glass Window #{d}\n\nDrag onto another window's edge to trigger a live split shadow, or press [g] to toggle frosted glass.", .{w.id}) catch "",
+                    .style = .{ .fg = .{ .rgb = th.text } },
+                };
+                content_ptr.* = ui.paragraph(note_spans, .{ .wrap = true });
+            }
+        }
+        bindings[b_idx] = .{ .id = w.id, .content = content_ptr };
+        b_idx += 1;
+    }
+    model.wm.bindings = bindings[0..b_idx];
+
+    const desktop = if (model.wm_fractal_bg)
+        ui.overlayTransparent(model.fractal.node(), model.wm.node())
+    else
+        model.wm.node();
+
+    const mode_badge = if (model.wm_shell_input) "SHELL INPUT (Ctrl+G: WM keys)" else "WM KEYS";
+    const hud_text = std.fmt.allocPrint(
+        ui.ally,
+        "[{s}] · [s] +Shell · [n] +Glass Note · [g] glass · [b] fractal bg:{s} · [t] tile · [c] cascade · [h/l/k/j] snap · [z] max · [f] float · [Tab] next · [Esc] cancel drag",
+        .{
+            mode_badge,
+            if (model.wm_fractal_bg) "on" else "off",
+        },
+    ) catch "";
+    const hud_spans = ui.ally.alloc(Span, 1) catch @panic("OOM");
+    hud_spans[0] = .{ .text = hud_text, .style = .{ .fg = .{ .rgb = if (model.wm_shell_input) th.accent else th.muted } } };
+
+    return ui.vbox(.{
+        desktop,
+        ui.paragraph(hud_spans, .{ .wrap = true }),
     });
 }
 
